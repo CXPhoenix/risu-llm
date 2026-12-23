@@ -140,10 +140,15 @@ class SshTransport:
                         else:
                             collected[name].append(chunk)
 
-                await asyncio.gather(
-                    pump(process.stdout, "stdout"), pump(process.stderr, "stderr")
-                )
-                await process.wait()
+                try:
+                    await asyncio.gather(
+                        pump(process.stdout, "stdout"), pump(process.stderr, "stderr")
+                    )
+                    await process.wait()
+                except BaseException:
+                    # 不先中止連線，離開 create_process 會一直等到遠端指令結束。
+                    connection.abort()
+                    raise
                 returncode = process.returncode
         if returncode is None:
             raise ConnectError("連線在腳本結束前中斷")

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # RISU：在 Remote Host 上部署 Basalt（https://github.com/jesdga95/basalt）。
 # 用法：deploy_basalt.sh [deploy|switch|status|verify|restart|stop]
+# 除了 limits，要由 runnable_script() 和 operation.sh 組在一起執行，不能單獨執行。
 # 設定一律由環境變數傳入；留白代表沿用已保存的設定。
 #   MODEL_SOURCE=local        LOCAL_MODEL_PATH=/abs/model.basalt
 #   MODEL_SOURCE=huggingface  MODEL_REPO=owner/repo  MODEL_FILE=name.basalt  [HF_REVISION=main]
@@ -65,6 +66,8 @@ hide_keys() {
 # 一則含有外部值的訊息：併成一行，遮蔽 Key 與 token。要縮短的話，在這之後。
 shown() { local text="$*"; printf '%s\n' "${text//[$'\t\r\n']/ }" | hide_keys; }
 say() { shown "$*" >&2; }
+# 指令的答案寫到 stdout；進度、警告與錯誤用 say 與 fail。
+answer() { shown "$*"; }
 fail() { say "[ERROR] $*"; exit 1; }
 
 # load_key：讀一次 Key 檔，結果放進 KEY_STATE（usable、absent、unusable、unreadable）與 API_KEY。
@@ -202,18 +205,33 @@ health() { loopback_curl -fsS --max-time 5 "http://127.0.0.1:$1/health" 2>/dev/n
 # show_log <記錄檔> <啟動前的大小> <行數>：只摘錄這次啟動寫下的最後幾行。
 show_log() { tail -c "+$(($2 + 1))" "$1" | tail -n "$3" | hide_keys >&2 || true; }
 
+# 把這次操作寫進紀錄，連同之前的服務狀態：沒有保存的設定是 none，其他看引擎與 Gateway。
+record_start() {
+  local word
+  word=$(
+    exec 2>/dev/null
+    [[ -s "$SAVED" ]] || { echo none; exit; }
+    up=0
+    ! running_pid "$PIDFILE" basalt || up=$((up + 1))
+    ! running_pid "$CADDY_PIDFILE" caddy || up=$((up + 1))
+    case $up in 2) echo running ;; 1) echo partly ;; *) echo stopped ;; esac
+  ) || word=unknown
+  risu_record "$word"
+}
+
 if [[ "$ACTION" == status ]]; then
-  if running_pid "$PIDFILE" basalt; then say "basalt: running PID $RUNNING_PID"; else say 'basalt: stopped'; fi
-  if running_pid "$CADDY_PIDFILE" caddy; then say "caddy: running PID $RUNNING_PID"; else say 'caddy: stopped'; fi
-  say "模型：${S_NAME:-尚未部署}"
-  say "推論引擎：basalt（$S_HOME）"
-  say "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
+  if running_pid "$PIDFILE" basalt; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
+  if running_pid "$CADDY_PIDFILE" caddy; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
+  answer "模型：${S_NAME:-尚未部署}"
+  answer "推論引擎：basalt（$S_HOME）"
+  answer "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
   exit 0
 fi
 if [[ "$ACTION" == stop ]]; then
+  record_start
   stop_server
   rm -f "$ENGINE_KEY"
-  say '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
+  answer '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
 
@@ -230,7 +248,7 @@ verify() {
   fi
   code="$(loopback_curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/v1/models" || true)"
   [[ "$code" == 401 ]] || fail "驗證失敗：未帶 API Key 的請求應得到 401，實際是 $code。"
-  say '本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。'
+  answer '本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。'
 }
 
 if [[ "$ACTION" == verify ]]; then
@@ -243,9 +261,8 @@ if [[ "$ACTION" == verify ]]; then
 fi
 
 # ---------- deploy / switch / restart ----------
-exec 9> "$APP/run/setup.lock"
-command -v flock >/dev/null && { flock -n 9 || fail '另一份部署正在執行。'; }
 require_key
+record_start
 
 # uv：Basalt 的伺服器環境與模型下載都需要它。
 UV="$(command -v uv || true)"
@@ -491,11 +508,12 @@ log_size="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
 say "啟動 basalt serve（loopback port $PRIVATE，模型 $NAME）…"
 # 背景子 shell 以 exec 換成 basalt，$! 才是 basalt 自己的 PID；輸出全部導向記錄檔，
 # 否則留著的子 shell 會握住 SSH 的輸出管線，讓 Operator 端永遠等不到結束。
+# 啟動服務時關閉的 fd 3 到 6 是操作的鎖，意義見 operation.sh。
 (
   cd "$HOME_DIR" || exit 1
   export PATH="$(dirname "$UV"):$PATH"
   exec setsid nohup ./bin/basalt serve --config "$CONFIG" --api-key-file "$ENGINE_KEY"
-) >> "$LOG" 2>&1 < /dev/null 9>&- &
+) >> "$LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
 echo $! > "$PIDFILE"
 
 loaded=0
@@ -517,7 +535,7 @@ done
 
 say "啟動 Gateway（caddy，port $PORT）…"
 caddy_log_size="$(stat -c %s "$CADDY_LOG" 2>/dev/null || echo 0)"
-( exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile ) >> "$CADDY_LOG" 2>&1 < /dev/null 9>&- &
+( exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile ) >> "$CADDY_LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
 echo $! > "$CADDY_PIDFILE"
 for i in $(seq 1 40); do
   # 每次檢查前先等 0.5 秒。
@@ -528,4 +546,4 @@ for i in $(seq 1 40); do
 done
 [[ "$code" == 401 ]] || fail "Gateway 沒有就緒（未帶 Key 的請求得到 $code，應為 401）。請看 $CADDY_LOG"
 verify "$PORT" "$NAME"
-say "Base URL（經 risu tunnel）：http://127.0.0.1:$PORT/v1　模型名稱：$NAME"
+answer "Base URL（經 risu tunnel）：http://127.0.0.1:$PORT/v1　模型名稱：$NAME"

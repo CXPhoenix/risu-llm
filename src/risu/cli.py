@@ -4,6 +4,8 @@ import argparse
 import os
 import shlex
 import sys
+from contextlib import closing
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 
 from risu import deploy
@@ -40,6 +42,10 @@ _ENGINE_CHECKS = {
     "vllm": ("python3", "vllm"),
     "basalt": ("curl", "python3"),
 }
+
+
+_FAMILIES = {"classic": "llama.cpp／vLLM", "basalt": "Basalt"}
+_MISSING = {"flock": "這台主機缺少 flock（套件 util-linux）", "lock": "這台主機的 /workspace 不支援檔案鎖"}
 
 
 def _version() -> str:
@@ -146,16 +152,81 @@ def _command(args: argparse.Namespace, name: str) -> str:
     return f"risu {name} {_host_words(args)}{engine}"
 
 
-class _Stream:
-    """即時轉印遠端輸出，並記住是否出現過腳本向終端機發問的錯誤。"""
+def _refuse(command: str, reason: str) -> None:
+    print(f"{reason}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
 
-    def __init__(self) -> None:
+
+def _report_fact(command: str, fact: deploy.Busy | deploy.Missing) -> None:
+    """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
+    if not isinstance(fact, deploy.Missing):
+        _report_busy(command, fact)
+    elif command == "status":
+        print(f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。", flush=True)
+    else:
+        _refuse(command, f"{_MISSING[fact.what]}，無法確保一次只有一個操作。")
+
+
+def _report_busy(command: str, busy: deploy.Busy) -> None:
+    if busy.operation is None:
+        who, when = "另一個 risu 指令", "開始時間不明"
+    else:
+        family = clean_value(_FAMILIES.get(busy.family, busy.family))
+        operation = clean_value(busy.operation)
+        who = f"RISU v0.1.0 的操作（{family}）" if operation == "v0.1.0" else f"risu {operation}（{family}）"
+        if operation == "prepare":
+            who = "risu prepare "
+        when = f"開始時間 {datetime.fromtimestamp(busy.started):%Y-%m-%d %H:%M:%S}"
+    if command == "status":
+        # prepare 不算一次操作。
+        running = "正在安裝推論引擎（risu prepare）" if busy.operation == "prepare" else f"操作進行中：{who.removeprefix('risu ')}"
+        print(f"{running}，{when}", flush=True)
+    else:
+        doing = "安裝推論引擎" if busy.operation == "prepare" else "執行"
+        _refuse(command, f"{who}正在這台主機上{doing}，{when}。")
+
+
+class _Stream:
+    """即時轉印遠端輸出，並記住是否被拒絕、是否出現過腳本向終端機發問的錯誤。
+
+    stdout 逐行處理，腳本回報事實的行才不會原樣印出。
+    """
+
+    def __init__(self, command: str) -> None:
         self.asked_terminal = False
+        self.refused = False
+        self._command = command
+        self._line = ""  # stdout 還沒收到換行的部分
         self._cleaners = {"stdout": TextCleaner(), "stderr": TextCleaner()}
 
     def __call__(self, name: str, text: str) -> None:
         if "/dev/tty" in text:
             self.asked_terminal = True
+        if name == "stderr":
+            self._print(name, text)
+            return
+        *lines, self._line = (self._line + text).split("\n")
+        for line in lines:
+            self._stdout(line + "\n")
+
+    def close(self) -> None:
+        """處理 stdout 最後沒有換行的部分。"""
+        rest, self._line = self._line, ""
+        if rest:
+            self._stdout(rest)
+
+    def _stdout(self, line: str) -> None:
+        before, fact = deploy.parse_fact(line)
+        if fact is None:
+            self._print("stdout", line)
+            return
+        # 換行讓清理器結束標記之前沒有收尾的跳脫序列。
+        before = self._cleaners["stdout"].clean(before + "\n")
+        if before.strip():
+            sys.stdout.write(before)
+        self.refused = self._command != "status"
+        _report_fact(self._command, fact)
+
+    def _print(self, name: str, text: str) -> None:
         target = sys.stderr if name == "stderr" else sys.stdout
         target.write(self._cleaners[name].clean(text))
         target.flush()
@@ -200,8 +271,10 @@ def _deploy(args: argparse.Namespace) -> int:
     if args.command == "switch" and not (args.model_path or args.repo):
         print("參數錯誤：switch 需要 --model-path，或 --repo（llama.cpp 與 basalt 另加 --file）", file=sys.stderr)
         return EXIT_UNAVAILABLE
-    stream = _Stream()
-    result = deploy.run_action(_transport(args), args.command, settings, stream, args.engine)
+    with closing(_Stream(args.command)) as stream:
+        result = deploy.run_action(_transport(args), args.command, settings, stream, args.engine)
+    if stream.refused:
+        return EXIT_FAILED
     if result.exit_status != 0:
         print(f"\n{args.command} 沒有完成（遠端腳本以 {result.exit_status} 結束）。", file=sys.stderr)
         if stream.asked_terminal:
@@ -219,7 +292,10 @@ def _deploy(args: argparse.Namespace) -> int:
 
 
 def _prepare(args: argparse.Namespace) -> int:
-    result = deploy.run_prepare(_transport(args), _Stream(), args.from_source, args.engine)
+    with closing(_Stream(args.command)) as stream:
+        result = deploy.run_prepare(_transport(args), stream, args.from_source, args.engine)
+    if stream.refused:
+        return EXIT_FAILED
     if result.exit_status != 0:
         print(f"\nprepare 沒有完成（遠端腳本以 {result.exit_status} 結束）。", file=sys.stderr)
         return EXIT_FAILED
@@ -228,7 +304,8 @@ def _prepare(args: argparse.Namespace) -> int:
 
 
 def _action(args: argparse.Namespace) -> int:
-    result = deploy.run_action(_transport(args), args.command, None, _Stream(), args.engine)
+    with closing(_Stream(args.command)) as stream:
+        result = deploy.run_action(_transport(args), args.command, None, stream, args.engine)
     if result.exit_status != 0:
         return EXIT_FAILED
     if args.command == "restart":
@@ -248,6 +325,11 @@ def _key(args: argparse.Namespace) -> int:
         return EXIT_FAILED
     sys.stderr.write(clean_text(result.stderr))
     if result.exit_status != 0:
+        # 被拒絕時腳本在 stdout 回報事實。
+        for line in result.stdout.splitlines():
+            _, fact = deploy.parse_fact(line)
+            if fact:
+                _report_fact(args.command, fact)
         return EXIT_FAILED
     sys.stdout.write(clean_text(result.stdout))
     return EXIT_OK
@@ -309,7 +391,10 @@ def main(argv: list[str] | None = None) -> int:
     except ProtocolError as error:
         print(f"輸出格式錯誤：遠端腳本的輸出無法解讀（{clean_text(str(error))}）", file=sys.stderr)
     except KeyboardInterrupt:
-        print("\n已中斷。遠端的工作可能仍在進行；重新執行相同指令會接續。", file=sys.stderr)
+        if args.command in ("preflight", "tunnel"):
+            args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
+        follow = "。" if args.command == "prepare" else f"；執行 {_command(args, 'status')} 查看。"
+        print(f"\n已中斷。遠端的工作可能仍在進行{follow}", file=sys.stderr)
     return EXIT_UNAVAILABLE
 
 

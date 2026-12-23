@@ -55,6 +55,7 @@ case "$ACTION" in
   key|rotate-key|add-students) [[ $# -eq 2 ]] || { echo 'key/rotate-key 需代號；add-students 需人數（教師版）。' >&2; exit 2; } ;;
   *) echo '用法：[deploy|switch|restart|status|stop|verify]；教師另有 key/rotate-key ID、add-students N。' >&2; exit 2 ;;
 esac
+# 本腳本由 runnable_script() 和 operation.sh 組在一起執行，不能單獨執行。
 # RISU 在本腳本之前放了兩個不匯出的變數：LIMITS_PY 是 limits.py，RISU_PYTHON 是 manager.py 與它的模組。
 # 可由 RISU_*_SECONDS 指定的時間限制（秒）只有 limits.py 這一份定義。
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。
@@ -77,9 +78,6 @@ if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
   chmod 755 "$APP" "$APP/logs" "$APP/tmp"
   chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
 fi
-command -v flock >/dev/null || { echo '缺少 flock，請先安裝 util-linux。' >&2; exit 1; }
-exec 9> "$APP/run/setup.lock"
-flock -n 9 || { echo '另一份安裝程式正在執行。' >&2; exit 1; }
 export HF_HOME="$APP/cache/huggingface"
 export HF_HUB_CACHE="$HF_HOME/hub"
 export XDG_CACHE_HOME="$APP/cache"
@@ -97,8 +95,14 @@ fi
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
   manager check-key
 fi
+# 把這次操作寫進紀錄，連同之前的服務狀態。
+if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart || "$ACTION" == stop ]]; then
+  earlier="$(manager earlier 2>/dev/null)" || earlier=unknown
+  risu_record "$earlier"
+fi
 # 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。
 manager_python=python3
+give_token=''
 if [[ "$ACTION" == switch || ( "$ACTION" == deploy && ! -s "$APP/config.json" ) ]]; then
   model_source="$(manager model-source)"
   if [[ "$model_source" == huggingface ]]; then
@@ -106,19 +110,22 @@ if [[ "$ACTION" == switch || ( "$ACTION" == deploy && ! -s "$APP/config.json" ) 
     flock 8
     manager_python="$APP/hf-venv/bin/python"
     if [[ ! -x "$manager_python" ]]; then
-      if ! python3 -m venv "$APP/hf-venv"; then
+      if ! python3 -m venv "$APP/hf-venv" >&2; then
         manager dependencies
-        python3 -m venv "$APP/hf-venv"
+        python3 -m venv "$APP/hf-venv" >&2
       fi
     fi
     if ! "$manager_python" -c 'import huggingface_hub' 2>/dev/null; then
-      "$manager_python" -m pip install 'huggingface_hub>=0.34,<2'
+      "$manager_python" -m pip install 'huggingface_hub>=0.34,<2' >&2
     fi
     exec 8>&-
     # 只有真的要下載模型的 manager.py 拿得到 token，一律用 HF_TOKEN 這個名稱；沒有 token 就不設。
     [[ "${HF_TOKEN:-}" == *[![:space:]]* ]] || HF_TOKEN="${HUGGING_FACE_HUB_TOKEN:-}"
-    [[ -z "$HF_TOKEN" ]] || export HF_TOKEN
+    [[ -z "$HF_TOKEN" ]] || give_token=1
   fi
 fi
 # Nothing follows the manager: its exit status is the script's.
-exec "$manager_python" /dev/stdin "$ACTION" ${VALUE:+"$VALUE"} < <(printf '%s' "$RISU_PYTHON")
+(
+  [[ -z "$give_token" ]] || export HF_TOKEN
+  exec "$manager_python" /dev/stdin "$ACTION" ${VALUE:+"$VALUE"} < <(printf '%s' "$RISU_PYTHON")
+)

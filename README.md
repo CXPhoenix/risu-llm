@@ -77,7 +77,7 @@ risu deploy <host> --engine basalt --repo jesdga/Qwen4-35B-A3B-Basalt --file Qwe
 - 一台主機同時只跑一種引擎。llama.cpp 與 vLLM 互換用 `risu switch <host> --engine … --model-path …`（兩者共用同一份部署設定，`deploy` 會拒絕換引擎）；與 Basalt 互換則先 `risu stop <host> --engine 原本的引擎`，再用新的 `--engine` 執行 `risu deploy`。主機上同時留有兩種部署時，`status`、`verify`、`key`、`stop` 要加 `--engine` 指定。
 - RISU 只用 SSH 金鑰登入。有密碼保護的金鑰請先用 `ssh-add` 加入 ssh-agent。
 - 受限或私人模型：先在自己的終端機設定環境變數 `HF_TOKEN` 再執行 `risu deploy`，它只在這一次傳到遠端。
-- 下載大模型時請保持連線；中斷後重新執行相同的 `risu deploy` 會接續。
+- 下載大模型時請保持連線。連線中斷後先執行 `risu status`；沒有操作進行中時，重新執行相同的 `risu deploy` 會接續。
 - Gateway 監聽遠端主機的 18081 連接埠（所有介面），沒有正確的 API Key 一律回 401。走 `risu tunnel` 時流量經 SSH 加密；若改用供應商的連接埠轉送直接連線，請確認它是 HTTPS。
 - RISU 下載到遠端主機的這些檔案都釘住版本並比對 SHA-256：Caddy 2.11.9、預先編譯的 llama.cpp b12864、Basalt v0.10.0、CUDA 執行期函式庫、Ubuntu 24.04 的 glibc 與 libstdc++、patchelf。其他下載沒有由 RISU 比對：uv 的官方安裝程式（Basalt 與 vLLM，主機沒有 `uv` 時）、Python 套件（vLLM 與它的相依套件、下載模型用的 `huggingface_hub`、Basalt 的相依套件），以及 `--from-source` 用到的 llama.cpp 原始碼、CMake 與系統套件。
 - 用完記得在 GPUtw 控制台停止執行個體，否則會持續計費。
