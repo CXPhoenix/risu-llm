@@ -316,12 +316,12 @@ def proc_identity(pid):
         return None
 
 
-# 接在 processes.sh 之後的呼叫：回答 running <PID> <啟動時間>、stopped 或 unknown <PID>。
+# 接在 processes.sh 之後的呼叫：回答 running <PID>、stopped 或 unknown <PID>。
 ASK_RECORD = r'''
 set -Eeuo pipefail
 rc=0; recorded_service classic "$1" || rc=$?
 case $rc in
-  0) printf 'running %s %s\n' "$SERVICE_PID" "$PROCESS_START" ;;
+  0) printf 'running %s\n' "$SERVICE_PID" ;;
   1) echo stopped ;;
   2) printf 'unknown %s\n' "$SERVICE_PID" ;;
 esac
@@ -362,7 +362,8 @@ def require_listeners(port, engine_may_be_absent=False):
         if state == 'foreign':
             who = f'：{program}（PID {holder}），' if holder else '，這台主機沒有顯示是哪個程式。'
             raise RuntimeError(f'Port {checked} 被別的程式占用{who}沒有送出請求。')
-        reason = f'讀不到程序 {holder} 的狀態' if holder else result.stderr.strip()
+        unread = result.stderr.strip() or '讀不到監聽中的 port（需要 find 與 awk）'
+        reason = f'讀不到程序 {holder} 的狀態' if holder else unread
         raise RuntimeError(f'無法判斷 port {checked} 由誰監聽，沒有送出請求：{reason}')
 
 
@@ -383,26 +384,26 @@ def require_free(port):
 
 
 def check_ports(*confs):
-    """設定裡的 port 沒有被別的程式占用；有的話或無法判斷時，以那段檢查的 exit status 結束。"""
+    """設定裡的 port 沒有被別的程式占用；有的話或無法判斷時，以 1 結束。"""
     ports = [str(conf[field]) for conf in confs if conf for field in ('private_port', 'public_port')]
     command = ['bash', '-p', '-c', processes.SOURCE + CHECK_PORTS, 'risu', *ports]
     status = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=60, env=clean_env()).returncode
     if status:
-        sys.exit(status)
+        sys.exit(1)
 
 
 def owned(kind):
-    """紀錄裡的服務仍在執行時回傳它的 pid 與啟動時間，沒有在執行是 None；無法判斷時丟出例外。"""
+    """紀錄裡的服務仍在執行時回傳它的 pid，沒有在執行是 None；無法判斷時丟出例外。"""
     command = ['bash', '-p', '-c', processes.SOURCE + ASK_RECORD, 'risu', str(APP / f'run/{kind}.json')]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                             timeout=60, env=clean_env())
-    found = re.fullmatch(r'(?:running ([0-9]+) ([0-9]+)|(stopped)|unknown ([0-9]+))\n', result.stdout)
+    found = re.fullmatch(r'(?:running ([0-9]+)|(stopped)|unknown ([0-9]+))\n', result.stdout)
     if result.returncode or not found:
         raise RuntimeError(f'無法判斷 {kind} 是否在執行（exit {result.returncode}）：{result.stderr.strip()}')
-    pid, start, stopped, unknown = found.groups()
+    pid, stopped, unknown = found.groups()
     if unknown:
         raise RuntimeError(f'讀不到程序 {unknown} 的狀態；服務可能仍在執行，紀錄已保留。')
-    return None if stopped else {'pid': int(pid), 'start': start}
+    return None if stopped else {'pid': int(pid)}
 
 
 def spawn(kind, cmd, environment=None):
@@ -414,8 +415,7 @@ def spawn(kind, cmd, environment=None):
     with (APP / f'logs/{kind}.log').open('ab') as log, open(os.devnull, 'rb') as devnull:
         process = subprocess.Popen(cmd, stdin=devnull, stdout=log, stderr=log,
                                    start_new_session=True, close_fds=True, env=environment)
-    # A shebang launcher may exec once more after Popen's handshake. Wait for
-    # its command line to settle before persisting an identity for later runs.
+    # 等參數穩定才寫紀錄：紀錄保留完整參數（shebang 啟動器可能再 exec 一次），也藉此發現立刻退出的程序。
     identity = proc_identity(process.pid)
     for _ in range(20):
         time.sleep(.1)
@@ -436,7 +436,8 @@ def stop(kind):
     data = owned(kind)
     if not data:
         return
-    os.kill(data['pid'], signal.SIGTERM)
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(data['pid'], signal.SIGTERM)
     grace = limits.limit('RISU_ENGINE_GRACE_SECONDS') if is_engine(kind) else GATEWAY_STOP_TIMEOUT
     deadline = time.monotonic() + grace
     while owned(kind):
@@ -1613,6 +1614,10 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         print('\n已中止。', file=sys.stderr)
         sys.exit(130)
+    except subprocess.TimeoutExpired as exc:
+        # 只印程式名稱與秒數：參數裡是整段腳本。
+        print('[ERROR] ' + shown(f'{Path(exc.cmd[0]).name} 在 {exc.timeout:.0f} 秒內沒有結束。'), file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:
         detail = shown(exc)
         sensitive = [os.getenv('CLASS_LLM_API_KEY', ''), os.getenv('OPENAI_API_KEY', '')]

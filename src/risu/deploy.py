@@ -57,7 +57,7 @@ def runnable_script(name: str) -> str:
 
 
 def _script(name: str) -> str:
-    """部署腳本與它用到的 Python；操作的鎖（operation.sh）由呼叫端組在前面。"""
+    """部署腳本與它用到的 Python；操作的鎖（operation.sh）與 processes.sh 由呼叫端組在前面。"""
     script = remote_script(name)
     if name != _CLASSIC.script:
         return script

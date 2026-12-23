@@ -4,7 +4,6 @@ from contextlib import closing
 import pytest
 
 from risu.cli import _parser, _Stream
-from risu.deploy import Busy, parse_fact
 from risu.preflight import Check, ProtocolError, parse_report
 
 
@@ -139,7 +138,7 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
         "", f"{installing}，開始時間 {when}。\n這次的 restart 沒有執行，主機上沒有任何變更。\n"
     )
     # 不認得的名稱與值的數目不對，當作一般文字清理後顯示。
-    for values in ("port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra"):
+    for values in ("port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra", "unknown\tflock"):
         assert shown(f"\x1b[31mRISU-FACT\t{values}\x1b[0m\n") == (f"RISU-FACT\t{values}\n", "")
 
 
@@ -167,5 +166,3 @@ def test_a_port_that_another_program_holds_is_reported(capsys):
         "port\t18080\tone\tpython3\t", "port\t18080\t123\tpython3\tcaddy",
     ):
         assert shown(values) == (f"RISU-FACT\t{values}\n", ""), values
-    packages = "RISU-FACT\tbusy\tprepare\t-\t1\tpackages\n"
-    assert parse_fact(packages) == ("", Busy("prepare", "-", 1, True))

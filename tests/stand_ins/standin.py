@@ -85,7 +85,11 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             if self.redirected("stream-redirect" if stream else "chat-redirect"):
                 return
             delay = behaviour("reply-delay") or (stream and behaviour("stream-delay"))
-            if delay:
+            if delay == "held":
+                # 測試移除行為檔之後才回覆。
+                while behaviour("reply-delay") is not None:
+                    time.sleep(0.1)
+            elif delay:
                 time.sleep(float(delay))
             text = behaviour("reply-text")
             if text is not None:

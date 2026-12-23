@@ -38,7 +38,7 @@ def test_example(new_host, client_key):
 - `command=(...)` 取代 image 的啟動指令，要自己啟動 sshd。例如讓 PID 1 不回收子程序：`new_host(command=("sh", "-c", "/usr/sbin/sshd -D -e & exec sleep infinity"))`。
 - `environment` 寫進 `/etc/environment`。不要用 `docker run -e`：sshd 為每個 session 重新建立環境變數，容器的環境變數傳不到 SSH session（例外：RISU 會從 PID 1 補回 `PATH`、`LD_LIBRARY_PATH`、`CUDA_*`、`NVIDIA_*` 與 `VIRTUAL_ENV`）。
 
-`one_host(image, ...)` 以指定的 image 開一個空的主機；`ssh_image_2004` 是同一個 Dockerfile 換成 Ubuntu 20.04（Bash 5.0）；`ssh_image_git` 是共用的 image 加上真的 `git`，名稱是 `risu-prepare-git`。
+`one_host(image, ...)` 以指定的 image 開一個空的主機（`command` 參數和 `new_host` 的相同）；`ssh_image_2004` 是同一個 Dockerfile 換成 Ubuntu 20.04（Bash 5.0）；`ssh_image_git` 是共用的 image 加上真的 `git`，名稱是 `risu-prepare-git`。
 
 不做部署、只讀取的測試用 session 共用的 `host_a`（沒有 GPU）與 `host_b`（有假 GPU、沒有參數說明的 `llama-server`，沒有 vLLM）。會在這種主機上留下檔案的測試改用 `fresh_host_b`：條件和 `host_b` 相同，但只給一個測試用。
 
@@ -90,7 +90,7 @@ finally:
 | `never-listen` | 記下 `started` 後不開始監聽；收到 SIGTERM 仍會結束。引擎啟動前設定 |
 | `hold-listen` | 記下 `started` 後先不監聽，每 0.2 秒看一次，檔案移除後開始監聽。引擎啟動前設定 |
 | `linger` | 內容是秒數；收到 SIGTERM 後主執行緒先結束，另一個執行緒繼續監聽這麼久，程序才結束。引擎啟動前設定 |
-| `reply-delay` | 內容是秒數；帶有效 Key 的對話請求記下 `chat` 後才延遲回覆 |
+| `reply-delay` | 內容是秒數，或 `held`（等到行為檔移除）；帶有效 Key 的對話請求記下 `chat` 後才延遲回覆 |
 | `stream-delay` | 內容是秒數；只延遲串流的對話請求 |
 | `models-redirect` | 內容是網址開頭；帶有效 Key 的 `GET /v1/models` 回 302，`Location` 是它加上原本的路徑 |
 | `chat-redirect` | 同 `models-redirect`，用在非串流的對話請求（記下 `chat` 之後） |

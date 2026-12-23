@@ -80,7 +80,7 @@ risu_end() {
         { printf 'ended=%(%s)T\noutcome=%s\n' -1 "$outcome" >> "$risu_record_file"; } 2>/dev/null || true
     fi
     exec 3>&- 4>&- 5>&- 6>&- >&- 2>&-
-    # Bash 5.0 以前的 wait 只等得到最後一個；逐次查看讓 Bash 把兩個都回收。
+    # Bash 5.0 與更早的 wait 只等得到最後一個；逐次查看讓 Bash 把兩個都回收。
     while kill -0 "$risu_out" 2>/dev/null || kill -0 "$risu_err" 2>/dev/null; do sleep 0.02 || break; done
     exit "$rc"
 }

@@ -1,5 +1,5 @@
 # RISU：回答「紀錄裡的服務是否仍在執行」與「誰在監聽這個 port」，llama.cpp、vLLM 與 Basalt 共用。
-# 只定義函式與變數，不執行任何事；deploy.py 把本檔組在部署腳本之前。
+# 只定義函式，不執行任何事；deploy.py 把本檔組在部署腳本之前。
 # 這裡不用 here-document 與 here-string，不寫檔案，也不用 Python：磁碟滿或沒有系統 python3 時 status 與 stop 也要能用。
 
 # process_start <pid>：0 在執行，1 已經結束，2 程序還在但讀不到狀態。
@@ -177,7 +177,7 @@ port_free() {
     if listener "$1" "$2"; then
       [[ $LISTENER != none ]] || return 0
     elif [[ -z $HOLDER ]]; then
-      echo "讀不到監聽中的 port，無法判斷 port $2 是否被占用，沒有啟動新的服務。"
+      echo "讀不到監聽中的 port（需要 find 與 awk），無法判斷 port $2 是否被占用，沒有啟動新的服務。"
       return 1
     fi
     (( left > 0 )) || break
@@ -202,7 +202,7 @@ check_ports() {
       if [[ -n $HOLDER ]]; then
         echo "讀不到程序 $HOLDER 的狀態，無法判斷是誰占用 port $port。" >&2
       else
-        echo "讀不到監聽中的 port，無法判斷 port $port 是否被占用。" >&2
+        echo "讀不到監聽中的 port（需要 find 與 awk），無法判斷 port $port 是否被占用。" >&2
       fi
       return 2
     fi

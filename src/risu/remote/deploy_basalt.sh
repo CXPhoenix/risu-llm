@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RISU：在 Remote Host 上部署 Basalt（https://github.com/jesdga95/basalt）。
 # 用法：deploy_basalt.sh [deploy|switch|status|verify|restart|stop]
-# 除了 limits，要由 runnable_script() 和 operation.sh 組在一起執行，不能單獨執行。
+# 除了 limits，要由 runnable_script() 和 operation.sh、processes.sh 組在一起執行，不能單獨執行。
 # 設定一律由環境變數傳入；留白代表沿用已保存的設定。
 #   MODEL_SOURCE=local        LOCAL_MODEL_PATH=/abs/model.basalt
 #   MODEL_SOURCE=huggingface  MODEL_REPO=owner/repo  MODEL_FILE=name.basalt  [HF_REVISION=main]
@@ -182,10 +182,13 @@ loopback_curl() { curl -q --noproxy '*' "$@"; }
 # 那個 port 放進 SILENT_PORT。
 # 別人在監聽或無法判斷時結束腳本，所以不可在 $( … ) 裡呼叫。
 own_listeners() {
-  local port
+  local port why
   for port; do
-    listener basalt "$port" \
-      || fail "無法判斷 port $port 由誰監聽${HOLDER:+（讀不到程序 $HOLDER 的狀態）}，沒有送出請求。"
+    if ! listener basalt "$port"; then
+      why='讀不到監聽中的 port，需要 find 與 awk'
+      [[ -z "$HOLDER" ]] || why="讀不到程序 $HOLDER 的狀態"
+      fail "無法判斷 port $port 由誰監聽（$why），沒有送出請求。"
+    fi
     case $LISTENER in
       none) SILENT_PORT=$port; return 1 ;;
       foreign)
@@ -245,8 +248,8 @@ check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
 verify() {
   local private="$1" port="$2" name="$3" body reply
   body="{\"model\":\"$name\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ready.\"}],\"max_tokens\":32,\"reasoning_effort\":\"none\"}"
-  # Key 由管線交給 curl：不進參數，也不用 here-string（舊版 Bash 會為它寫暫存檔）。
   require_listeners "$private" "$port"
+  # Key 由管線交給 curl：不進參數，也不用 here-string（舊版 Bash 會為它寫暫存檔）。
   reply="$(printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
     | loopback_curl -fsS -K - --max-time "$REPLY_LIMIT" "http://127.0.0.1:$port/v1/chat/completions" \
       -H 'Content-Type: application/json' -d "$body")" \
