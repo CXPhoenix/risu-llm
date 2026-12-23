@@ -395,6 +395,10 @@ def test_an_interrupted_build_from_source_can_be_run_again(one_host, ssh_image_g
     server = f"{_BUILD}/src/llama.cpp-b12864/build/bin/llama-server"
     assert f"[通過] llama-server（llama-server）：{server}" in out.splitlines(), out
 
+    # 既有、完整、沒有修改的原始碼沿用，再執行一次照樣完成。
+    code, out, err = risu("prepare", *host, *source)
+    assert code == 0, out + err
+
     # 老師在原始碼裡開了還沒有 commit 的 branch 並修改：建置停下，修改與建好的 llama-server 都留著。
     source_dir = f"{_BUILD}/src/llama.cpp-b12864"
     built = in_host(container, "stat", "-c", "%i", _ENV_FILE)

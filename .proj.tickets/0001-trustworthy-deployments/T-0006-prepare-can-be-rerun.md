@@ -243,7 +243,7 @@ others, which are matters of taste, false positives, accepted design, or states 
 
 - A network failure that the Remote Host does not notice does not end `prepare`; AC-66 speaks of the session there.
 - The end of a session is not noticed when a program outside the container brought it in, when the SSH server is not
-  OpenSSH and was itself started from an OpenSSH session, or, in a short moment at the start, when the login shell
+  OpenSSH and the process that started the Bash does not end with the session, or, in a short moment at the start, when the login shell
   stays between `sshd` and Bash. `prepare` then runs to its end and releases the lock; a rerun is only refused until
   then. The `ubuntu-base` image of GPUtw is not such a host.
 - When only the main Bash is killed, the current step still finishes and holds the lock. A program that leaves its process
@@ -348,3 +348,8 @@ temporary folder of RISU, and then moved to its place in one step. It is no long
 nothing there is ever removed. This replaces the folder with `.tmp` of round 2. The known limits do not change.
 
 Affected tests on Windows, exit 0 each: the test of row 3 and the record of the scripts.
+
+A second model agreed to 417f8bb in this round and asked for two things, included here: the test of row 3 also runs
+`prepare --from-source` again on a complete, unchanged source folder, the way a rerun takes after an interrupted
+compilation (seen red with the source folder moved into itself), and the known limit on SSH servers other than OpenSSH
+names the process that started the Bash.
