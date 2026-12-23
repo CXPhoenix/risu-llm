@@ -232,8 +232,9 @@ Product: `uv sync`, then `uv run pytest` (needs Docker running; the tests start 
 containers and fail, not skip, without it). Coverage: `uv run pytest --cov=risu
 --cov-report=term-missing`. The CLI is `uv run risu`.
 During a ticket run only the affected tests. The one full run is the final gate:
-`uv run pytest -n 4 --cov=risu --cov-report=term-missing`. Without `-n` the suite runs once after the last ticket of a
-batch and once before a release. How to use the stand-ins, the container fixture and the v0.1.0 fixtures:
+`uv run pytest -n 4 --cov=risu --cov-report=term-missing` on Linux (WSL) and, at the same time, the tests of the
+Operator's side on Windows ([tests/README.md](tests/README.md)). Without `-n` the whole suite runs on Windows once after
+the last ticket of a batch and once before a release. How to use the stand-ins, the container fixture and the v0.1.0 fixtures:
 [tests/README.md](tests/README.md).
 
 ## Reference

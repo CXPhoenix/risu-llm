@@ -8,11 +8,15 @@
 uv sync
 uv run pytest tests/test_basalt.py                          # 一個檔案（開發時只跑受影響的測試）
 uv run pytest tests/test_basalt.py -k nobody                # 一個測試
-uv run pytest -n 4 --cov=risu --cov-report=term-missing     # final gate：全部，含 coverage
-uv run pytest --cov=risu --cov-report=term-missing          # 循序：每批 ticket 結束後與發佈前各一次
+uv run pytest -n 4 --cov=risu --cov-report=term-missing     # final gate 之一：全部，在 Linux（WSL）
+uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py
+                                                            # final gate 之二：Operator 這一端，在 Windows
+uv run pytest --cov=risu --cov-report=term-missing          # 循序，在 Windows：每批 ticket 結束後與發佈前各一次
 ```
 
 `-n` 最多 4。session 共用的主機 fixture 每個 worker 各開一份，4 個 worker 時最多 12 個容器。實測過 8 個：兩次都通過，但只快約 1 分鐘，電腦也更忙，檢查秒數的測試較容易誤判。
+
+final gate 的兩部分同時跑，都通過才算通過，測的是已 commit 的同一個 SHA。
 
 平行執行時失敗要查出原因，不可重跑到通過為止。每個測試都要能單獨執行，不依賴其他測試的順序。
 

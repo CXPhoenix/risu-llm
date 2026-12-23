@@ -45,6 +45,8 @@ These fill gaps of the spec.
   command started.
 - The functions of T-0001 that recognise a process by id and start time are the starting point. The test of
   T-0001 that writes a process record directly changes with the record's format.
+- The supervisor of vLLM is recognised by both of its command lines, that of v0.1.0 and the present one.
+- A command leaves no ended child process behind on a Remote Host whose PID 1 does not collect them.
 
 ## 給使用者（zh-TW）
 
@@ -66,3 +68,8 @@ Merges after T-0006.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last 2 items under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0004
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0004: the last
+2 items under "Settled in this ticket". No criterion and no dependency changed.

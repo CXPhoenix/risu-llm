@@ -22,3 +22,4 @@ hardware.
 - A given RISU version always runs the same remote script, so a report of a failure can be
   reproduced from the version number alone.
 - The remote scripts are product code: they are reviewed and tested like the Python around them.
+- How they reach the host: [ADR-0009](0009-scripts-are-sent-not-stored.md).

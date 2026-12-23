@@ -6,7 +6,8 @@ date: 2026-12-22
 # RISU is agentless; the Remote Host's files are the truth
 
 RISU leaves no resident program of its own on a Remote Host. Each operation opens a Transport
-(SSH by default), uploads and runs a script, reads the result and disconnects. The state of a
+(SSH by default), sends and runs a script, reads the result and disconnects
+([ADR-0009](0009-scripts-are-sent-not-stored.md)). The state of a
 Deployment lives in files on the Remote Host; the Profile on the Operator's computer records only
 how to reach the host and what was last asked of it, and loses when the two disagree.
 

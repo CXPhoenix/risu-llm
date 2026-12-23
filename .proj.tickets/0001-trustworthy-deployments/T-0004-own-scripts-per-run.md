@@ -2,7 +2,7 @@
 id: T-0004
 title: "Each command runs its own scripts"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0001]
 ---
 
@@ -289,3 +289,9 @@ those two were checked by hand (stages 6 and 7). The files in `src/risu/remote/`
 number. The criteria are ticked as verified with stand-ins for the engines and not on a real host.
 
 READY TO MERGE at 61cd52106f2a4eda209c885ad1e88701049e3084
+
+### 2026-12-23 — merged
+
+Merged into the local `main` at 72247b0 with `--no-ff`; not pushed. The user authorised local merges for T-0001 to
+T-0009 on the condition of a review against the global context and a committee of several models; all three members
+agreed to 61cd521. The code and tests on `main` equal that commit, so the suite was not run again.

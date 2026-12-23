@@ -36,6 +36,9 @@ These fill gaps of the spec.
 - How a script notices that its SSH session has ended, and ends its child processes. The deployment scripts
   use the same means in T-0021 to T-0023.
 - A test shows that the output of `prepare` contains no API Key and no internal key.
+- A failing output does not end the work, and the end of standard input does not mean that the connection is lost
+  (see the record of T-0004 on where each run ends).
+- The file with the engine's environment is replaced in one step, also by `prepare --from-source`.
 
 ### Approved differences from the spec
 
@@ -71,3 +74,8 @@ Merges before T-0007, which also changes how processes are recognised and ended.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0002: the last
 item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0004
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0004: the last
+2 items under "Settled in this ticket". No criterion and no dependency changed.

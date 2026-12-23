@@ -47,6 +47,8 @@ These fill gaps of the spec.
 - The message format says which text goes to stdout and which to stderr, for every command and both
   families.
 - A `stop` next to a deployment in progress does not remove the copy of the key that the engine is about to read.
+- A record that cannot be written, on a full disk for example, does not keep `stop` from finishing.
+- Recording works on a Remote Host that has only Basalt and no system-wide Python 3.
 
 ## 給使用者（zh-TW）
 
@@ -71,3 +73,8 @@ last 2 items under "Settled in this ticket". No criterion and no dependency chan
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0002: the last
 item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0004
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0004: the last
+2 items under "Settled in this ticket". No criterion and no dependency changed.
