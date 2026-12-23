@@ -295,4 +295,18 @@ READY TO MERGE at 5238fb4ed4bb05cb9a5e9bb4256cbbc78d2b9128
 Merged into the local `main` at fd119e2 with `--no-ff`; not pushed. The user authorised local merges for T-0001 to
 T-0009 on the condition of a review against the global context and a committee of several models; all three members
 agreed to 5238fb4. The code and tests on `main` equal that commit, so the suite was not run again.
-A short check on a real host with all three Inference Engines follows and is recorded here.
+
+**On real hosts.** Two rented machines with an RTX 5090, `main` at fd119e2, all three Inference Engines with a real model,
+from Windows:
+
+- An operation in progress (`switch` of llama.cpp, `restart` of vLLM and Basalt): `status` names it with its start; `key`
+  and `deploy`, for llama.cpp `key`, `stop` and `verify`, are refused. The Operator's process was ended meanwhile: the
+  operation went on to its end, the record says `completed`, the lock was free with the services running, and `verify`
+  passed.
+- The answer of `verify` is on stdout; each `stop` is recorded; no process or script of an operation is left.
+- vLLM also as an upgrade of a Deployment made by v0.1.0 from PyPI: `status`, `verify`, `key`, `stop` and `restart` work,
+  the files of v0.1.0 are unchanged.
+- The checks of T-0002 to T-0004 on keys, tokens and scripts passed again.
+
+A `restart` of llama.cpp ends within 6 seconds there, too fast to look at it in progress, so `switch` to a larger model was
+used. Not checked there: Ctrl+C, a `prepare` in progress, a host without `flock`, ARM64.
