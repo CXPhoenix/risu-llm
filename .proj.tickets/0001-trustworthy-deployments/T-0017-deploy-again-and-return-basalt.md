@@ -46,6 +46,8 @@ These fill gaps of the spec.
 
 - The return is shown here with `deploy`; T-0019 uses it for `switch`.
 - Returning works from the saved settings and needs nothing from the SSH session.
+- The return writes the Gateway configuration again from the saved settings, and stops a Gateway that it started when the
+  return itself fails.
 
 ### Approved differences from the spec
 
@@ -76,3 +78,8 @@ Where they differ from the spec, these apply.
 The user approved the breakdown of the epic into 28 tickets and the differences D1 to D6 in the master
 session, after two rounds of review by an independent challenger and Codex. The corrections of the second
 round were applied without a third review.
+
+### 2026-12-24 — additions after T-0007 and the plan of T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.

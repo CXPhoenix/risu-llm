@@ -47,6 +47,10 @@ These fill gaps of the spec.
   loading".
 - T-0009 already makes a `deploy` without saved settings end a running engine of its family first. The rest of AC-41 is
   delivered here.
+- T-0008 already ends old services by force after the grace period and waits until they are gone; AC-30 for these commands is
+  verified here.
+- When a check fails after the Gateway was started, also because another program appeared on a port, the Gateway is stopped
+  too.
 
 ### Approved differences from the spec
 
@@ -81,4 +85,9 @@ last item under "Settled in this ticket". No criterion and no dependency changed
 ### 2026-12-23 — additions after T-0006 and the plans of T-0007 and T-0009
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0007 and the plan of T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
 criterion and no dependency changed.

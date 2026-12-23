@@ -47,6 +47,10 @@ These fill gaps of the spec.
 - If the health check of an installed Basalt asks for a key, `deploy` ends at once with that reason.
 - After ending a process by force, `restart` and the first `deploy` wait until it is gone before they start
   another.
+- When a check fails after the Gateway was started, also because another program appeared on a port, the Gateway is stopped
+  too.
+- When Basalt has ended before it is verified, the message names its log file. When the wait for a free port takes too long,
+  the message still names the port and, if known, its holder. A program without a readable name is shown by its process id.
 
 ### Approved differences from the spec
 
@@ -77,3 +81,8 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last 3 items under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0007 and the plan of T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
+criterion and no dependency changed.

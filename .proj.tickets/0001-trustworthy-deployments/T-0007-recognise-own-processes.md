@@ -2,7 +2,7 @@
 id: T-0007
 title: "RISU recognises its own processes and refuses foreign ones"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0005]
 ---
 
@@ -361,3 +361,15 @@ most of this ticket is, run on the Remote Host and have no number: the table by 
 verified with stand-ins for the engines; the master records the checks on real hosts.
 
 READY TO MERGE at 4a2d6d9c3bba043b55783b269f85b86bc468fb95
+
+### 2026-12-24 — merged
+
+Checked on two rented machines with an RTX 5090 (Ubuntu 22.04, kernel 7.0) with the product of 099ef38, which is the merged one: Basalt
+v0.10.0, llama.cpp b12864 and vLLM, each with a Gemma 4 model; Basalt and llama.cpp from a Deployment of v0.1.0. All checks passed: both
+listening sockets are opened by root and their holders are shown; every service process carries the mark; `status`, `verify`, `restart`,
+`deploy` again, `switch` and `stop` exit 0; with another program on the engine port `deploy`, `restart` and `verify` exit 1 and name it, it
+receives no request, and `stop` leaves it alone. When the parent process of Basalt is ended by force, its child ends by itself.
+
+Merged into the local `main` at 43e48e8 with `--no-ff`; not pushed. The user authorised local merges for T-0001 to T-0009 on the condition of a
+review against the global context and a committee of several models. All three members agreed, one after a second look at the reasons for
+four remarks. The code and tests on `main` equal the gated commit 4a2d6d9, so the suite was not run again.
