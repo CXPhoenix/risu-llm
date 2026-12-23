@@ -21,6 +21,19 @@ def in_host(container: str, *command: str, input: bytes | None = None) -> bytes:
     ).stdout
 
 
+def file_hashes(container: str, *left_out: str) -> str:
+    """/workspace 底下每個檔案的雜湊；logs 資料夾裡的與 left_out 不算。"""
+    find = "find /workspace -name logs -prune -o -type f -exec sha256sum {} + | sort -k 2"
+    lines = in_host(container, "sh", "-c", find).decode().splitlines()
+    return "\n".join(line for line in lines if line.split(maxsplit=1)[1] not in left_out)
+
+
+def install(container: str, path: str, script: str) -> None:
+    """在容器裡放一支 shell 腳本指令。"""
+    write = 'cat > "$1" && chmod 755 "$1"'
+    in_host(container, "sh", "-c", write, "sh", path, input=f"#!/bin/sh\n{script}\n".encode())
+
+
 def date(container: str) -> int:
     return int(in_host(container, "date", "+%s"))
 

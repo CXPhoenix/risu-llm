@@ -4,8 +4,8 @@ import time
 
 import v010
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, assert_line_with_start_time, clear_behaviour, clock, date, events, hold_lock,
-    in_host, listening_ports, pids_named, refused, send_signal, set_behaviour,
+    ENGINE_PORT, GATEWAY_PORT, assert_line_with_start_time, clear_behaviour, clock, date, events, file_hashes, hold_lock,
+    in_host, install, listening_ports, pids_named, refused, send_signal, set_behaviour,
 )
 from risu_cli import risu, start_risu, ssh_options
 
@@ -42,13 +42,6 @@ def _start_held(container: str, stand_in: str, record: str, host: list[str], com
     return run
 
 
-def _files(container: str, *left_out: str) -> str:
-    """/workspace 底下每個檔案的雜湊；logs 資料夾裡的與 left_out 不算。"""
-    find = "find /workspace -name logs -prune -o -type f -exec sha256sum {} + | sort -k 2"
-    lines = in_host(container, "sh", "-c", find).decode().splitlines()
-    return "\n".join(line for line in lines if line.split(maxsplit=1)[1] not in left_out)
-
-
 def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_key):
     machine = new_host()
     container, host = machine.container, ssh_options(machine, client_key)
@@ -58,7 +51,7 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         container, "llama-server", "/workspace/student-llm/run/llama.json", host, "deploy", *model
     )
     try:
-        files, services = _files(container), pids_named(container, "llama-server")
+        files, services = file_hashes(container), pids_named(container, "llama-server")
         assert "/workspace/student-llm/secrets/engine-api-key.txt" in files and services
 
         def kept_out(command: str, *options: str) -> None:
@@ -91,7 +84,7 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
             tunnel.kill()
         assert code == 0, out + err
 
-        assert (_files(container), pids_named(container, "llama-server")) == (files, services)
+        assert (file_hashes(container), pids_named(container, "llama-server")) == (files, services)
 
         # v0.1.0 的 deploy 也被擋下；它只放上自己固定路徑的那支腳本。
         # 進行中的 deploy 啟動引擎時已經讀過行為檔，清掉之後它仍停在原處。
@@ -101,7 +94,7 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         )
         assert "另一份安裝程式正在執行。" in output, output
         uploaded = "/workspace/risu/deploy_student_llama.sh"
-        assert (_files(container, uploaded), pids_named(container, "llama-server")) == (files, services)
+        assert (file_hashes(container, uploaded), pids_named(container, "llama-server")) == (files, services)
     finally:
         deploy.kill()
 
@@ -150,7 +143,7 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
     earliest = date(container)
     restart = _start_held(container, "basalt", "/workspace/basalt-llm/run/basalt.pid", host, "restart")
     try:
-        files, services = _files(container), pids_named(container, "basalt")
+        files, services = file_hashes(container), pids_named(container, "basalt")
         assert "/workspace/basalt-llm/secrets/engine-api-key.txt" in files and services
 
         for command, options in (("key", []), ("switch", model)):
@@ -160,7 +153,7 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         assert code == 0, out + err
         started = assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
         assert "模型：class-llm" in (out + err).splitlines(), out + err
-        assert (_files(container), pids_named(container, "basalt")) == (files, services)
+        assert (file_hashes(container), pids_named(container, "basalt")) == (files, services)
 
         # 按一次 Ctrl+C 指令就結束；主機上的操作照常進行。
         restart.interrupt()
@@ -185,12 +178,6 @@ _NVIDIA_SMI = "/usr/local/bin/nvidia-smi"
 _HELD = "/tmp/risu-test-held"
 
 
-def _install(container: str, path: str, script: str) -> None:
-    """在容器裡放一支 shell 腳本指令。"""
-    write = 'cat > "$1" && chmod 755 "$1"'
-    in_host(container, "sh", "-c", write, "sh", path, input=f"#!/bin/sh\n{script}\n".encode())
-
-
 def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
     container, host = fresh_host_b.container, ssh_options(fresh_host_b, client_key)
     # 缺少 flock 在建立任何檔案之前就發現。
@@ -205,7 +192,7 @@ def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
 
     original = in_host(container, "cat", _NVIDIA_SMI)
     # prepare 檢查 GPU 時停住。
-    _install(container, _NVIDIA_SMI, f": > {_HELD}\nexec sleep 600")
+    install(container, _NVIDIA_SMI, f": > {_HELD}\nexec sleep 600")
     earliest = date(container)
     prepare = start_risu("prepare", *host)
     try:
@@ -213,7 +200,7 @@ def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
         while not in_host(container, "sh", "-c", 'if [ -e "$1" ]; then echo yes; fi', "sh", _HELD):
             assert prepare.process.poll() is None and time.monotonic() < deadline, prepare.output()
             time.sleep(0.2)
-        files = _files(container)
+        files = file_hashes(container)
 
         def kept_out(command: str, *options: str) -> None:
             refused(container, host, "risu prepare 正在這台主機上安裝推論引擎", earliest, command, *options)
@@ -229,7 +216,7 @@ def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
         assert "操作" not in out, out
         assert "尚未完成首次部署。請先執行 risu deploy。" in err.splitlines(), err
 
-        assert _files(container) == files
+        assert file_hashes(container) == files
 
         # 持有者被強制結束後，鎖就放開了。
         _end_lock_holders(container, [])
@@ -246,8 +233,8 @@ def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
     assert "缺少 CUDA Toolkit 的 nvcc" in err and "位置參數" not in err, out + err
 
     # 安裝工具印到 stdout 的內容出現在 stderr；stdout 只留給 risu 自己的完成訊息。
-    _install(container, "/usr/local/bin/nvcc", "echo 'Cuda compilation tools, release 12.8, V12.8.93'")
-    _install(container, "/usr/local/bin/apt-get", "echo 'stand-in apt-get output'\nexit 1")
+    install(container, "/usr/local/bin/nvcc", "echo 'Cuda compilation tools, release 12.8, V12.8.93'")
+    install(container, "/usr/local/bin/apt-get", "echo 'stand-in apt-get output'\nexit 1")
     code, out, err = risu("prepare", *host, "--from-source")
     assert (code, out) == (1, ""), (out, err)
     assert "stand-in apt-get output" in err.splitlines(), err
@@ -279,25 +266,25 @@ def test_an_operation_of_v010_in_progress_keeps_operations_out(new_host, client_
                 refused(container, host, running, earliest, command, *options)
 
             # 只看一眼的指令什麼都不建立。
-            files, services = _files(container), pids_named(container, stand_in)
+            files, services = file_hashes(container), pids_named(container, stand_in)
             assert services
             code, out, err = risu("status", *host)
             assert code == 0, out + err
             assert_line_with_start_time(container, out, f"操作進行中：RISU v0.1.0 的操作（{label}），開始時間 ", earliest)
             kept_out("key")
             kept_out("verify")
-            assert _files(container) == files
+            assert file_hashes(container) == files
 
             # 要變更主機的指令最多建立 RISU 自己的鎖檔。
             lock = "/workspace/risu/operation.lock"
-            files = _files(container, lock)
+            files = file_hashes(container, lock)
             kept_out("prepare")
             kept_out("stop")
             kept_out("deploy", "--model-path", "/models/local.gguf")
             if engine == "llama.cpp":
                 kept_out("switch", "--model-path", model_path)
                 kept_out("restart")
-            assert (_files(container, lock), pids_named(container, stand_in)) == (files, services)
+            assert (file_hashes(container, lock), pids_named(container, stand_in)) == (files, services)
 
     # v0.1.0 只有 manager.lock 被持有時一樣擋下。
     manager_lock = "/workspace/student-llm/run/manager.lock"
@@ -322,7 +309,7 @@ def test_a_host_without_flock_only_reports_and_stops(new_host, client_key):
     code, out, err = risu("deploy", *host, *model)
     assert code == 0, out + err
     _take_flock_away(container)
-    files, services = _files(container), pids_named(container, "basalt")
+    files, services = file_hashes(container), pids_named(container, "basalt")
     assert services
 
     for command, options in (
@@ -333,7 +320,7 @@ def test_a_host_without_flock_only_reports_and_stops(new_host, client_key):
         assert f"這台主機{_NO_FLOCK}，無法確保一次只有一個操作。" in err.splitlines(), (command, err)
         assert f"這次的 {command} 沒有執行，主機上沒有任何變更。" in err.splitlines(), (command, err)
         assert "沒有完成" not in err, (command, err)
-    assert (_files(container), pids_named(container, "basalt")) == (files, services)
+    assert (file_hashes(container), pids_named(container, "basalt")) == (files, services)
 
     code, out, err = risu("status", *host)
     assert code == 0, out + err
@@ -502,7 +489,7 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     ), record
 
     # 讀不到服務程序的狀態時，紀錄寫 unknown，同一個錯誤只說一次。用讀 cmdline 時失敗的 grep 造出這個情形。
-    _install(container, "/usr/local/bin/grep", 'case "$*" in */cmdline*) exit 2 ;; esac\nexec /usr/bin/grep "$@"')
+    install(container, "/usr/local/bin/grep", 'case "$*" in */cmdline*) exit 2 ;; esac\nexec /usr/bin/grep "$@"')
     code, out, err = risu("stop", *host)
     in_host(container, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
