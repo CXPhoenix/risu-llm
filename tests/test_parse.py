@@ -3,7 +3,8 @@ from contextlib import closing
 
 import pytest
 
-from risu.cli import _Stream
+from risu.cli import _parser, _Stream
+from risu.deploy import Busy, parse_fact
 from risu.preflight import Check, ProtocolError, parse_report
 
 
@@ -114,8 +115,10 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
     when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started))
     fact = f"RISU-FACT\tbusy\tswitch\tclassic\t{started}\n"
 
+    args = _parser().parse_args(["restart", "gpu"])
+
     def shown(*pieces: str) -> tuple[str, str]:
-        with closing(_Stream("restart")) as stream:
+        with closing(_Stream(args)) as stream:
             for piece in pieces:
                 stream("stdout", piece)
         return tuple(capsys.readouterr())
@@ -138,3 +141,31 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
     # 不認得的名稱與值的數目不對，當作一般文字清理後顯示。
     for values in ("port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra"):
         assert shown(f"\x1b[31mRISU-FACT\t{values}\x1b[0m\n") == (f"RISU-FACT\t{values}\n", "")
+
+
+def test_a_port_that_another_program_holds_is_reported(capsys):
+    args = _parser().parse_args(["restart", "gpu", "-p", "2222"])
+
+    def shown(values: str) -> tuple[str, str]:
+        with closing(_Stream(args)) as stream:
+            stream("stdout", f"RISU-FACT\t{values}\n")
+        return tuple(capsys.readouterr())
+
+    def refused(*lines: str) -> str:
+        return "\n".join([*lines, "這次的 restart 沒有執行，主機上沒有任何變更。\n"])
+
+    held = "Port 18080 被別的程式占用：python3（PID 123）。"
+    unseen = "Port 18081 被別的程式占用，這台主機沒有顯示是哪個程式。"
+    stop = "這個部署的 Gateway 仍在執行，要停止它：risu stop gpu -p 2222"
+    assert shown("port\t18080\t123\tpython3\t") == ("", refused(held))
+    assert shown("port\t18080\t123\tpy\x1b[31mtho\x07n3\tgateway") == ("", refused(held, stop))
+    assert shown("port\t18081\t\t\t") == ("", refused(unseen))
+    assert shown("port\t18081\t\t\tgateway") == ("", refused(unseen, stop))
+    # 值不對的行當作一般文字顯示。
+    for values in (
+        "port\teight\t123\tpython3\t", "port\t0\t\t\t", "port\t65536\t\t\t",
+        "port\t18080\tone\tpython3\t", "port\t18080\t123\tpython3\tcaddy",
+    ):
+        assert shown(values) == (f"RISU-FACT\t{values}\n", ""), values
+    packages = "RISU-FACT\tbusy\tprepare\t-\t1\tpackages\n"
+    assert parse_fact(packages) == ("", Busy("prepare", "-", 1, True))

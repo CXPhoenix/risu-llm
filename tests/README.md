@@ -77,6 +77,10 @@ finally:
 
 例：`probes.loaded_model(machine.container, "basalt", key)` 回傳服務回報的模型名稱與路徑。
 
+## 占住 port 的外來程序
+
+`probes.start_foreign(container, port, *wrapper, user="root")` 在容器裡啟動不是 RISU 啟動的 HTTP server（`stand_ins/foreign_server.py`），回傳它的 PID；`wrapper` 放在 `python3` 之前（例如 `env`、`unshare`）。`user="student"` 時，容器的 root 看不到它開著的檔案。`foreign_received()` 讀它收到的請求與 SIGTERM，`end_foreign()` 結束它。
+
 ## 行為檔與事件紀錄
 
 行為檔在容器的 `/opt/risu-test/behaviour/`，指令執行前設定。`set_behaviour()` 由 stdin 傳值，值可以含 Key；替身讀到的值會去掉前後空白：

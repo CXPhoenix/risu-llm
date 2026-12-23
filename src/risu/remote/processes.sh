@@ -1,9 +1,10 @@
-# RISU：回答「紀錄裡的服務是否仍在執行」，llama.cpp、vLLM 與 Basalt 共用。
+# RISU：回答「紀錄裡的服務是否仍在執行」與「誰在監聽這個 port」，llama.cpp、vLLM 與 Basalt 共用。
 # 只定義函式與變數，不執行任何事；deploy.py 把本檔組在部署腳本之前。
 # 這裡不用 here-document 與 here-string，不寫檔案，也不用 Python：磁碟滿或沒有系統 python3 時 status 與 stop 也要能用。
 
 # process_start <pid>：0 在執行，1 已經結束，2 程序還在但讀不到狀態。
 # PROCESS_DIR 是讀它的環境與參數的目錄；PROCESS_START 是啟動時間，已結束而尚未回收的程序也填上。
+# PROCESS_PARENT 是父程序的 PID。
 process_start() {
   local -a lines fields
   local stat
@@ -15,8 +16,8 @@ process_start() {
   # 程式名稱可能含空白、括號與換行：併成一行，取最後一個 ") " 之後的欄位（全是狀態字母與數字）。
   stat="${lines[*]}"
   fields=(${stat##*\) })
-  # fields[0] 是狀態，fields[17] 是執行緒數，fields[19] 是啟動時間。
-  PROCESS_START=${fields[19]}
+  # fields[0] 是狀態，fields[1] 是父程序，fields[17] 是執行緒數，fields[19] 是啟動時間。
+  PROCESS_PARENT=${fields[1]} PROCESS_START=${fields[19]}
   # Z、X 只表示主執行緒結束；還有其他執行緒時，port 與記憶體尚未釋放，不算結束。
   [[ "${fields[0]}" == [ZXx] ]] || return 0
   (( fields[17] > 1 )) || return 1
@@ -83,6 +84,8 @@ recorded_service() {
   environment=$rc rc=0
   if [[ -n $SERVICE_START ]]; then
     process_has cmdline "$app/\|def supervise_vllm(" || rc=$?
+    # 正在結束的程序先被釋放記憶體，參數成了空的，但它還沒結束。
+    (( rc != 1 )) || process_has cmdline . || (( $? != 1 )) || rc=0
   elif [[ $2 == */caddy.pid ]]; then
     process_has cmdline "^$app/caddy/Caddyfile\$" && process_has cmdline '/caddy-[^/]*$' || rc=$?
   else
@@ -91,4 +94,81 @@ recorded_service() {
   # 啟動時間相同而參數不符、環境又讀不到：不能說它不是。
   [[ -z $SERVICE_START ]] || (( rc != 1 || environment != 2 )) || rc=2
   return "$rc"
+}
+
+# own_process <家族> <pid>：這個程序或它的某個父程序帶這個家族的標記，或是這個家族的紀錄認得的服務。
+# 0 是，1 不是，2 無法判斷。
+own_process() {
+  local family=$1 pid=$2 parent file rc records=/workspace/student-llm/run/*.json
+  [[ $family != basalt ]] || records=/workspace/basalt-llm/run/*.pid
+  while (( pid > 1 )); do
+    process_start "$pid" || return
+    parent=$PROCESS_PARENT
+    ! marked "$family" || return 0
+    for file in $records; do
+      rc=0
+      recorded_service "$family" "$file" || rc=$?
+      [[ $SERVICE_PID != "$pid" ]] || (( rc == 1 )) || return "$rc"
+    done
+    pid=$parent
+  done
+  return 1
+}
+
+# listener <家族> <port>：誰在監聽。0：LISTENER 是 none（沒有人）、own（每個 socket 都由這個家族持有）或 foreign，
+# foreign 時 HOLDER 與 PROGRAM 是占用者的 PID 與程式名稱，主機沒有顯示時是空的。
+# 2：無法判斷，HOLDER 是讀不到的程序；監聽清單本身讀不到時是空的。
+listener() {
+  local family=$1 hex inode inodes path pid rc unknown
+  local -a found name tables=(/proc/net/tcp)
+  LISTENER=none HOLDER='' PROGRAM=''
+  printf -v hex '%04X' "$2"
+  [[ ! -e /proc/net/tcp6 ]] || tables+=(/proc/net/tcp6)
+  # 狀態 0A 是監聽中；第 10 欄是 socket 的 inode。
+  inodes=$(awk -v port=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == port { print $10 }' \
+    "${tables[@]}" 2>/dev/null) || return 2
+  [[ -z $inodes ]] || command -v find >/dev/null || return 2
+  for inode in $inodes; do
+    LISTENER=foreign HOLDER='' unknown=''
+    # 主執行緒已經結束的程序，只有 task 底下看得到它開著的檔案。
+    mapfile -t found < <(find /proc/[0-9]*/fd /proc/[0-9]*/task/[0-9]*/fd \
+      -maxdepth 1 -lname "socket:\[$inode\]" 2>/dev/null)
+    for path in ${found[@]+"${found[@]}"}; do
+      pid=${path#/proc/} pid=${pid%%/*}
+      rc=0
+      own_process "$family" "$pid" || rc=$?
+      (( rc != 0 )) || { LISTENER=own; break; }
+      (( rc != 2 )) || unknown=$pid
+      HOLDER=$pid
+    done
+    [[ $LISTENER == foreign ]] || continue
+    [[ -z $unknown ]] || { HOLDER=$unknown; return 2; }
+    [[ -z $HOLDER ]] || { mapfile -t name < "/proc/$HOLDER/comm"; } 2>/dev/null || true
+    PROGRAM=${name[*]-} PROGRAM=${PROGRAM//$'\t'/ }
+    return 0
+  done
+}
+
+# check_ports <家族> <port>…：都沒有被別人占用時回傳 0。第一個被占用的在 stdout 印一行事實並回傳 1；
+# 事實的值是 port、PID、程式名稱，以及這個家族自己的 Gateway 仍在執行時的 gateway。無法判斷時說明並回傳 2。
+check_ports() {
+  local family=$1 app=/workspace/student-llm port record gateway=''
+  [[ $family != basalt ]] || app=/workspace/basalt-llm
+  shift
+  for port; do
+    if ! listener "$family" "$port"; then
+      if [[ -n $HOLDER ]]; then
+        echo "讀不到程序 $HOLDER 的狀態，無法判斷是誰占用 port $port。" >&2
+      else
+        echo "讀不到監聽中的 port，無法判斷 port $port 是否被占用。" >&2
+      fi
+      return 2
+    fi
+    [[ $LISTENER == foreign ]] || continue
+    for record in "$app"/run/caddy.pid "$app"/run/caddy.json "$app"/run/nginx.json; do
+      ! recorded_service "$family" "$record" || gateway=gateway
+    done
+    printf 'RISU-FACT\tport\t%s\t%s\t%s\t%s\n' "$port" "$HOLDER" "$PROGRAM" "$gateway"
+    return 1
+  done
 }

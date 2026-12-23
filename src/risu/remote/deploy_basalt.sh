@@ -214,6 +214,14 @@ if [[ "$ACTION" == stop ]]; then
   exit 0
 fi
 
+# 檢查已保存的與這次要求的 port 沒有被別的程式占用：在檢查 Key 檔、寫操作紀錄與任何安裝之前。
+PORT="${PUBLIC_PORT:-${S_PORT:-18081}}"
+PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
+[[ "$PORT" =~ ^[1-9][0-9]*$ && "$PORT" -le 65535 ]] || fail 'PUBLIC_PORT 必須是 1–65535。'
+[[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
+  || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
+check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
+
 verify() {
   local port="$1" name="$2" body reply
   body="{\"model\":\"$name\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ready.\"}],\"max_tokens\":32,\"reasoning_effort\":\"none\"}"
@@ -357,8 +365,7 @@ hf = os.path.join(os.path.dirname(sys.executable), "hf")
 os.execv(sys.executable, [sys.executable, hf, *sys.argv[1:]])'
 
 # 模型與設定。
-NAME="${MODEL_NAME:-$S_NAME}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"; PORT="${PUBLIC_PORT:-${S_PORT:-18081}}"
-PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
+NAME="${MODEL_NAME:-$S_NAME}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
 MODEL="$S_MODEL"
 if [[ "$ACTION" != restart ]]; then
   case "${MODEL_SOURCE:-}" in
@@ -392,9 +399,6 @@ fi
 [[ -f "$MODEL" && "$MODEL" == *.basalt ]] || fail "找不到 .basalt 模型檔：$MODEL"
 [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$ ]] || fail 'MODEL_NAME 請用英數、點、底線、連字號，最多 80 字元。'
 [[ "$CTX" =~ ^[1-9][0-9]*$ ]] || fail 'CTX_SIZE 必須是正整數。'
-[[ "$PORT" =~ ^[1-9][0-9]*$ && "$PORT" -le 65535 ]] || fail 'PUBLIC_PORT 必須是 1–65535。'
-[[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
-  || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
 [[ "$MODEL" != *'"'* && "$MODEL" != *\\* ]] || fail '模型路徑不可含引號或反斜線。'
 
 # 建立 Key 與寫設定用的是 Key 檔此刻的內容。

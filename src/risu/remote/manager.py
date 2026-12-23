@@ -321,6 +321,22 @@ esac
 '''
 
 
+# 接在 processes.sh 之後的呼叫：參數是 port，被別人占用時由它自己在 stdout 回報事實。
+CHECK_PORTS = r'''
+set -Eeuo pipefail
+check_ports classic "$@"
+'''
+
+
+def check_ports(*confs):
+    """設定裡的 port 沒有被別的程式占用；有的話或無法判斷時，以那段檢查的 exit status 結束。"""
+    ports = [str(conf[field]) for conf in confs if conf for field in ('private_port', 'public_port')]
+    command = ['bash', '-p', '-c', processes.SOURCE + CHECK_PORTS, 'risu', *ports]
+    status = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=60, env=clean_env()).returncode
+    if status:
+        sys.exit(status)
+
+
 def owned(kind):
     """紀錄裡的服務仍在執行時回傳它的 pid 與啟動時間，沒有在執行是 None；無法判斷時丟出例外。"""
     command = ['bash', '-p', '-c', processes.SOURCE + ASK_RECORD, 'risu', str(APP / f'run/{kind}.json')]
@@ -1425,16 +1441,18 @@ def main(action, value=None):
         up = [any(owned(kind) for kind in kinds) for kinds in (('llama', 'vllm'), ('nginx', 'caddy'))]
         print('none' if not saved else 'running' if all(up) else 'partly' if any(up) else 'stopped')
         return
-    check_ownership(old, old)
+    if action == 'check':
+        # 在安裝依賴與下載之前：已保存的與這次要求的 port。
+        check_ports(old, runtime_config(saved, use_overrides=True))
+        return
+    # stop 不看誰占著 port。
+    if action != 'stop':
+        check_ownership(old, old)
     if action == 'model-source':
         print(requested_source(saved))
         return
     if action == 'dependencies':
         install_venv_package()
-        return
-    if action == 'check':
-        # Used before shell dependency installs; includes newly requested ports.
-        check_ownership(runtime_config(saved, use_overrides=True), old)
         return
     if action == 'check-key':
         # 在安裝依賴與下載之前檢查：不能用的 Key 檔讓動作在這裡結束。首次部署沒有 Key 檔時留到之後建立。

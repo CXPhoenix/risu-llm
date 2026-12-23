@@ -243,7 +243,20 @@ class Missing:
     what: str
 
 
-def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
+@dataclass(frozen=True)
+class PortTaken:
+    """Deployment 要用的 port 被別的程式占用；主機沒有顯示是哪個程式時 pid 是 None、program 是空的。
+
+    gateway 表示這個 Deployment 自己的 Gateway 仍在執行。
+    """
+
+    port: int
+    pid: int | None
+    program: str
+    gateway: bool
+
+
+def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | None]:
     """找出一行輸出裡的事實，回傳它之前的文字（login shell 可能先印出文字）與事實。
 
     不是認得的事實時回傳整行與 None。
@@ -260,6 +273,10 @@ def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
         return before, Busy(values[1], values[2], int(values[3]), packages)
     if marker and values in (["missing", "flock"], ["missing", "lock"]):
         return before, Missing(values[1])
+    if marker and len(values) == 5 and values[0] == "port" and values[4] in ("", "gateway"):
+        port, pid = values[1], values[2]
+        if re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535 and re.fullmatch(r"[0-9]{0,10}", pid):
+            return before, PortTaken(int(port), int(pid) if pid else None, values[3], values[4] == "gateway")
     return line, None
 
 

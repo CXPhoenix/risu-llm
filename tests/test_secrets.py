@@ -168,6 +168,9 @@ def test_keys_reach_only_their_recipients(
         # 引擎、vLLM 的監管程序與 Gateway 都帶自己家族的標記。
         marks = [p.environment.get("RISU_SERVICE") for p in running if _seen([p], *service)]
         assert set(marks) == {family}, (service, marks)
+        # vLLM 改自己標題的程序靠 SPT_NOENV 保留環境。
+        if engine == "vllm" and not service[0].startswith("caddy"):
+            assert {p.environment.get("SPT_NOENV") for p in running if _seen([p], *service)} == {"1"}, service
     # 回覆被扣住時的快照看得到引擎，以及正在送驗證請求的程序。
     for seen in (*_engine_processes(services), *requests):
         assert _seen(during, *seen), seen
