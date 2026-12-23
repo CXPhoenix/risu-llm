@@ -488,8 +488,9 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
         "switch", "running", "failed",
     ), record
 
-    # 讀不到服務程序的狀態時，紀錄寫 unknown，同一個錯誤只說一次。用讀 cmdline 時失敗的 grep 造出這個情形。
-    install(container, "/usr/local/bin/grep", 'case "$*" in */cmdline*) exit 2 ;; esac\nexec /usr/bin/grep "$@"')
+    # 讀不到服務程序的狀態時，紀錄寫 unknown，同一個錯誤只說一次。用讀環境與參數時失敗的 grep 造出這個情形。
+    broken = 'case "$*" in */cmdline*|*/environ*) exit 2 ;; esac\nexec /usr/bin/grep "$@"'
+    install(container, "/usr/local/bin/grep", broken)
     code, out, err = risu("stop", *host)
     in_host(container, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err

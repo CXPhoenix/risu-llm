@@ -162,8 +162,12 @@ def test_keys_reach_only_their_recipients(
 
     assert all(keys) and len(set(keys)) == len(keys)
     processes = execs + during + running
+    family = "basalt" if engine == "basalt" else "classic"
     for service in services:
         assert _seen(running, *service), service
+        # 引擎、vLLM 的監管程序與 Gateway 都帶自己家族的標記。
+        marks = [p.environment.get("RISU_SERVICE") for p in running if _seen([p], *service)]
+        assert set(marks) == {family}, (service, marks)
     # 回覆被扣住時的快照看得到引擎，以及正在送驗證請求的程序。
     for seen in (*_engine_processes(services), *requests):
         assert _seen(during, *seen), seen

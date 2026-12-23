@@ -27,6 +27,7 @@ HUB_TOKEN = os.environ.pop('HF_TOKEN', '').replace('\r', '').replace('\n', '').s
 
 # 以下是 RISU 組在同一段文字裡的模組，Remote Host 上沒有它們的檔案。
 import limits
+import processes  # processes.sh 的文字
 import supervise_vllm
 from supervise_vllm import process_children
 
@@ -308,22 +309,30 @@ def proc_identity(pid):
         return None
 
 
+# 接在 processes.sh 之後的呼叫：回答 running <PID> <啟動時間>、stopped 或 unknown <PID>。
+ASK_RECORD = r'''
+set -Eeuo pipefail
+rc=0; recorded_service classic "$1" || rc=$?
+case $rc in
+  0) printf 'running %s %s\n' "$SERVICE_PID" "$PROCESS_START" ;;
+  1) echo stopped ;;
+  2) printf 'unknown %s\n' "$SERVICE_PID" ;;
+esac
+'''
+
+
 def owned(kind):
-    path = APP / f'run/{kind}.json'
-    try:
-        text = path.read_text()
-    except FileNotFoundError:  # 沒有紀錄；也可能同時進行的 stop 剛移除它。
-        return None
-    data = json.loads(text)
-    current = proc_identity(data['pid'])
-    if current is None:
-        return None
-    cmd_matches = current['cmd'] == data['identity']['cmd']
-    if kind == 'nginx':
-        cmd_matches = str(APP / 'nginx/nginx.conf') in ' '.join(current['cmd']) and 'nginx' in ' '.join(current['cmd'])
-    if current['start'] != data['identity']['start'] or not cmd_matches:
-        raise RuntimeError(f'{kind} 的 PID 已被其他程序使用，拒絕操作。')
-    return data
+    """紀錄裡的服務仍在執行時回傳它的 pid 與啟動時間，沒有在執行是 None；無法判斷時丟出例外。"""
+    command = ['bash', '-p', '-c', processes.SOURCE + ASK_RECORD, 'risu', str(APP / f'run/{kind}.json')]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            timeout=60, env=clean_env())
+    found = re.fullmatch(r'(?:running ([0-9]+) ([0-9]+)|(stopped)|unknown ([0-9]+))\n', result.stdout)
+    if result.returncode or not found:
+        raise RuntimeError(f'無法判斷 {kind} 是否在執行（exit {result.returncode}）：{result.stderr.strip()}')
+    pid, start, stopped, unknown = found.groups()
+    if unknown:
+        raise RuntimeError(f'讀不到程序 {unknown} 的狀態；服務可能仍在執行，紀錄已保留。')
+    return None if stopped else {'pid': int(pid), 'start': start}
 
 
 def busy(port, host):
@@ -337,9 +346,13 @@ def busy(port, host):
 
 
 def spawn(kind, cmd, environment=None):
+    # 標記由子程序繼承，processes.sh 以它認出 RISU 啟動的服務。
+    environment = dict(environment if environment is not None else clean_env(), RISU_SERVICE='classic')
+    if kind == 'vllm':
+        environment['SPT_NOENV'] = '1'  # 改自己標題的程序保留環境，標記才讀得到。
     with (APP / f'logs/{kind}.log').open('ab') as log, open(os.devnull, 'rb') as devnull:
         process = subprocess.Popen(cmd, stdin=devnull, stdout=log, stderr=log,
-                                   start_new_session=True, close_fds=True, env=environment if environment is not None else clean_env())
+                                   start_new_session=True, close_fds=True, env=environment)
     # A shebang launcher may exec once more after Popen's handshake. Wait for
     # its command line to settle before persisting an identity for later runs.
     identity = proc_identity(process.pid)

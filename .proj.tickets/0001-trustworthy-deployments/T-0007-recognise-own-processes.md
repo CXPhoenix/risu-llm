@@ -169,6 +169,9 @@ unchanged; the foreign process received no request. New tests go to `tests/test_
 | 11 | core | The line that reports a port | 1 | AC-39 | with and without a process id; a port that is no number | parsed; values clean; unknown lines shown as text | a line without process id not understood | 0 |
 | 12 | CLI | v0.1.0 Deployments keep working | existing test, 3 engines | ticket, criterion 4; "Settled" 2, 7, 8 | the listener of vLLM is a child without the mark | unchanged | parent processes not looked at | 0 |
 
+Row 1, changed on 2026-12-23 by the master before the test was written: on the Basalt host the foreign process carries a
+mark that belongs to no engine family, not that of the other family. A mark of any value must not be enough.
+
 New: 7 cases, 1 of them without a container, and 5 containers. `tests/ssh_host/` does not change. The stand-ins gain one
 behaviour, an engine that starts to listen when the test lets it. Row 10 shows that no name is shared; it does not run
 two `verify` at the same moment. Existing tests that change: `test_basalt.py` and `test_own_scripts.py` (format of the

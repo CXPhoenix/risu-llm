@@ -100,7 +100,7 @@ def test_a_deploy_runs_its_own_scripts_and_stores_none(new_host, client_key):
     assert gateway_status(container, "/v1/models", key.strip()) == "200"
 
 
-# 依 v0.1.0 的格式放好兩種 Deployment 的資料夾、lock、設定與紀錄；引擎與 Gateway 用只會睡覺的程序代替。
+# 依 RISU 的格式放好兩種 Deployment 的資料夾、lock、設定與紀錄；引擎與 Gateway 用帶標記、只會睡覺的程序代替。
 _LAY_OUT = r"""
 import json, os, subprocess
 
@@ -108,10 +108,14 @@ def write(path, text):
     with open(path, "w") as file:
         file.write(text)
 
-def stand_in(name):
+def stand_in(name, family):
     quiet = subprocess.DEVNULL
     return subprocess.Popen([name, "600"], executable="/bin/sleep", start_new_session=True,
-                            stdin=quiet, stdout=quiet, stderr=quiet).pid
+                            stdin=quiet, stdout=quiet, stderr=quiet, env={**os.environ, "RISU_SERVICE": family}).pid
+
+def start_time(pid):
+    with open(f"/proc/{pid}/stat") as file:
+        return file.read().rpartition(") ")[2].split()[19]
 
 os.umask(0o077)
 classic, basalt = "/workspace/student-llm", "/workspace/basalt-llm"
@@ -138,14 +142,12 @@ write(f"{basalt}/risu.env", "BASALT_HOME=/opt/basalt\nMODEL=/models/local.basalt
 
 pids = {"llama.cpp": {}, "basalt": {}}
 for kind, name in (("llama", "llama-server"), ("caddy", "caddy-2.11.9")):
-    pid = pids["llama.cpp"][kind] = stand_in(name)
-    with open(f"/proc/{pid}/stat") as file:
-        start = file.read().rpartition(") ")[2].split()[19]
+    pid = pids["llama.cpp"][kind] = stand_in(name, "classic")
     write(f"{classic}/run/{kind}.json",
-          json.dumps({"pid": pid, "identity": {"start": start, "cmd": [name, "600"]}}, indent=2) + "\n")
+          json.dumps({"pid": pid, "identity": {"start": start_time(pid), "cmd": [name, "600"]}}, indent=2) + "\n")
 for kind, name in (("basalt", "basalt"), ("caddy", "caddy")):
-    pid = pids["basalt"][kind] = stand_in(name)
-    write(f"{basalt}/run/{kind}.pid", f"{pid}\n")
+    pid = pids["basalt"][kind] = stand_in(name, "basalt")
+    write(f"{basalt}/run/{kind}.pid", f"{pid} {start_time(pid)}\n")
 print(json.dumps(pids))
 """
 

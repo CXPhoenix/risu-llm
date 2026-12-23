@@ -133,67 +133,46 @@ S_CTX="$(saved CTX)"; S_PORT="$(saved PORT)"; S_PRIVATE="$(saved PRIVATE)"
 # 讀不到一個仍然存在的程序的狀態是錯誤，不等於它已經結束。
 unreadable() { fail "讀不到程序 $1 的狀態；服務可能仍在執行，紀錄已保留。"; }
 
-# recorded_pid <pidfile>：非空的一般檔案、內容是正整數時才有效，放進 RECORDED_PID；其他都當成沒有紀錄。
-# $(cat) 去掉結尾的換行，所以紀錄後面的空行不影響。
-recorded_pid() {
-  RECORDED_PID=''
-  [[ -f "$1" && -s "$1" ]] || return 1
-  # 內容有 NUL 時，做命令替換的 shell 會印警告，所以導向包在指定式外面。
-  { RECORDED_PID=$(cat "$1"); } 2>/dev/null
-  [[ "$RECORDED_PID" =~ ^[1-9][0-9]*$ ]] || { RECORDED_PID=''; return 1; }
-}
-
-# running_pid <pidfile> <程式名稱>：只承認本腳本啟動、而且仍是該程式的 PID，放進 RUNNING_PID。
+# running_pid <pidfile>：紀錄裡的服務是否仍在執行（規則在 processes.sh）；紀錄的 PID 放進 RUNNING_PID。
 running_pid() {
   local rc=0
-  RUNNING_PID=''
-  recorded_pid "$1" || return 1
-  RUNNING_PID=$RECORDED_PID
-  kill -0 "$RUNNING_PID" 2>/dev/null || return 1
-  # grep：0 是相符，1 是不符，2 以上是讀不到。
-  grep -qa -- "$2" "/proc/$RUNNING_PID/cmdline" 2>/dev/null || rc=$?
-  (( rc > 1 )) || return "$rc"
-  kill -0 "$RUNNING_PID" 2>/dev/null && unreadable "$RUNNING_PID"
-  return 1
+  recorded_service basalt "$1" || rc=$?
+  RUNNING_PID=$SERVICE_PID
+  (( rc != 2 )) || unreadable "$RUNNING_PID"
+  return "$rc"
 }
 
-# process_start <pid>：把程序的啟動時間放進 PROCESS_START；程序已經結束時回傳 1。
-# Z、X 只表示主執行緒結束；還有其他執行緒時，port 與記憶體尚未釋放，不算結束。
-process_start() {
-  local -a lines fields
-  local stat
-  if ! mapfile -t lines 2>/dev/null < "/proc/$1/stat" || (( ${#lines[@]} == 0 )); then
-    kill -0 "$1" 2>/dev/null && unreadable "$1"
-    return 1
-  fi
-  # 程式名稱可能含空白、括號與換行：併成一行，取最後一個 ") " 之後的欄位（全是狀態字母與數字）。
-  stat="${lines[*]}"
-  fields=(${stat##*\) })
-  # fields[0] 是狀態，fields[17] 是執行緒數，fields[19] 是啟動時間。
-  [[ "${fields[0]}" == [ZXx] ]] && (( fields[17] <= 1 )) && return 1
-  PROCESS_START="${fields[19]}"
+# still_running <pid> <啟動時間>：就是那個程序，而且還沒結束。
+still_running() {
+  local rc=0
+  same_process "$1" "$2" || rc=$?
+  (( rc != 2 )) || unreadable "$1"
+  return "$rc"
 }
 
-# same_process <pid> <啟動時間>：PID 會被重複使用，兩者都相同才是同一個程序。
-same_process() { process_start "$1" && [[ "$PROCESS_START" == "$2" ]]; }
+# record_process <pidfile> <pid>：記下剛啟動的程序與它的啟動時間；已經回收的記 0，之後的檢查當成沒有在執行。
+record_process() {
+  process_start "$2" || true
+  printf '%s %s\n' "$2" "${PROCESS_START:-0}" > "$1"
+}
 
-# stop_one <pidfile> <程式名稱> <寬限秒數>：送 SIGTERM，寬限時間過後仍在就 SIGKILL。
+# stop_one <pidfile> <寬限秒數>：送 SIGTERM，寬限時間過後仍在就 SIGKILL。
 stop_one() {
   local pid start left
-  if running_pid "$1" "$2" && pid=$RUNNING_PID && process_start "$pid"; then
-    start=$PROCESS_START
+  if running_pid "$1"; then
+    pid=$RUNNING_PID start=$PROCESS_START
     kill "$pid" 2>/dev/null || true
     # 每輪至少 0.5 秒，所以寬限時間不會縮短。
-    for (( left = $3 * 2; left > 0; left-- )); do same_process "$pid" "$start" || break; sleep 0.5; done
-    if same_process "$pid" "$start"; then kill -KILL "$pid" 2>/dev/null || true; fi
+    for (( left = $2 * 2; left > 0; left-- )); do still_running "$pid" "$start" || break; sleep 0.5; done
+    if still_running "$pid" "$start"; then kill -KILL "$pid" 2>/dev/null || true; fi
   fi
   # pidfile 在這期間改記了別的 PID（有人寫了新的有效紀錄）就保留，否則刪除。
-  recorded_pid "$1" && [[ "$RECORDED_PID" != "$RUNNING_PID" ]] || rm -f "$1"
+  read_record "$1" && [[ "$SERVICE_PID" != "$RUNNING_PID" ]] || rm -f "$1"
 }
 
 stop_server() {
-  stop_one "$CADDY_PIDFILE" caddy "$GATEWAY_GRACE"
-  stop_one "$PIDFILE" basalt "$ENGINE_GRACE"
+  stop_one "$CADDY_PIDFILE" "$GATEWAY_GRACE"
+  stop_one "$PIDFILE" "$ENGINE_GRACE"
 }
 
 # 對 loopback 的請求一律直連：不讀 ~/.curlrc，也不用環境變數裡的 proxy。這個函式只給 loopback 用，下載不用它。
@@ -212,16 +191,16 @@ record_start() {
     exec 2>/dev/null
     [[ -s "$SAVED" ]] || { echo none; exit; }
     up=0
-    ! running_pid "$PIDFILE" basalt || up=$((up + 1))
-    ! running_pid "$CADDY_PIDFILE" caddy || up=$((up + 1))
+    ! running_pid "$PIDFILE" || up=$((up + 1))
+    ! running_pid "$CADDY_PIDFILE" || up=$((up + 1))
     case $up in 2) echo running ;; 1) echo partly ;; *) echo stopped ;; esac
   ) || word=unknown
   risu_record "$word"
 }
 
 if [[ "$ACTION" == status ]]; then
-  if running_pid "$PIDFILE" basalt; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
-  if running_pid "$CADDY_PIDFILE" caddy; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
+  if running_pid "$PIDFILE"; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
+  if running_pid "$CADDY_PIDFILE"; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
   answer "模型：${S_NAME:-尚未部署}"
   answer "推論引擎：basalt（$S_HOME）"
   answer "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
@@ -252,8 +231,8 @@ verify() {
 }
 
 if [[ "$ACTION" == verify ]]; then
-  running_pid "$PIDFILE" basalt || fail 'basalt 沒有在執行。請先 deploy 或 restart。'
-  running_pid "$CADDY_PIDFILE" caddy || fail 'Gateway（caddy）沒有在執行。請先 deploy 或 restart。'
+  running_pid "$PIDFILE" || fail 'basalt 沒有在執行。請先 deploy 或 restart。'
+  running_pid "$CADDY_PIDFILE" || fail 'Gateway（caddy）沒有在執行。請先 deploy 或 restart。'
   require_key
   [[ "$KEY_STATE" != absent ]] || fail "找不到 API Key 檔：$KEY"
   verify "$S_PORT" "$S_NAME"
@@ -512,9 +491,12 @@ say "啟動 basalt serve（loopback port $PRIVATE，模型 $NAME）…"
 (
   cd "$HOME_DIR" || exit 1
   export PATH="$(dirname "$UV"):$PATH"
+  export RISU_SERVICE=basalt   # 標記由子程序繼承，processes.sh 以它認出 RISU 啟動的服務
   exec setsid nohup ./bin/basalt serve --config "$CONFIG" --api-key-file "$ENGINE_KEY"
 ) >> "$LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
-echo $! > "$PIDFILE"
+pid=$!
+record_process "$PIDFILE" "$pid"
+started=$PROCESS_START
 
 loaded=0
 waited=0
@@ -524,7 +506,8 @@ while (( waited <= LOAD_LIMIT )); do
   # 每次檢查前先等 1 秒。
   sleep 1
   waited=$((waited + 1))
-  running_pid "$PIDFILE" basalt || { show_log "$LOG" "$log_size" 30; fail "basalt 啟動後隨即結束。請看 $LOG"; }
+  # 剛啟動時 exec 可能還沒完成：只比 PID 與啟動時間。
+  still_running "$pid" "$started" || { show_log "$LOG" "$log_size" 30; fail "basalt 啟動後隨即結束。請看 $LOG"; }
   health_status=0
   reply="$(health "$PRIVATE")" || health_status=$?
   if (( health_status == 0 )) && [[ "$reply" =~ \"loaded\"[[:space:]]*:[[:space:]]*true ]]; then loaded=1; break; fi
@@ -535,14 +518,19 @@ done
 
 say "啟動 Gateway（caddy，port $PORT）…"
 caddy_log_size="$(stat -c %s "$CADDY_LOG" 2>/dev/null || echo 0)"
-( exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile ) >> "$CADDY_LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
-echo $! > "$CADDY_PIDFILE"
+(
+  export RISU_SERVICE=basalt
+  exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile
+) >> "$CADDY_LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
+pid=$!
+record_process "$CADDY_PIDFILE" "$pid"
+started=$PROCESS_START
 for i in $(seq 1 40); do
   # 每次檢查前先等 0.5 秒。
   sleep 0.5
   code="$(loopback_curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)"
   [[ "$code" == 401 ]] && break
-  running_pid "$CADDY_PIDFILE" caddy || { show_log "$CADDY_LOG" "$caddy_log_size" 20; fail "caddy 啟動後隨即結束。請看 $CADDY_LOG"; }
+  still_running "$pid" "$started" || { show_log "$CADDY_LOG" "$caddy_log_size" 20; fail "caddy 啟動後隨即結束。請看 $CADDY_LOG"; }
 done
 [[ "$code" == 401 ]] || fail "Gateway 沒有就緒（未帶 Key 的請求得到 $code，應為 401）。請看 $CADDY_LOG"
 verify "$PORT" "$NAME"

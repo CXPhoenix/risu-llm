@@ -42,6 +42,8 @@ _BASALT = _Stack(
 _OPERATION = "operation.sh"
 # session 結束時跟著結束的步驟；組在 operation.sh 之後。
 _SESSION = "session.sh"
+# 辨認自己啟動的服務程序；組在部署腳本之前。
+_PROCESSES = "processes.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
 _MODULES = ("limits", "nginx_audit", "supervise_vllm")
@@ -50,7 +52,8 @@ _MODULES = ("limits", "nginx_audit", "supervise_vllm")
 def runnable_script(name: str) -> str:
     """部署腳本與它用到的檔案組成的一段文字；存成檔案可以用 `bash <檔案> <動作>` 執行。"""
     family = _BASALT.family if name == _BASALT.script else _CLASSIC.family
-    return "\n".join([remote_script(_OPERATION), f"risu_family {family}", _script(name)])
+    shared = [remote_script(_OPERATION), remote_script(_PROCESSES)]
+    return "\n".join([*shared, f"risu_family {family}", _script(name)])
 
 
 def _script(name: str) -> str:
@@ -66,6 +69,11 @@ def _script(name: str) -> str:
             f"module.SOURCE = {ascii(remote_script(module + '.py'))}",
             f"exec(compile(module.SOURCE, '{module}.py', 'exec'), module.__dict__)",
         ]
+    # processes.sh 不是 Python：manager.py 只取它的文字，交給 bash 子程序執行。
+    program += [
+        "module = sys.modules['processes'] = types.ModuleType('processes')",
+        f"module.SOURCE = {ascii(remote_script(_PROCESSES))}",
+    ]
     program.append(f"exec(compile({ascii(remote_script('manager.py'))}, 'manager.py', 'exec'))")
     variables = {"LIMITS_PY": remote_script("limits.py"), "RISU_PYTHON": "\n".join(program) + "\n"}
     # 主機可能匯出過同名的變數；先移除，整段程式才不會進到每個子程序的環境。
@@ -194,7 +202,7 @@ def run_action(
         lines.append("export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN")
     else:
         lines.append(DROP_HUB_TOKENS)
-    lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION)]
+    lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION), remote_script(_PROCESSES)]
     if engine:
         stack = _stack(engine)
         lines += [f"risu_family {stack.family}", _script(stack.script)]
