@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 
 import v010
-from probes import clock, events, in_host, pids_named, set_behaviour
+from probes import clear_behaviour, clock, events, in_host, pids_named, set_behaviour
 from risu_cli import risu, start_risu, ssh_options
 
 _CLASSIC_LABEL = "llama.cpp／vLLM"
@@ -109,6 +109,8 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         assert (_files(container), pids_named(container, "llama-server")) == (files, services)
 
         # v0.1.0 的 deploy 也被擋下；它只放上自己固定路徑的那支腳本。
+        # 進行中的 deploy 啟動引擎時已經讀過行為檔，清掉之後它仍停在原處。
+        clear_behaviour(container, "never-listen")
         output = v010.refused_deploy(
             machine, client_key, "llama.cpp", {"MODEL_SOURCE": "local", "LOCAL_MODEL_PATH": "/models/local.gguf"}
         )
