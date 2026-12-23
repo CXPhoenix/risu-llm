@@ -38,7 +38,7 @@ def test_example(new_host, client_key):
 - `command=(...)` 取代 image 的啟動指令，要自己啟動 sshd。例如讓 PID 1 不回收子程序：`new_host(command=("sh", "-c", "/usr/sbin/sshd -D -e & exec sleep infinity"))`。
 - `environment` 寫進 `/etc/environment`。不要用 `docker run -e`：sshd 為每個 session 重新建立環境變數，容器的環境變數傳不到 SSH session（例外：RISU 會從 PID 1 補回 `PATH`、`LD_LIBRARY_PATH`、`CUDA_*`、`NVIDIA_*` 與 `VIRTUAL_ENV`）。
 
-`one_host(image, ...)` 以指定的 image 開一個空的主機；`ssh_image_2004` 是同一個 Dockerfile 換成 Ubuntu 20.04（Bash 5.0）。
+`one_host(image, ...)` 以指定的 image 開一個空的主機；`ssh_image_2004` 是同一個 Dockerfile 換成 Ubuntu 20.04（Bash 5.0）；`ssh_image_git` 是共用的 image 加上真的 `git`，名稱是 `risu-prepare-git`。
 
 不做部署、只讀取的測試用 session 共用的 `host_a`（沒有 GPU）與 `host_b`（有假 GPU、沒有參數說明的 `llama-server`，沒有 vLLM）。會在這種主機上留下檔案的測試改用 `fresh_host_b`：條件和 `host_b` 相同，但只給一個測試用。
 
@@ -222,6 +222,8 @@ uv run python -c "import hashlib,pathlib; print(hashlib.sha256(pathlib.Path('src
 ```text
 <64 個十六進位字元>  https://files.pythonhosted.org/packages/.../example-1.0-py3-none-any.whl
 ```
+
+`prepare` 安裝的大型套件用當場做的小 wheel 代替：`deploy_host.wheel()` 做一個，`deploy_host.vllm_wheels()` 是 `prepare --engine vllm` 要的三個。
 
 ## 已知限制
 
