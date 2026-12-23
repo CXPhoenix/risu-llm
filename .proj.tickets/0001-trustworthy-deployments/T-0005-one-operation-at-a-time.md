@@ -148,3 +148,25 @@ testing rules of the spec until T-0026 shows it through `status`.
   `stop` of v0.1.0 for Basalt takes no lock and is not held off.
 - A SIGTERM to the outer Bash alone does not end the step in progress; the operation then stays without an outcome.
 - During an operation `status` and refused commands take about 1 second longer.
+
+### 2026-12-23 — paused before a restart of the computer (stage 5, row 1 in progress)
+
+Work in progress; the tests do not pass yet.
+
+- Row 1, green (1 passed in 37.49 s): the refusals of the 7 commands, `status`, `preflight` and `tunnel` during a first
+  `deploy`. Red (1 failed): the `deploy` of v0.1.0 during that `deploy`, because the locks of v0.1.0 are not taken yet.
+- Row 2: no test yet. Rows 3 to 12: not started. The red proofs of row 1 are still to be made.
+- Not run since the change: every other test. The hashes in `SOURCES.md` and the row for `operation.sh` are missing, so
+  the check of the bundled scripts in `test_cli.py` is expected to fail.
+
+First step afterwards: in the test of row 1 clear `never-listen` before v0.1.0 is run, see it red once more, then let
+`operation.sh` take the three locks of v0.1.0.
+
+To be kept in mind, agreed with the master for T-0006, without a larger scope:
+
+- The function that passes the output through can be called on its own before the lock is taken, and the end (release the
+  lock, close the output, wait for `tee`) also serves `prepare`. This ticket does not give it to `prepare`.
+- `prepare_linux_server.sh` takes no positional argument, so the action is cleared before it runs. Row 3 also sends
+  `prepare --from-source` once and sees it stop at its own check of the host.
+- The general message after Ctrl+C names `risu status`; the one for `prepare` comes with T-0006.
+- The number of values of `busy` is not written down in more places than needed: T-0006 adds one.

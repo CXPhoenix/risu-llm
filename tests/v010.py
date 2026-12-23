@@ -46,7 +46,9 @@ def _settings(engine: str, extra: dict[str, str]) -> dict[str, str]:
     return settings | extra
 
 
-async def _run(machine, client_key, script: str, settings: dict[str, str]) -> None:
+async def _run(
+    machine, client_key, script: str, settings: dict[str, str], attempts: int = 2, timeout: float = 600
+) -> None:
     path = f"/workspace/risu/{script}"
     quoted = shlex.quote(path)
     lines = [_frozen("env_prelude.sh"), "set -euo pipefail"]
@@ -68,10 +70,10 @@ async def _run(machine, client_key, script: str, settings: dict[str, str]) -> No
         await connection.run(upload, input=_frozen(script), check=True, request_pty=False, timeout=60)
         # 這個 fixture 提供健康的 Deployment：第一次沒有成功時再執行一次。
         failures = []
-        for _ in range(2):
+        for _ in range(attempts):
             result = await connection.run(
                 "bash -s", input="\n".join(lines) + "\n", request_pty=False,
-                encoding="utf-8", errors="replace", timeout=600,
+                encoding="utf-8", errors="replace", timeout=timeout,
             )
             if result.exit_status == 0:
                 if failures:
@@ -80,7 +82,7 @@ async def _run(machine, client_key, script: str, settings: dict[str, str]) -> No
             failures.append(
                 f"以 {result.exit_status} 結束。\nstdout：\n{result.stdout}\nstderr：\n{result.stderr}"
             )
-    raise RuntimeError("v0.1.0 的部署兩次都沒有成功。\n" + "\n".join(failures))
+    raise RuntimeError("v0.1.0 的部署沒有成功。\n" + "\n".join(failures))
 
 
 def deploy(machine, client_key, engine: str, settings: dict[str, str] | None = None) -> None:
@@ -91,3 +93,13 @@ def deploy(machine, client_key, engine: str, settings: dict[str, str] | None = N
     point_main(machine.container, models.OLDER)
     asyncio.run(_run(machine, client_key, script, _settings(engine, settings or {})))
     point_main(machine.container, models.NEWER)
+
+
+def refused_deploy(machine, client_key, engine: str, settings: dict[str, str] | None = None) -> str:
+    """執行一次 v0.1.0 的部署，回傳它的 exit status 與輸出；成功，或 60 秒還沒結束，就讓測試失敗。"""
+    script = _ENGINES[engine][0]
+    try:
+        asyncio.run(_run(machine, client_key, script, _settings(engine, settings or {}), attempts=1, timeout=60))
+    except RuntimeError as error:
+        return str(error)
+    raise AssertionError("v0.1.0 的部署沒有被擋下")

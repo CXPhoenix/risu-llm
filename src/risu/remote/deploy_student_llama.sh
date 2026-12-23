@@ -78,8 +78,6 @@ if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
   chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
 fi
 command -v flock >/dev/null || { echo '缺少 flock，請先安裝 util-linux。' >&2; exit 1; }
-exec 9> "$APP/run/setup.lock"
-flock -n 9 || { echo '另一份安裝程式正在執行。' >&2; exit 1; }
 export HF_HOME="$APP/cache/huggingface"
 export HF_HUB_CACHE="$HF_HOME/hub"
 export XDG_CACHE_HOME="$APP/cache"

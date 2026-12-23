@@ -1571,22 +1571,17 @@ if __name__ == '__main__':
     if args.action not in ('key', 'rotate-key', 'add-students') and args.value:
         parser.error('此動作不接受第二個參數。')
     os.umask(0o077)
-    with (APP / 'run/manager.lock').open('w') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit('已有部署／切換／金鑰管理程序執行中。')
-        try:
-            with contextlib.suppress(Exception): HIDDEN.append(usable_key())
-            main(args.action, args.value)
-        except KeyboardInterrupt:
-            print('\n已中止。', file=sys.stderr)
-            sys.exit(130)
-        except Exception as exc:
-            detail = shown(exc)
-            sensitive = [os.getenv('CLASS_LLM_API_KEY', ''), os.getenv('OPENAI_API_KEY', '')]
-            for secret in sensitive:
-                if secret:
-                    detail = detail.replace(secret, '[REDACTED]')
-            print('[ERROR] ' + detail, file=sys.stderr)
-            sys.exit(1)
+    try:
+        with contextlib.suppress(Exception): HIDDEN.append(usable_key())
+        main(args.action, args.value)
+    except KeyboardInterrupt:
+        print('\n已中止。', file=sys.stderr)
+        sys.exit(130)
+    except Exception as exc:
+        detail = shown(exc)
+        sensitive = [os.getenv('CLASS_LLM_API_KEY', ''), os.getenv('OPENAI_API_KEY', '')]
+        for secret in sensitive:
+            if secret:
+                detail = detail.replace(secret, '[REDACTED]')
+        print('[ERROR] ' + detail, file=sys.stderr)
+        sys.exit(1)

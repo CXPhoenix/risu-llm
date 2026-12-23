@@ -243,8 +243,6 @@ if [[ "$ACTION" == verify ]]; then
 fi
 
 # ---------- deploy / switch / restart ----------
-exec 9> "$APP/run/setup.lock"
-command -v flock >/dev/null && { flock -n 9 || fail '另一份部署正在執行。'; }
 require_key
 
 # uv：Basalt 的伺服器環境與模型下載都需要它。
@@ -495,7 +493,7 @@ say "啟動 basalt serve（loopback port $PRIVATE，模型 $NAME）…"
   cd "$HOME_DIR" || exit 1
   export PATH="$(dirname "$UV"):$PATH"
   exec setsid nohup ./bin/basalt serve --config "$CONFIG" --api-key-file "$ENGINE_KEY"
-) >> "$LOG" 2>&1 < /dev/null 9>&- &
+) >> "$LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
 echo $! > "$PIDFILE"
 
 loaded=0
@@ -517,7 +515,7 @@ done
 
 say "啟動 Gateway（caddy，port $PORT）…"
 caddy_log_size="$(stat -c %s "$CADDY_LOG" 2>/dev/null || echo 0)"
-( exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile ) >> "$CADDY_LOG" 2>&1 < /dev/null 9>&- &
+( exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile ) >> "$CADDY_LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
 echo $! > "$CADDY_PIDFILE"
 for i in $(seq 1 40); do
   # 每次檢查前先等 0.5 秒。
