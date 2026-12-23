@@ -6,7 +6,7 @@ from importlib.resources import files
 import pytest
 
 from probes import (
-    clear_behaviour, clock, files_holding, gateway_status, in_host, set_behaviour, wait_for_download,
+    clear_behaviour, clock, ended_children, files_holding, gateway_status, in_host, set_behaviour, wait_for_download,
     wait_until_gone,
 )
 from risu_cli import risu, start_risu, ssh_options
@@ -170,6 +170,8 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
         request.getfixturevalue(image),
         "--tmpfs", "/tmp:rw,exec,size=1m,nr_inodes=64",
         "--tmpfs", "/workspace:rw,exec,size=4m,nr_inodes=256",
+        # PID 1 是 sleep，不回收子程序。
+        command=("sh", "-c", "/usr/sbin/sshd -D -e & exec sleep infinity"),
     )
     container, host = machine.container, ssh_options(machine, client_key)
     pids = json.loads(in_host(container, "python3", "-", input=_LAY_OUT.encode()))
@@ -211,3 +213,5 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
 
     # 上面的 stop 是在鎖檔與操作紀錄都寫不下的主機上完成的。
     assert not in_host(container, "sh", "-c", "find /workspace/risu -type f 2>/dev/null; true")
+    # 假服務是 sleep，不算在內。
+    assert ended_children(container, "tee", "bash", "python3") == []

@@ -206,6 +206,15 @@ def pids_named(container: str, name: str) -> list[int]:
     return [int(pid) for pid in in_host(container, "sh", "-c", script, "sh", name).split()]
 
 
+def ended_children(container: str, *names: str) -> list[str]:
+    """名稱符合任一個 names（可用 shell 萬用字元）、已經結束而沒有被回收的程序（狀態 Z），每個是「PID 名稱」。"""
+    script = (
+        'for p in /proc/[0-9]*; do grep -qs "^State:.Z" $p/status && read -r name 2>/dev/null < $p/comm || continue; '
+        'for want; do case $name in $want) echo "${p#/proc/} $name"; break;; esac; done; done'
+    )
+    return in_host(container, "sh", "-c", script, "sh", *names).decode().splitlines()
+
+
 def send_signal(container: str, pid: int, name: str) -> None:
     """送訊號；程序已經不在也算成功。"""
     in_host(container, "sh", "-c", 'kill -"$1" "$2" 2>/dev/null || true', "sh", name, str(pid))

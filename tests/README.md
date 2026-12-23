@@ -92,6 +92,9 @@ finally:
 | `linger` | 內容是秒數；收到 SIGTERM 後主執行緒先結束，另一個執行緒繼續監聽這麼久，程序才結束。引擎啟動前設定 |
 | `reply-delay` | 內容是秒數；帶有效 Key 的對話請求記下 `chat` 後才延遲回覆 |
 | `stream-delay` | 內容是秒數；只延遲串流的對話請求 |
+| `models-redirect` | 內容是網址開頭；帶有效 Key 的 `GET /v1/models` 回 302，`Location` 是它加上原本的路徑 |
+| `chat-redirect` | 同 `models-redirect`，用在非串流的對話請求（記下 `chat` 之後） |
+| `stream-redirect` | 同 `models-redirect`，用在串流的對話請求（記下 `chat` 之後） |
 | `reply-text` | 帶有效 Key 的對話請求以 200 回覆這段文字（在 `reply-delay` 之後） |
 | `log-text` | 只有 `basalt`：記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束。引擎啟動前設定 |
 

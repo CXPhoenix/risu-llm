@@ -11,8 +11,8 @@ import urllib.error
 import urllib.request
 
 from probes import (
-    ENGINE_PORT, clock, events, in_host, listening_ports, loaded_model, pids_named, send_signal, set_behaviour,
-    shows_no_key,
+    ENGINE_PORT, clear_behaviour, clock, end_foreign, events, foreign_received, in_host, listening_ports, loaded_model,
+    pids_named, send_signal, set_behaviour, shows_no_key, start_foreign,
 )
 from risu_cli import risu, start_risu, ssh_options
 
@@ -64,6 +64,17 @@ def test_a_local_model_is_verified_and_reached_through_a_tunnel_until_ctrl_c(new
 
     code, out, err = risu("verify", *host)
     assert code == 0, out + err
+
+    # 對話請求被轉到別的網址：不跟隨，目的地收不到任何請求。
+    foreign = start_foreign(machine.container, 18099)
+    set_behaviour(machine.container, "chat-redirect", "http://127.0.0.1:18099")
+    code, out, err = risu("verify", *host)
+    assert foreign_received(machine.container, 18099) == [], out + err
+    assert code == 1, out + err
+    # 收到的是沒有內容的轉址回應。
+    assert "[ERROR] 驗證失敗：回應不含 choices：" in err.splitlines(), out + err
+    clear_behaviour(machine.container, "chat-redirect")
+    end_foreign(machine.container, foreign)
 
     # 經 SSH tunnel 從 Operator 的電腦呼叫 API，再以 Ctrl+C 結束。
     local = free_port()

@@ -1,5 +1,6 @@
 """Local teacher classroom lifecycle manager; no request rate limiting."""
 import argparse
+import atexit
 import contextlib
 import csv
 import io
@@ -67,10 +68,18 @@ def answer(message):
 
 
 def write_json(path, data):
-    temp = path.with_suffix(path.suffix + '.tmp')
+    # 暫存檔名帶 PID：同時寫同一個檔案的兩個程序互不干擾。
+    temp = path.with_suffix(f'{path.suffix}.{os.getpid()}.tmp')
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
     os.chmod(temp, 0o600)
     temp.replace(path)
+
+
+def collect_ended_children():
+    # 主機的 PID 1 可能不回收子程序：自己結束之前收走已經結束的，仍在執行的服務不受影響。
+    with contextlib.suppress(ChildProcessError):
+        while os.waitpid(-1, os.WNOHANG)[0]:
+            pass
 
 
 def config():
@@ -1587,6 +1596,7 @@ def verify_stream(conf, key):
 
 
 if __name__ == '__main__':
+    atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'stop', 'check', 'check-key', 'dependencies', 'model-source', 'earlier', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')

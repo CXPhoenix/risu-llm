@@ -8,8 +8,8 @@ from contextlib import contextmanager
 import pytest
 
 from probes import (
-    GATEWAY_PORT, clear_behaviour, clock, end_foreign, events, file_hashes, foreign_received, in_host, install,
-    listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone,
+    GATEWAY_PORT, clear_behaviour, clock, end_foreign, ended_children, events, file_hashes, foreign_received, in_host,
+    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone,
 )
 from risu_cli import command_words, risu, start_risu, ssh_options
 
@@ -252,6 +252,7 @@ def test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing(new_host, clie
     run = _start_until_engine_starts(name, "llama-server", *deploy)
     foreign = start_foreign(name, 18080, body='{"loaded": true}')
     _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    assert ended_children(name, "llama-server", "bash", "python3", "caddy*") == []
     end_foreign(name, foreign)
 
     # Gateway 啟動之前，它的 port 被占住：引擎開始監聽之後才輪到 Gateway。
@@ -259,6 +260,7 @@ def test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing(new_host, clie
     foreign = start_foreign(name, 18081, status=401)
     clear_behaviour(name, "hold-listen")
     _fails_before_the_foreign_hears_anything(name, run, 18081, _not_started(18081, foreign))
+    assert ended_children(name, "llama-server", "bash", "python3", "caddy*") == []
 
 
 # 放在 /usr/local/bin 的 curl：照樣執行真的 curl。/tmp/swap 存在、Gateway 剛對未帶 Key 的請求回了 401 時
@@ -401,6 +403,24 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
         _kill(name, supervisor, *pids_named(name, "vllm"))
 
     run_to_success("deploy", "--engine", "vllm", "--model-path", "/models/local-transformers")
+
+    # 另一個 verify 正在寫它的結果：它用的暫存檔名這裡以資料夾占住。
+    report = "/workspace/student-llm/logs/inference-test.json.tmp"
+    in_host(name, "mkdir", report)
+    run_to_success("verify")
+    in_host(name, "rmdir", report)
+
+    # 服務把帶 Key 的請求轉到別的網址：轉址照跟，Key 不跟著過去。
+    foreign = start_foreign(name, 18099)
+    for redirect in ("models-redirect", "stream-redirect"):
+        set_behaviour(name, redirect, "http://127.0.0.1:18099")
+        earlier = len(foreign_received(name, 18099))
+        code, out, err = risu("verify", *host)
+        asked = foreign_received(name, 18099)[earlier:]
+        assert code == 1 and asked, (redirect, asked, out + err)
+        assert not any(request["authorization"] for request in asked), (redirect, asked)
+        clear_behaviour(name, redirect)
+    end_foreign(name, foreign)
 
     # 送出內部金鑰之前，引擎換了。
     with _verify_held_at_the_internal_key(name, host) as run:
