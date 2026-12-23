@@ -173,6 +173,12 @@ v010_deployment(other, "llama.cpp", {"MODEL_SOURCE": "local", "LOCAL_MODEL_PATH"
 
 第三個參數是另外加上或取代的環境變數。部署期間 `main` 指向舊版，結束後移到新版。第一次部署沒有成功時會再執行一次：第二次成功會發出附第一次輸出的 warning，兩次都失敗才丟出錯誤。`tests/v0_1_0/` 是凍結的檔案，永遠不修改。
 
+## 讓操作停在途中
+
+要測「另一個操作進行中」時，設定 `never-listen`，之後啟動的引擎不監聽，啟動它的操作就停在原處。`tests/test_one_operation.py` 的 `_hold_next_engine()` 做這個設定並回傳時間，`_wait_for_engine()` 等到替身記下 `started` 而且 PID 紀錄寫好；`_start_held()` 把兩者包起來，開始一個停住的 `risu` 指令，用完呼叫 `run.kill()`（只結束 Operator 端的程序，遠端的操作仍停在原處）。
+
+v0.1.0 的部署用 `tests/v010.py`：`v010.held_deploy(container, engine, settings)` 是 context manager，在容器裡開始一次凍結版本的首次部署、不等它結束，離開時結束它與它啟動的引擎；要先設定 `never-listen`。`v010.refused_deploy(machine, client_key, engine, settings)` 經 SSH 執行一次，回傳 exit status 與輸出；它成功或 60 秒沒有結束時測試失敗。
+
 ## 時間限制
 
 值是 1 到 999999 的整數秒；其他值（含空字串）一律用預設值。

@@ -17,6 +17,8 @@ class _Stack:
     """一種部署方式：隨套件發行的腳本與它在 Remote Host 上保存狀態的地方。"""
 
     script: str
+    # operation.sh 與訊息用的家族名稱。
+    family: str
     state_file: str
     key_file: str
 
@@ -24,22 +26,33 @@ class _Stack:
 # llama.cpp 與 vLLM 共用參考網站的腳本；Basalt 用 RISU 自己的腳本。三者的 Gateway 都是 Caddy。
 _CLASSIC = _Stack(
     script="deploy_student_llama.sh",
+    family="classic",
     state_file="/workspace/student-llm/config.json",
     key_file="/workspace/student-llm/secrets/api-key.txt",
 )
 _BASALT = _Stack(
     script="deploy_basalt.sh",
+    family="basalt",
     state_file="/workspace/basalt-llm/risu.env",
     key_file="/workspace/basalt-llm/secrets/api-key.txt",
 )
 
+
+# 操作的鎖；組在每一段操作的文字裡，只放一次。
+_OPERATION = "operation.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
 _MODULES = ("limits", "nginx_audit", "supervise_vllm")
 
 
 def runnable_script(name: str) -> str:
-    """部署腳本與它用到的 Python 組成的一段文字；存成檔案可以用 `bash <檔案> <動作>` 執行。"""
+    """部署腳本與它用到的檔案組成的一段文字；存成檔案可以用 `bash <檔案> <動作>` 執行。"""
+    family = _BASALT.family if name == _BASALT.script else _CLASSIC.family
+    return "\n".join([remote_script(_OPERATION), f"risu_family {family}", _script(name)])
+
+
+def _script(name: str) -> str:
+    """部署腳本與它用到的 Python；操作的鎖（operation.sh）由呼叫端組在前面。"""
     script = remote_script(name)
     if name != _CLASSIC.script:
         return script
@@ -133,13 +146,17 @@ def model_settings(
 _REQUIRE_ROOT = "[[ $EUID -eq 0 ]] || { echo '請以 root 登入 Remote Host。' >&2; exit 1; }"
 _NOT_DEPLOYED = "echo '尚未完成首次部署。請先執行 risu deploy。' >&2; exit 1"
 
-# 沒有指定引擎時，由 Remote Host 上哪一種 Deployment 存在來決定。
+# 沒有指定引擎時，由 Remote Host 上哪一種 Deployment 存在來決定；
+# status 看到某個家族的操作正在進行時，那個家族也算有 Deployment。
 _DETECT = f"""
 classic={shlex.quote(_CLASSIC.state_file)}; basalt={shlex.quote(_BASALT.state_file)}
-if [[ -s $classic && -s $basalt ]]; then
+has_classic=''; has_basalt=''
+[[ ! -s $classic && $risu_running != classic ]] || has_classic=1
+[[ ! -s $basalt && $risu_running != basalt ]] || has_basalt=1
+if [[ $has_classic && $has_basalt ]]; then
     echo '這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。' >&2; exit 2
-elif [[ -s $basalt ]]; then stack=basalt
-elif [[ -s $classic ]]; then stack=classic
+elif [[ $has_basalt ]]; then stack=basalt
+elif [[ $has_classic ]]; then stack=classic
 else {_NOT_DEPLOYED}
 fi
 """
@@ -175,19 +192,57 @@ def run_action(
         lines.append("export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN")
     else:
         lines.append(DROP_HUB_TOKENS)
-    lines += [_REQUIRE_ROOT, f"set -- {action}"]
+    lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION)]
     if engine:
-        lines.append(runnable_script(_stack(engine).script))
+        stack = _stack(engine)
+        lines += [f"risu_family {stack.family}", _script(stack.script)]
     else:
         lines += [
             _DETECT,
+            'risu_family "$stack"',
             "if [[ $stack == basalt ]]; then",
-            runnable_script(_BASALT.script),
+            _script(_BASALT.script),
             "else",
-            runnable_script(_CLASSIC.script),
+            _script(_CLASSIC.script),
             "fi",
         ]
     return transport.run_script("\n".join(lines) + "\n", on_output=on_output)
+
+
+# 腳本回報事實的一行：標記、名稱、值，以 tab 分隔。
+_FACT = "RISU-FACT\t"
+
+
+@dataclass(frozen=True)
+class Busy:
+    """Remote Host 上另一個操作正在執行；讀不出是哪一個時三個值都是 None。"""
+
+    operation: str | None = None
+    family: str | None = None
+    started: int | None = None
+
+
+@dataclass(frozen=True)
+class Missing:
+    """Remote Host 不能確保一次只有一個操作：what 是 flock（沒有這個指令）或 lock（檔案系統不支援）。"""
+
+    what: str
+
+
+def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
+    """找出一行輸出裡的事實，回傳它之前的文字（login shell 可能先印出文字）與事實。
+
+    不是認得的事實時回傳整行與 None。
+    """
+    before, marker, rest = line.rstrip("\r\n").partition(_FACT)
+    values = rest.split("\t")
+    if marker and values == ["busy"]:
+        return before, Busy()
+    if marker and len(values) == 4 and values[0] == "busy" and re.fullmatch(r"[0-9]{1,10}", values[3]):
+        return before, Busy(values[1], values[2], int(values[3]))
+    if marker and values in (["missing", "flock"], ["missing", "lock"]):
+        return before, Missing(values[1])
+    return line, None
 
 
 class KeyFileError(Exception):
@@ -219,7 +274,8 @@ def read_key(transport: Transport, engine: str | None = None) -> CommandResult:
             + f"if [[ $stack == basalt ]]; then key={shlex.quote(_BASALT.key_file)}; "
             + f"else key={shlex.quote(_CLASSIC.key_file)}; fi"
         )
-    result = transport.run_script(f"{DROP_HUB_TOKENS}\n{_REQUIRE_ROOT}\n{choose}\n{_READ_KEY}")
+    lines = [DROP_HUB_TOKENS, _REQUIRE_ROOT, "set -- key", remote_script(_OPERATION), choose, _READ_KEY]
+    result = transport.run_script("\n".join(lines))
     if result.exit_status not in (0, 3, 4):
         return result
     _, header, answer = result.stdout.partition(f"{_KEY_HEADER}\n")
@@ -252,5 +308,8 @@ def run_prepare(
     else:
         raise ValueError("prepare 只用於 llama.cpp 與 vllm；basalt 由 deploy 自行安裝")
     lines = [ENV_PRELUDE, "set -euo pipefail", "export EXPECTED_CPU_ARCH=amd64", DROP_HUB_TOKENS]
-    script = "\n".join([*lines, remote_script(name)])
-    return transport.run_script(script, on_output=on_output)
+    # prepare 不分家族。安裝腳本不接受位置參數，所以執行它之前清掉；
+    # 它的輸出都改到 stderr，stdout 只留給 operation.sh 回報事實。
+    lines += [_REQUIRE_ROOT, "set -- prepare", remote_script(_OPERATION), "risu_family -"]
+    lines += ["set --", "exec >&2", remote_script(name)]
+    return transport.run_script("\n".join(lines), on_output=on_output)

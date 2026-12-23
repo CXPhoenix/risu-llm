@@ -41,6 +41,8 @@ These fill gaps of the spec.
 - `switch` without a model is rejected locally, as in v0.1.0.
 - `HF_ENDPOINT` and the inputs `RISU_*_SECONDS` are not options of a Deployment. The variables that are
   options are excluded by name; the rest of the environment stays.
+- A refused `deploy` leaves the records of the last operation as they were.
+- The commands that messages suggest can be pasted into PowerShell and `cmd.exe`.
 
 ## 給使用者（zh-TW）
 
@@ -62,3 +64,8 @@ Merges one after another with T-0011 and T-0012, which touch the same code.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last 2 items
+under "Settled in this ticket". No criterion and no dependency changed.

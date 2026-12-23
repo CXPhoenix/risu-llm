@@ -1,5 +1,9 @@
+import time
+from contextlib import closing
+
 import pytest
 
+from risu.cli import _Stream
 from risu.preflight import Check, ProtocolError, parse_report
 
 
@@ -103,3 +107,29 @@ def test_wrong_field_count_is_a_protocol_error(line, shown):
 def test_header_without_any_check_is_a_protocol_error():
     with pytest.raises(ProtocolError):
         parse_report("RISU-PREFLIGHT 1\n")
+
+
+def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
+    started = 1766480000
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started))
+    fact = f"RISU-FACT\tbusy\tswitch\tclassic\t{started}\n"
+
+    def shown(*pieces: str) -> tuple[str, str]:
+        with closing(_Stream("restart")) as stream:
+            for piece in pieces:
+                stream("stdout", piece)
+        return tuple(capsys.readouterr())
+
+    def refused(running: str, since: str = f"開始時間 {when}") -> str:
+        return f"{running}正在這台主機上執行，{since}。\n這次的 restart 沒有執行，主機上沒有任何變更。\n"
+
+    busy = refused("risu switch（llama.cpp／vLLM）")
+    assert shown(*fact) == ("", busy)
+    # 標記前沒有換行的文字照常顯示；沒有結束的跳脫序列不影響之後的訊息。
+    assert shown("WELCOME" + fact) == ("WELCOME\n", busy)
+    assert shown("\x1b]0;title" + fact) == ("", busy)
+    assert shown(f"RISU-FACT\tbusy\tswi\x1b[31mtch\tot\x07her\t{started}\n") == ("", refused("risu switch（other）"))
+    assert shown("RISU-FACT\tbusy\n") == ("", refused("另一個 risu 指令", "開始時間不明"))
+    # 不認得的名稱與值的數目不對，當作一般文字清理後顯示。
+    for values in ("port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra"):
+        assert shown(f"\x1b[31mRISU-FACT\t{values}\x1b[0m\n") == (f"RISU-FACT\t{values}\n", "")

@@ -39,6 +39,10 @@ These fill gaps of the spec.
 - A failing output does not end the work, and the end of standard input does not mean that the connection is lost
   (see the record of T-0004 on where each run ends).
 - The file with the engine's environment is replaced in one step, also by `prepare --from-source`.
+- `operation.sh` and the messages of the CLI about a running operation are tidied here, where the same lines change. The
+  output is passed through before the lock is taken, and a missing `flock` is noticed before any file is created.
+- Output that cannot be written on the Operator's computer is not reported as a lost connection.
+- A test shows that the start time shown for an operation stays the same while it runs.
 
 ### Approved differences from the spec
 
@@ -160,3 +164,24 @@ are neither handled nor tested:
 - A folder of build tools that carries no mark of RISU is refused with its name. A second interruption while an
   unfinished folder is being removed can lead there.
 - `prepare` keeps complete downloads only; it does not continue a partly downloaded file.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last 3 items
+under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — adjustments after the merge of T-0005
+
+The plan above stays approved. Changed by the merge, as told by the master:
+
+- Aborting the connection on Ctrl+C (design item 5) is already on `main` since T-0005, also for output that cannot be
+  written on the Operator's computer. `ConnectionLost` and the message of `prepare` stay here.
+- The last 3 items under "Settled in this ticket" are new. The tidying gets a commit of its own, before the behaviour
+  changes. The test of row 2 of T-0005 also compares two start times; a test without a container covers local output.
+
+Added rows of the test plan:
+
+| # | Seam | Test intent | Scope | Criterion | Expected | Must turn red when |
+|---|---|---|---|---|---|---|
+| 5 | CLI | output that cannot be written on the Operator's computer | 1, shared by all commands | "Settled" 6 | the command ends without a traceback and says neither that the host cannot be reached nor that the connection was lost | the error is treated as one of the connection |
+| 6 | CLI | the start time of an operation, asked twice | existing test, Basalt | "Settled" 7 | the same time both times | the time of the question is shown |

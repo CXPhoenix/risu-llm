@@ -43,6 +43,9 @@ These fill gaps of the spec.
 - After ending a process by force, the command waits until it is gone, up to the 10 seconds of AC-30.
 - The time a vLLM supervisor gives its child processes is brought in line with AC-30.
 - While `stop` waits, it says so.
+- While a `prepare` runs next to a `stop`, other commands are still told of the `prepare` and its start, and a running
+  `stop` is recognised as such. An empty line in the lock file means that the holder is not known yet.
+- A file that cannot be removed does not keep `stop` from ending the other services, for both engine families.
 
 ## 給使用者（zh-TW）
 
@@ -62,3 +65,8 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last 3 items under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last 2 items
+under "Settled in this ticket". No criterion and no dependency changed.

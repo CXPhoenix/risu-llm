@@ -43,6 +43,7 @@ These fill gaps of the spec.
 - For a v0.1.0 Basalt record, repository and file are derived from the saved path. A path that does not have
   that form is a local model.
 - The message of AC-68 says that the later first `deploy` stops a running service.
+- A new refusal comes before the record of the operation is written.
 
 ## 給使用者（zh-TW）
 
@@ -57,3 +58,8 @@ These fill gaps of the spec.
 The user approved the breakdown of the epic into 28 tickets and the differences D1 to D6 in the master
 session, after two rounds of review by an independent challenger and Codex. The corrections of the second
 round were applied without a third review.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last item
+under "Settled in this ticket". No criterion and no dependency changed.
