@@ -88,12 +88,14 @@ reviewed again. The user has not reviewed this table and can overrule it.
    environment is not readable is not a RISU process.
 4. A signal is sent only to a process whose id and start time are both still those that were found. The Gateway is ended
    first, then everything else. The topmost process of a service is asked to end and looks after its children; children that
-   outlive it are asked directly. After the grace period every process that is left is ended by force, and RISU waits up to
-   10 seconds until it is gone. A Gateway that does not end does not keep the Inference Engine from being ended.
+   outlive it are asked directly. After the grace period what is left is ended by force, children before their parent, and
+   RISU waits up to 10 seconds until all of it is gone. A parent whose child does not end is not ended by force; both are
+   named. A Gateway that does not end does not keep the Inference Engine from being ended.
 5. Grace periods: 45 seconds for llama.cpp and vLLM, 60 for Basalt, 45 for the Gateway, defined once, in Bash. The
    supervisor of vLLM gives its child processes the same time as the Inference Engine; `RISU_VLLM_WORKER_GRACE_SECONDS` is
-   removed. The period for the Gateway no longer follows `SHUTDOWN_GRACE_SECONDS`. A `stop` ends its services within 125
-   seconds at most; with the locks, about 45 of the 180 seconds of AC-31 are left for T-0024.
+   removed. The period for the Gateway no longer follows `SHUTDOWN_GRACE_SECONDS`. The grace periods and
+   the 10 seconds after force add up to 125 seconds; with the locks, the looks at the processes and the end of the run a `stop`
+   takes about 146 seconds at most, so that about 35 of the 180 seconds of AC-31 are left for T-0024.
 6. Results of `stop`:
 
    | What is left | Exit | Message |
@@ -159,7 +161,26 @@ hand in stage 8.
 
 - A child process of a v0.1.0 service whose parent was already gone before `stop` began is not recognised. When it listens,
   `restart` names it.
+- When a child process is still there after it was ended by force and its parent has already ended, the next `stop` does not
+  recognise it, with or without the mark. While its parent is there, both stay and keep the port until the Remote Host is
+  restarted.
+- A child process without the mark that starts after RISU has listed the processes, and outlives its parent, is not recognised.
+- While a process of root is stuck in the kernel so that its environment cannot be read, `stop` waits and keeps the lock. Such
+  a Remote Host has to be restarted.
+- On a Remote Host that several people use, a process that another user runs through root can be counted in; the operation
+  then fails or ends that process too.
+- Containers that share a PID namespace: `stop`, `deploy`, `switch` and `restart` also end the services of the same family that
+  RISU runs in the other container.
+- The remaining processes of Nginx are not recognised when its main process has ended alone.
 - A vLLM supervisor started by v0.1.0 keeps its own time for its children until the next `risu restart`.
+- With `SHUTDOWN_GRACE_SECONDS` above 45, replies in progress are cut off after 45 seconds.
+- When `deploy`, `switch` or `restart` of llama.cpp or vLLM fails after it has ended an engine that had no usable record, the
+  engine is not started again; the message says so and names `risu restart`. T-0014, T-0016 and T-0018 replace this.
+- When an old service of llama.cpp or vLLM does not end, these commands try once more before they fail: about 110 seconds for
+  one kind of service, about 220 for both.
+- A `deploy` that begins at the same moment as a `stop` can be refused without the name and start of the `stop`.
+- When the place of a process record cannot be cleared, `restart` of Basalt fails after it has started the engine; `stop` ends it.
+- When output cannot be delivered for more than 5 seconds at the end of a run, an SSH server other than OpenSSH may drop its end.
 - When the disk is full and the line of a running `prepare` could not be written, `stop` is refused.
 - A program that an Inference Engine starts for good inherits the mark and is ended too.
 - When the environment file of the Remote Host itself carries the mark, processes of other login sessions count as RISU's.
@@ -168,8 +189,8 @@ Before code is written, ticket and design are compared with `main` after the mer
 
 ### 2026-12-24 — compared with `main` after the merge of T-0007
 
-Compared with `main` at 4ddf04a, which is part of this branch since 6b0d9d6. Proposed to the master; code waits for the
-answer. Goal, criteria, scope, the 11 rows and the 2 new containers have not changed.
+Compared with `main` at 4ddf04a, which is part of this branch since 6b0d9d6. Decided by the master on 2026-12-24 under the
+user's advance acceptance of 2026-12-22, who told the user that the scope has not changed. Goal, criteria, scope, the 11 rows and the 2 new containers have not changed.
 
 **Already done by T-0007:** `stop` does not look at the ports, so a foreign process on a port does not hold it back.
 

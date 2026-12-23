@@ -137,7 +137,7 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
     assert shown("RISU-FACT\tno-deployment\tclassic\n") == ("", "尚未完成首次部署。請先執行 risu deploy。\n" + unchanged)
     assert shown("RISU-FACT\tno-deployment\tbasalt\tother\n") == ("", (
         "Basalt 尚未完成首次部署。\n"
-        "這台主機有另一個家族的部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n" + unchanged
+        "這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n" + unchanged
     ))
     # prepare 安裝系統套件時，那一行多一個值。
     installing = "risu prepare 正在這台主機上安裝系統套件，要等它做完"

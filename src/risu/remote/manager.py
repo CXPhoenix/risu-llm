@@ -1540,7 +1540,12 @@ def main(action, value=None):
         say('新設定未通過，嘗試恢復原設定與服務狀態……')
         try:
             restore_state(old, rows, was_llama, was_gateway, snapshots)
-            say('原服務狀態已恢復。' if old else '首次部署未完成；已停止本次建立的服務。')
+            if not old:
+                say('首次部署未完成；已停止本次建立的服務。')
+            elif was_llama:
+                say('原服務狀態已恢復。')
+            else:
+                say('原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。')
         except Exception:
             say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。')
         raise

@@ -90,8 +90,9 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
     code, out, err = risu("stop", *host)
     in_host(name, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
-    (gateway,) = services[1]
-    assert f"[ERROR] 讀不到程序 {gateway} 的狀態；服務可能仍在執行，紀錄已保留。" in err.splitlines(), out + err
+    (engine,), (gateway,) = services
+    for pid in (gateway, engine):
+        assert f"[ERROR] 讀不到程序 {pid} 的狀態；服務可能仍在執行，紀錄已保留。" in err.splitlines(), out + err
     assert (pids_named(name, "llama-server"), pids_named(name, "caddy*")) == services
     in_host(name, "test", "-s", _RECORD, "-a", "-s", "/workspace/student-llm/run/caddy.json")
 
@@ -198,7 +199,7 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         finally:
             run_held.kill()
         assert code == 1, out + err
-        assert "原服務狀態已恢復。" in err.splitlines(), out + err
+        assert "原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。" in err.splitlines(), out + err
         report = json.loads(in_host(name, "cat", f"{app}/logs/startup-check.json"))
         assert (report["kind"], report["outcome"]) == ("vllm", "process_exited"), report
         assert GATEWAY_PORT in listening_ports(name), out + err
@@ -631,7 +632,7 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
     assert code == 1, out + err
     assert err.splitlines() == [
         "llama.cpp／vLLM 尚未完成首次部署。",
-        "這台主機有另一個家族的部署，要操作它請加 --engine basalt。",
+        "這台主機有另一種部署，要操作它請加 --engine basalt。",
         "這次的 stop 沒有執行，主機上沒有任何變更。",
     ], out + err
     assert files() == before

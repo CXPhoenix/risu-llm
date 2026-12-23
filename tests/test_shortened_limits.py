@@ -18,7 +18,6 @@ _LOAD_LATE = 12
 _REPLY_LATEST = 9  # 回覆限制 4 秒的總上限，要低於沒有指定時的 10 秒請求逾時
 _ENGINE_LATE = 10
 _GATEWAY_LATE = 6  # 3 + 6 低於引擎那段的下限 9.5，兩個寬限時間用錯就會有一段失敗
-_WORKER_LATE = 6
 
 # llama.cpp 與 Basalt 各走一支部署腳本。
 _BOTH_SCRIPTS = pytest.mark.parametrize(
@@ -206,16 +205,19 @@ def test_shortened_reply_limit_and_grace_periods_are_obeyed(new_host, client_key
 
 
 def test_stop_gives_a_vllm_worker_the_engine_grace_period(new_host, client_key):
-    machine = new_host()
+    machine = new_host(environment={"RISU_ENGINE_GRACE_SECONDS": "30"})
     container, host = machine.container, ssh_options(machine, client_key)
-    # 工作程序收到要求後 23 秒才自己結束；預設的引擎寬限是 45 秒。
+    # 工作程序收到要求後 23 秒才自己結束；引擎寬限是 30 秒。
     set_behaviour(container, "linger", "23")
     code, out, err = risu("deploy", *host, "--engine", "vllm", "--model-path", "/models/local-transformers")
     assert code == 0, out + err
 
-    (worker,) = pids_named(container, "vllm")
-    read_parent = "sed -n 's/^PPid:[[:space:]]*//p' /proc/$1/status"
-    supervisor = in_host(container, "sh", "-c", read_parent, "sh", str(worker)).decode().strip()
+    def worker_and_supervisor() -> tuple[int, int]:
+        (worker,) = pids_named(container, "vllm")
+        read_parent = "sed -n 's/^PPid:[[:space:]]*//p' /proc/$1/status"
+        return worker, int(in_host(container, "sh", "-c", read_parent, "sh", str(worker)))
+
+    worker, supervisor = worker_and_supervisor()
     since = clock(container)
     with ThreadPoolExecutor(1) as watcher:
         gone = watcher.submit(wait_until_gone, container, worker)
@@ -227,5 +229,17 @@ def test_stop_gives_a_vllm_worker_the_engine_grace_period(new_host, client_key):
     assert code == 0, out + err
     assert "強制結束" not in err, err
     assert pids_named(container, "vllm") == pids_named(container, "caddy*") == []
-    assert in_host(container, "sh", "-c", 'test -e "/proc/$1" || echo gone', "sh", supervisor) == b"gone\n"
+    assert in_host(container, "sh", "-c", 'test -e "/proc/$1" || echo gone', "sh", str(supervisor)) == b"gone\n"
     assert not {ENGINE_PORT, GATEWAY_PORT} & listening_ports(container)
+
+    # 監管程序自己的強制結束：不經 stop，直接要它結束；暫停的工作程序到寬限時間過後才被結束。
+    clear_behaviour(container, "linger")
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    worker, supervisor = worker_and_supervisor()
+    send_signal(container, worker, "STOP")
+    since = clock(container)
+    send_signal(container, supervisor, "TERM")
+    ended = wait_until_gone(container, worker)
+    wait_until_gone(container, supervisor)
+    assert 30 <= ended - since < 40, ended - since

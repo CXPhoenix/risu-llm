@@ -246,7 +246,8 @@ list_services() {
     pid=${file#/proc/} rc=0
     process_start "$pid" || rc=$?
     (( rc != 1 )) || continue
-    environment+=("$PROCESS_DIR/environ")
+    # 只讀 real uid 是 0 的程序的環境；其他使用者的程序仍記在 start 與 parent，靠父子關係找到。
+    ! root_process || environment+=("$PROCESS_DIR/environ")
     (( rc == 0 )) || continue
     start[pid]=$PROCESS_START parent[pid]=$PROCESS_PARENT session[pid]=$PROCESS_SESSION
   done
@@ -291,7 +292,7 @@ list_services() {
 }
 
 # running_members <類>：MEMBERS 裡這一類還沒結束的，放進呼叫端的 alive（PID → 父程序）。
-# 讀不到狀態的不算結束，父程序記 0。
+# 讀不到狀態的不算結束；父程序沿用呼叫端 PARENTS 裡最後一次讀到的，沒有讀到過記 0。
 running_members() {
   local pid rc
   alive=()
@@ -299,9 +300,10 @@ running_members() {
     rc=0
     same_process "$pid" "${MEMBERS[pid]}" || rc=$?
     (( rc != 1 )) || continue
+    (( rc != 0 )) || PARENTS[pid]=$PROCESS_PARENT
     program_of "$pid"
     [[ $SERVICE_KIND == "$1" ]] || continue
-    if (( rc == 0 )); then alive[pid]=$PROCESS_PARENT; else alive[pid]=0; fi
+    alive[pid]=${PARENTS[pid]-0}
   done
 }
 
@@ -313,11 +315,12 @@ named() {
 }
 
 # end_kind <家族> <類>：結束這一類的服務程序。最上層的先收到 SIGTERM，它結束後還在的子程序再直接送；
-# 寬限時間整組共用，到了就對每個還在的送 SIGKILL，最多再等 10 秒；都不在之後再列一次，抓途中新增的。
+# 寬限時間整組共用。到了就由下往上送 SIGKILL：子程序還在（或讀不到）的父程序先不送，沒有標記的子程序
+# 才不會失去認得它的依據；最多再等 10 秒。都不在之後再列一次，抓途中新增的。
 # 仍在的放進呼叫端的 left，讀不到狀態的放進 UNKNOWN。
 end_kind() {
   local family=$1 kind=$2 label=' Gateway' grace ticks pid rc
-  local -a alive=() asked=()
+  local -a alive=() asked=() waiting=()
   [[ $kind == gateway ]] || label='引擎'
   grace=$(grace_period "$family" "$kind")
   # 每輪至少 0.2 秒，所以寬限時間不會縮短。
@@ -332,10 +335,12 @@ end_kind() {
     (( ticks < grace * 5 + 50 )) || break
     (( ticks )) || echo "正在停止$label：$(named "${!alive[@]}")，最多等 $grace 秒。" >&2
     (( ticks != grace * 5 )) || echo "$grace 秒後仍在執行，強制結束：$(named "${!alive[@]}")。" >&2
+    waiting=()
+    for pid in "${!alive[@]}"; do waiting[alive[pid]]=1; done
     for pid in "${!alive[@]}"; do
       # 送訊號之前確認仍是同一個程序。
       if (( ticks >= grace * 5 )); then
-        ! same_process "$pid" "${MEMBERS[pid]}" || kill -KILL "$pid" 2>/dev/null || true
+        [[ -n ${waiting[pid]-} ]] || ! same_process "$pid" "${MEMBERS[pid]}" || kill -KILL "$pid" 2>/dev/null || true
       elif [[ -z ${asked[pid]-} && -z ${alive[alive[pid]]-} ]]; then
         asked[pid]=1
         ! same_process "$pid" "${MEMBERS[pid]}" || kill "$pid" 2>/dev/null || true
@@ -355,7 +360,7 @@ end_kind() {
 end_services() {
   local family=$1 kind pid rc=0
   # 途中不丟掉列過的程序：父程序結束後，沒有標記的子程序只剩這份清單認得。
-  local -a MEMBERS=() UNKNOWN=() left=()
+  local -a MEMBERS=() UNKNOWN=() left=() PARENTS=()
   shift
   list_services "$family"
   for kind; do end_kind "$family" "$kind"; done
@@ -369,12 +374,12 @@ end_services() {
       # 之後已經結束的不算。
       kill -0 "$pid" 2>/dev/null || continue
       echo "[ERROR] 讀不到程序 $pid 的狀態；服務可能仍在執行，紀錄已保留。" >&2
-      return 2
+      rc=2
     done
   done
   if [[ -n ${UNKNOWN[0]-} ]]; then
     echo "[ERROR] 不能執行 grep（exit ${UNKNOWN[0]}），無法判斷服務是否仍在執行；紀錄已保留。" >&2
-    return 2
+    rc=2
   fi
   return "$rc"
 }
@@ -382,7 +387,7 @@ end_services() {
 # earlier_state <家族> <保存的設定檔>：操作紀錄的 earlier，是 none、running、partly、stopped 或 unknown。
 earlier_state() {
   local up=''
-  local -a MEMBERS=() UNKNOWN=() alive=()
+  local -a MEMBERS=() UNKNOWN=() alive=() PARENTS=()
   [[ -s $2 ]] || { echo none; return; }
   list_services "$1"
   (( ! ${#UNKNOWN[@]} )) || { echo unknown; return; }

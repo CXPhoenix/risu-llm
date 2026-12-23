@@ -611,13 +611,16 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
         "switch", "running", "failed",
     ), record
 
-    # 讀不到服務程序的狀態時，紀錄寫 unknown，同一個錯誤只說一次。用讀環境與參數時失敗的 grep 造出這個情形。
+    # 讀不到服務程序的狀態時，紀錄寫 unknown，每個這樣的程序說一次。用讀環境與參數時失敗的 grep 造出這個情形。
     broken = 'case "$*" in */cmdline*|*/environ*) exit 2 ;; esac\nexec /usr/bin/grep "$@"'
     install(container, "/usr/local/bin/grep", broken)
+    engine, gateway = services()
     code, out, err = risu("stop", *host)
     in_host(container, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
-    assert len([line for line in err.splitlines() if "讀不到程序" in line]) == 1, err
+    assert sorted(line for line in err.splitlines() if "讀不到程序" in line) == sorted(
+        f"[ERROR] 讀不到程序 {pid} 的狀態；服務可能仍在執行，紀錄已保留。" for pid in engine + gateway
+    ), err
     record = _record(container, "basalt-stop")
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == ("stop", "unknown", "failed"), record
 

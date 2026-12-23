@@ -75,7 +75,8 @@ for risu_env in /workspace/llama-cpp-env.sh /workspace/risu-vllm-env.sh; do
 done
 unset risu_env
 # 上面的檔案可能打開了印出指令或匯出所有變數的選項；關掉，之後的 token 與設定才不會跟著出去。
-set +axv
+# 它們也可能關掉萬用字元展開；打開，列出程序與紀錄才看得到東西。
+set +axvf
 """
 # 腳本與上面這段在同一個 shell：不下載模型時，主機環境裡的 Hugging Face token 在腳本開始之前就丟掉。
 DROP_HUB_TOKENS = "unset HF_TOKEN HUGGING_FACE_HUB_TOKEN"

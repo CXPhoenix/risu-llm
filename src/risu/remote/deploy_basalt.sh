@@ -160,7 +160,10 @@ record_process() {
 # 啟動服務之前與 stop：結束這個家族的 Gateway 與引擎（不論有沒有紀錄），再刪除它們的紀錄。
 # 結束不了或無法判斷時紀錄保留，以 1 結束。
 stop_server() {
-  end_services basalt gateway engine || exit 1
+  if ! end_services basalt gateway engine; then
+    [[ "$ACTION" == stop ]] || say '[ERROR] 舊服務沒有停止，沒有啟動新的服務。'
+    exit 1
+  fi
   # 刪不掉時 rm 說明系統給的原因，照常繼續。
   rm -f "$CADDY_PIDFILE" "$PIDFILE" || true
 }

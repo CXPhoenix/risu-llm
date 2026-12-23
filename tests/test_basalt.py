@@ -13,7 +13,7 @@ import urllib.request
 
 from probes import (
     ENGINE_PORT, clear_behaviour, clock, end_foreign, events, foreign_received, in_host, listening_ports, loaded_model,
-    pids_named, send_signal, set_behaviour, shows_no_key, start_foreign, wait_until_gone,
+    install, pids_named, send_signal, set_behaviour, shows_no_key, start_foreign, wait_until_gone,
 )
 from risu.deploy import runnable_script
 from risu_cli import risu, start_risu, ssh_options
@@ -191,9 +191,11 @@ _ENGINE_PIDFILE = "/workspace/basalt-llm/run/basalt.pid"
 _GATEWAY_PIDFILE = "/workspace/basalt-llm/run/caddy.pid"
 
 
-def _start_script(container: str, action: str, before: str = "", engine_grace: int = 3) -> subprocess.Popen:
+def _start_script(
+    container: str, action: str, before: str = "", engine_grace: int = 3, gateway_grace: int = 3
+) -> subprocess.Popen:
     """在容器裡直接執行部署腳本；before 是放在腳本前面的 Bash。兩個寬限時間都是短的。"""
-    graces = ["-e", f"RISU_ENGINE_GRACE_SECONDS={engine_grace}", "-e", "RISU_GATEWAY_GRACE_SECONDS=3"]
+    graces = ["-e", f"RISU_ENGINE_GRACE_SECONDS={engine_grace}", "-e", f"RISU_GATEWAY_GRACE_SECONDS={gateway_grace}"]
     run = subprocess.Popen(
         ["docker", "exec", "-i", *graces, container, "bash", "-s", action],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -204,8 +206,8 @@ def _start_script(container: str, action: str, before: str = "", engine_grace: i
     return run
 
 
-def _stop_script(container: str, before: str) -> tuple[int, str]:
-    run = _start_script(container, "stop", before)
+def _run_script(container: str, action: str, before: str) -> tuple[int, str]:
+    run = _start_script(container, action, before)
     try:
         _, err = run.communicate(timeout=90)
     finally:
@@ -225,7 +227,7 @@ def _a_gateway_that_outlives_force_is_reported(container: str, host: list[str]) 
     # 對這個 Gateway 的 SIGKILL 沒有作用；其他訊號照常。
     deaf = f'kill() {{ [[ "$1 ${{2-}}" == "-KILL {gateway}" ]] || builtin kill "$@"; }}\n'
     since = clock(container)
-    code, err = _stop_script(container, deaf)
+    code, err = _run_script(container, "stop", deaf)
     elapsed = clock(container) - since
 
     assert code == 1, err
@@ -236,6 +238,13 @@ def _a_gateway_that_outlives_force_is_reported(container: str, host: list[str]) 
     assert pids_named(container, "basalt") == []
     assert pids_named(container, "caddy*") == [gateway]
     in_host(container, "test", "-s", _ENGINE_PIDFILE, "-a", "-s", _GATEWAY_PIDFILE)
+    not_started = "[ERROR] 舊服務沒有停止，沒有啟動新的服務。"
+    assert not_started not in err.splitlines(), err
+    # restart 同樣先結束舊服務；結束不了就不啟動。直接執行腳本時自己載入主機的環境檔。
+    code, err = _run_script(container, "restart", "set -a; . /etc/environment; set +a\n" + deaf)
+    assert code == 1, err
+    assert not_started in err.splitlines(), err
+    assert pids_named(container, "basalt") == []
 
     send_signal(container, gateway, "CONT")
     _assert_nothing_left_after_stop(container, host)
@@ -293,7 +302,7 @@ def _a_reused_process_id_gets_no_signal(container: str, host: list[str]) -> None
   command sleep "$@"
 }}
 """
-    code, err = _stop_script(container, swap)
+    code, err = _run_script(container, "stop", swap)
 
     assert code == 0, err
     state = in_host(container, "sh", "-c", 'cat /tmp/taken.log 2>/dev/null; kill -0 "$1" 2>/dev/null && echo alive || true', "sh", str(engine))
@@ -304,34 +313,112 @@ def _a_reused_process_id_gets_no_signal(container: str, host: list[str]) -> None
     wait_until_gone(container, engine)
 
 
-def _an_engine_whose_state_cannot_be_read_is_reported(container: str, host: list[str]) -> None:
-    (engine,) = pids_named(container, "basalt")
-    send_signal(container, engine, "STOP")
+def _stop_while_unreadable(container: str, pid: int, waiting: str = "引擎") -> tuple[int, str]:
+    """執行 stop，它開始等 waiting 之後讓 pid 的狀態讀不到，直到 stop 結束。回傳 exit status 與 stderr。"""
     # 寬限長一點，讓下面的遮蔽在強制結束之前完成。
-    run = _start_script(container, "stop", engine_grace=10)
+    run = _start_script(container, "stop", engine_grace=10, gateway_grace=10)
     try:
         seen = []
         for line in run.stderr:
             seen.append(line)
-            if line.startswith("正在停止引擎".encode()):
+            if line.startswith("正在停止".encode()) and waiting.encode() in line.split("：".encode())[0]:
                 break
         # stat 讀起來是空的：程序還在，狀態讀不到。
-        in_host(container, "mount", "--bind", "/dev/null", f"/proc/{engine}/stat")
+        in_host(container, "mount", "--bind", "/dev/null", f"/proc/{pid}/stat")
         try:
             _, rest = run.communicate(timeout=90)
         finally:
-            in_host(container, "umount", f"/proc/{engine}/stat")
+            in_host(container, "umount", f"/proc/{pid}/stat")
     finally:
         run.kill()
-    err = b"".join([*seen, rest]).decode()
+    return run.returncode, b"".join([*seen, rest]).decode()
 
-    assert run.returncode == 1, err
+
+def _a_gateway_whose_state_cannot_be_read_is_reported(container: str, host: list[str]) -> None:
+    (gateway,) = pids_named(container, "caddy*")
+    send_signal(container, gateway, "STOP")
+    code, err = _stop_while_unreadable(container, gateway, "Gateway")
+
+    assert code == 1, err
     assert [line for line in err.splitlines() if "讀不到程序" in line] == [
-        f"[ERROR] 讀不到程序 {engine} 的狀態；服務可能仍在執行，紀錄已保留。"
+        f"[ERROR] 讀不到程序 {gateway} 的狀態；服務可能仍在執行，紀錄已保留。"
     ], err
-    assert pids_named(container, "basalt") == [engine]
-    in_host(container, "test", "-s", _ENGINE_PIDFILE)
+    # 引擎照樣結束；Gateway 與紀錄留著。
+    assert pids_named(container, "basalt") == []
+    assert pids_named(container, "caddy*") == [gateway]
+    in_host(container, "test", "-s", _GATEWAY_PIDFILE)
+    send_signal(container, gateway, "CONT")
     _assert_nothing_left_after_stop(container, host)
+
+
+def _ignores_kill(pid: int) -> str:
+    """放在部署腳本之前的 Bash：對 pid 的 SIGKILL 沒有作用，其他訊號照常。"""
+    return f'kill() {{ [[ "$1 ${{2-}}" == "-KILL {pid}" ]] || builtin kill "$@"; }}\n'
+
+
+def _restart_with_a_worker(container: str, host: list[str]) -> tuple[int, int]:
+    """讓引擎多開一個不理會 SIGTERM 的子程序；回傳引擎與子程序的 PID。"""
+    set_behaviour(container, "worker")
+    code, out, err = risu("restart", *host)
+    clear_behaviour(container, "worker")
+    assert code == 0, out + err
+    (engine,), (worker,) = pids_named(container, "basalt"), pids_named(container, "engine-worker")
+    return engine, worker
+
+
+def _a_child_that_outlives_force_is_still_found(container: str, host: list[str]) -> None:
+    engine, worker = _restart_with_a_worker(container, host)
+    send_signal(container, engine, "STOP")
+    # 子程序結束不了時，認得它的父程序不先被結束：再執行一次 stop 仍然找得到它。
+    named = f"engine-worker（PID {worker}）"
+    for _ in range(2):
+        code, err = _run_script(container, "stop", _ignores_kill(worker))
+        assert code == 1, err
+        assert any("仍在執行：" in line and named in line for line in err.splitlines()), err
+
+    # 讀不到狀態的子程序也一樣：父程序留著，結果是無法判斷。
+    code, err = _stop_while_unreadable(container, worker)
+    assert code == 1, err
+    assert f"[ERROR] 讀不到程序 {worker} 的狀態；服務可能仍在執行，紀錄已保留。" in err.splitlines(), err
+    assert (pids_named(container, "basalt"), pids_named(container, "engine-worker")) == ([engine], [worker])
+
+    # 引擎仍暫停著；這次子程序結束得了。
+    _assert_nothing_left_after_stop(container, host)
+    assert pids_named(container, "engine-worker") == []
+
+
+def _only_environments_of_root_processes_are_read(container: str, host: list[str]) -> None:
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    services = [*pids_named(container, "basalt"), *pids_named(container, "caddy*")]
+    other = int(in_host(container, "sh", "-c", """
+        setpriv --reuid=student --regid=student --clear-groups sleep 600 >/dev/null 2>&1 &
+        echo $!
+    """))
+    record = 'case $1 in -lsz) printf "%s\\n" "$@" >> /tmp/grep.args ;; esac\nexec /usr/bin/grep "$@"'
+    install(container, "/usr/local/bin/grep", record)
+    code, out, err = risu("stop", *host)
+    in_host(container, "rm", "/usr/local/bin/grep")
+
+    assert code == 0, out + err
+    read = in_host(container, "cat", "/tmp/grep.args").decode().splitlines()
+    assert {f"/proc/{pid}/environ" for pid in services} <= set(read), read
+    assert f"/proc/{other}/environ" not in read, read
+    assert pids_named(container, "basalt") == pids_named(container, "caddy*") == []
+
+
+def _a_host_that_turns_globbing_off_is_still_stopped(container: str, host: list[str]) -> None:
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    # 主機的 root 環境把萬用字元展開關掉。
+    in_host(container, "sh", "-c", "echo SHELLOPTS=noglob >> /etc/environment")
+    try:
+        code, out, err = risu("stop", *host)
+    finally:
+        in_host(container, "sed", "-i", "/^SHELLOPTS=noglob$/d", "/etc/environment")
+
+    assert code == 0, out + err
+    assert pids_named(container, "basalt") == pids_named(container, "caddy*") == []
 
 
 # 印訊息的途中停頓一下並留下記號：只拖慢遮蔽訊息用的 sed -u。
@@ -473,9 +560,12 @@ while True:
 
     # 停不下來、或看不清楚的程序：stop 不說成功。
     _a_gateway_that_outlives_force_is_reported(name, host)
-    for check in (_a_reused_process_id_gets_no_signal, _an_engine_whose_state_cannot_be_read_is_reported):
+    for check in (_a_reused_process_id_gets_no_signal, _a_gateway_whose_state_cannot_be_read_is_reported):
         code, out, err = risu("restart", *host)
         assert code == 0, out + err
         check(name, host)
 
     _a_signal_while_a_message_is_printed_ends_the_script(name, host)
+    _a_child_that_outlives_force_is_still_found(name, host)
+    _only_environments_of_root_processes_are_read(name, host)
+    _a_host_that_turns_globbing_off_is_still_stopped(name, host)

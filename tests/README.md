@@ -233,6 +233,6 @@ uv run python -c "import hashlib,pathlib; print(hashlib.sha256(pathlib.Path('src
 ## 已知限制
 
 - 引擎替身是 Python 程式：`/proc/PID/exe` 是 `/opt/risu-test/engines/<名稱>`，不是啟動時用的腳本路徑。
-- 替身沒有真正引擎那樣的工作程序。
+- 替身預設沒有真正引擎那樣的工作程序；需要時用 `worker` 行為。
 - 測試只涵蓋 x86_64。
 - coverage 不計被 kill 的程序。
