@@ -81,6 +81,15 @@ def ssh_image_2004() -> str:
 
 
 @pytest.fixture(scope="session")
+def ssh_image_git(ssh_image) -> str:
+    """共用的 image 加上真的 git，給 `prepare --from-source`。名稱和共用的 image 明顯不同。"""
+    tag = "risu-prepare-git"
+    install = "apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*"
+    docker("build", "-t", tag, "-", input=f"FROM {ssh_image}\nRUN {install}\n".encode())
+    return tag
+
+
+@pytest.fixture(scope="session")
 def client_key(tmp_path_factory) -> Path:
     return _new_key(tmp_path_factory.mktemp("keys") / "client")
 

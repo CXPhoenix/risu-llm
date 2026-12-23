@@ -49,9 +49,10 @@ tar -xzf "$APP/cache/$LLAMA_FILE" -C "$APP"
 BIN_DIR="$APP/llama-$LLAMA_TAG"
 BIN="$BIN_DIR/llama-server"
 [[ -x "$BIN" ]] || fail "解壓後找不到 $BIN。"
-rm -f "$APP/cache/$LLAMA_FILE"
 
 # CUDA 12 的執行期函式庫：主機有就用主機的。
+# 壓縮檔還在快取裡就代表沒有解完，解出來的函式庫不沿用。改釘住的版本時，刪除對象要縮成該版本的子資料夾。
+[[ ! -e "$APP/cache/$CUDART_FILE" ]] || rm -rf "$APP/cuda"
 CUDA_DIR=''
 for dir in /usr/local/cuda/lib64 /usr/local/cuda-12*/lib64 "$APP/cuda/${CUDART_FILE%.tar.gz}"; do
   [[ -r "$dir/libcublas.so.12" && -r "$dir/libcudart.so.12" ]] && { CUDA_DIR="$dir"; break; }
@@ -66,6 +67,7 @@ if [[ -z "$CUDA_DIR" ]]; then
   rm -f "$APP/cache/$CUDART_FILE"
 fi
 say "CUDA 12 函式庫：$CUDA_DIR"
+rm -f "$APP/cache/$LLAMA_FILE"
 
 runs() { LD_LIBRARY_PATH="$BIN_DIR:$CUDA_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$BIN" --version >/dev/null 2>&1 </dev/null; }
 

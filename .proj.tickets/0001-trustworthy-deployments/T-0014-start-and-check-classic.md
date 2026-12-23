@@ -45,6 +45,8 @@ These fill gaps of the spec.
 - "Checked and validated before a service is stopped" holds for `restart` as AC-59 says.
 - The time that a health answer takes counts towards the load limit. The stand-in gains a state "still
   loading".
+- T-0009 already makes a `deploy` without saved settings end a running engine of its family first. The rest of AC-41 is
+  delivered here.
 
 ### Approved differences from the spec
 
@@ -75,3 +77,8 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0006 and the plans of T-0007 and T-0009
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.

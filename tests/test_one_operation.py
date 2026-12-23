@@ -1,23 +1,15 @@
 """一台 Remote Host 同一時間只執行一個操作：真的 risu、sshd 與 Caddy，引擎是替身。"""
 
-import re
-import subprocess
 import time
-from datetime import datetime
 
 import v010
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, clear_behaviour, clock, events, in_host, listening_ports, pids_named,
-    send_signal, set_behaviour,
+    ENGINE_PORT, GATEWAY_PORT, assert_line_with_start_time, clear_behaviour, clock, date, events, hold_lock,
+    in_host, listening_ports, pids_named, refused, send_signal, set_behaviour,
 )
 from risu_cli import risu, start_risu, ssh_options
 
 _CLASSIC_LABEL = "llama.cpp／vLLM"
-_TIME = r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"
-
-
-def _date(container: str) -> int:
-    return int(in_host(container, "date", "+%s"))
 
 
 def _hold_next_engine(container: str, stand_in: str) -> float:
@@ -57,31 +49,11 @@ def _files(container: str, *left_out: str) -> str:
     return "\n".join(line for line in lines if line.split(maxsplit=1)[1] not in left_out)
 
 
-def _assert_line_with_start_time(container: str, output: str, before: str, earliest: int, after: str = "") -> None:
-    """output 有一行是 before、開始時間、after；時間以這台電腦的時區表示，落在容器的兩次 date 之間（容許 1 秒的捨去）。"""
-    lines = "\n".join(output.splitlines())
-    named = re.search(rf"^{re.escape(before)}{_TIME}{re.escape(after)}$", lines, re.MULTILINE)
-    assert named, (before, output)
-    started = datetime.strptime(named[1], "%Y-%m-%d %H:%M:%S").timestamp()
-    assert earliest - 1 <= started <= _date(container) + 1, (named[1], earliest)
-
-
-def _refused(container: str, host: list[str], running: str, earliest: int, command: str, *options: str) -> None:
-    """command 因為另一個指令正在執行而被拒絕；running 是訊息裡開始時間之前、說明誰在做什麼的部分。"""
-    code, out, err = risu(command, *host, *options)
-
-    assert (code, out) == (1, ""), (command, out, err)
-    _assert_line_with_start_time(container, err, f"{running}，開始時間 ", earliest, "。")
-    assert f"這次的 {command} 沒有執行，主機上沒有任何變更。" in err.splitlines(), (command, err)
-    # 被拒絕的指令沒有開始做事，不另外說它沒有完成。
-    assert "沒有完成" not in err, (command, err)
-
-
 def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_key):
     machine = new_host()
     container, host = machine.container, ssh_options(machine, client_key)
     model = ["--model-path", "/models/local.gguf"]
-    earliest = _date(container)
+    earliest = date(container)
     deploy = _start_held(
         container, "llama-server", "/workspace/student-llm/run/llama.json", host, "deploy", *model
     )
@@ -89,21 +61,21 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         files, services = _files(container), pids_named(container, "llama-server")
         assert "/workspace/student-llm/secrets/engine-api-key.txt" in files and services
 
-        def refused(command: str, *options: str) -> None:
-            _refused(container, host, f"risu deploy（{_CLASSIC_LABEL}）正在這台主機上執行", earliest, command, *options)
+        def kept_out(command: str, *options: str) -> None:
+            refused(container, host, f"risu deploy（{_CLASSIC_LABEL}）正在這台主機上執行", earliest, command, *options)
 
-        refused("deploy", *model)
-        refused("deploy", "--engine", "basalt", "--model-path", "/models/local.basalt")
-        refused("switch", *model)
-        refused("restart")
-        refused("verify")
-        refused("key")
-        refused("stop")
-        refused("prepare")
+        kept_out("deploy", *model)
+        kept_out("deploy", "--engine", "basalt", "--model-path", "/models/local.basalt")
+        kept_out("switch", *model)
+        kept_out("restart")
+        kept_out("verify")
+        kept_out("key")
+        kept_out("stop")
+        kept_out("prepare")
 
         code, out, err = risu("status", *host)
         assert code == 0, out + err
-        _assert_line_with_start_time(container, out, f"操作進行中：deploy（{_CLASSIC_LABEL}），開始時間 ", earliest)
+        assert_line_with_start_time(container, out, f"操作進行中：deploy（{_CLASSIC_LABEL}），開始時間 ", earliest)
 
         code, out, err = risu("preflight", *host)
         assert code == 0, out + err
@@ -175,18 +147,18 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
     code, out, err = risu("deploy", *host, *model)
     assert code == 0, out + err
 
-    earliest = _date(container)
+    earliest = date(container)
     restart = _start_held(container, "basalt", "/workspace/basalt-llm/run/basalt.pid", host, "restart")
     try:
         files, services = _files(container), pids_named(container, "basalt")
         assert "/workspace/basalt-llm/secrets/engine-api-key.txt" in files and services
 
         for command, options in (("key", []), ("switch", model)):
-            _refused(container, host, "risu restart（Basalt）正在這台主機上執行", earliest, command, *options)
+            refused(container, host, "risu restart（Basalt）正在這台主機上執行", earliest, command, *options)
 
         code, out, err = risu("status", *host)
         assert code == 0, out + err
-        _assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
+        started = assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
         assert "模型：class-llm" in (out + err).splitlines(), out + err
         assert (_files(container), pids_named(container, "basalt")) == (files, services)
 
@@ -196,7 +168,8 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         assert code == 2 and "risu status" in err, out + err
         code, out, err = risu("status", *host)
         assert code == 0, out + err
-        _assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
+        again = assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
+        assert again == started, (started, again)
 
         # 操作被強制結束後，服務仍在，鎖不留在服務上。
         _end_lock_holders(container, services)
@@ -220,10 +193,20 @@ def _install(container: str, path: str, script: str) -> None:
 
 def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
     container, host = fresh_host_b.container, ssh_options(fresh_host_b, client_key)
+    # 缺少 flock 在建立任何檔案之前就發現。
+    _take_flock_away(container)
+    code, out, err = risu("prepare", *host)
+    assert (code, out) == (1, ""), (out, err)
+    assert f"這台主機{_NO_FLOCK}，無法確保一次只有一個操作。" in err.splitlines(), err
+    assert "這次的 prepare 沒有執行，主機上沒有任何變更。" in err.splitlines(), err
+    assert "沒有完成" not in err, err
+    in_host(container, "test", "!", "-e", "/workspace")
+    in_host(container, "mv", "/root/flock.away", "/usr/bin/flock")
+
     original = in_host(container, "cat", _NVIDIA_SMI)
     # prepare 檢查 GPU 時停住。
     _install(container, _NVIDIA_SMI, f": > {_HELD}\nexec sleep 600")
-    earliest = _date(container)
+    earliest = date(container)
     prepare = start_risu("prepare", *host)
     try:
         deadline = time.monotonic() + 60
@@ -232,17 +215,17 @@ def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
             time.sleep(0.2)
         files = _files(container)
 
-        def refused(command: str, *options: str) -> None:
-            _refused(container, host, "risu prepare 正在這台主機上安裝推論引擎", earliest, command, *options)
+        def kept_out(command: str, *options: str) -> None:
+            refused(container, host, "risu prepare 正在這台主機上安裝推論引擎", earliest, command, *options)
 
-        refused("deploy", "--model-path", "/models/local.gguf")
-        refused("key")
-        refused("prepare")
+        kept_out("deploy", "--model-path", "/models/local.gguf")
+        kept_out("key")
+        kept_out("prepare")
 
         # status 說正在安裝推論引擎；主機還沒有部署，結論與 exit status 照舊。
         code, out, err = risu("status", *host)
         assert code == 1, out + err
-        _assert_line_with_start_time(container, out, "正在安裝推論引擎（risu prepare），開始時間 ", earliest)
+        assert_line_with_start_time(container, out, "正在安裝推論引擎（risu prepare），開始時間 ", earliest)
         assert "操作" not in out, out
         assert "尚未完成首次部署。請先執行 risu deploy。" in err.splitlines(), err
 
@@ -287,46 +270,42 @@ def test_an_operation_of_v010_in_progress_keeps_operations_out(new_host, client_
     container, host = machine.container, ssh_options(machine, client_key)
 
     for engine, stand_in, model_path, record, label in _V010:
-        since, earliest = _hold_next_engine(container, stand_in), _date(container)
+        since, earliest = _hold_next_engine(container, stand_in), date(container)
         with v010.held_deploy(container, engine, {"MODEL_SOURCE": "local", "LOCAL_MODEL_PATH": model_path}):
             _wait_for_engine(container, stand_in, record, since)
 
-            def refused(command: str, *options: str) -> None:
+            def kept_out(command: str, *options: str) -> None:
                 running = f"RISU v0.1.0 的操作（{label}）正在這台主機上執行"
-                _refused(container, host, running, earliest, command, *options)
+                refused(container, host, running, earliest, command, *options)
 
             # 只看一眼的指令什麼都不建立。
             files, services = _files(container), pids_named(container, stand_in)
             assert services
             code, out, err = risu("status", *host)
             assert code == 0, out + err
-            _assert_line_with_start_time(container, out, f"操作進行中：RISU v0.1.0 的操作（{label}），開始時間 ", earliest)
-            refused("key")
-            refused("verify")
+            assert_line_with_start_time(container, out, f"操作進行中：RISU v0.1.0 的操作（{label}），開始時間 ", earliest)
+            kept_out("key")
+            kept_out("verify")
             assert _files(container) == files
 
             # 要變更主機的指令最多建立 RISU 自己的鎖檔。
             lock = "/workspace/risu/operation.lock"
             files = _files(container, lock)
-            refused("prepare")
-            refused("stop")
-            refused("deploy", "--model-path", "/models/local.gguf")
+            kept_out("prepare")
+            kept_out("stop")
+            kept_out("deploy", "--model-path", "/models/local.gguf")
             if engine == "llama.cpp":
-                refused("switch", "--model-path", model_path)
-                refused("restart")
+                kept_out("switch", "--model-path", model_path)
+                kept_out("restart")
             assert (_files(container, lock), pids_named(container, stand_in)) == (files, services)
 
     # v0.1.0 只有 manager.lock 被持有時一樣擋下。
     manager_lock = "/workspace/student-llm/run/manager.lock"
-    earliest = _date(container)
+    earliest = date(container)
     in_host(container, "touch", manager_lock)
-    subprocess.run(["docker", "exec", "-d", container, "flock", manager_lock, "sleep", "300"], check=True, timeout=60)
-    deadline = time.monotonic() + 30
-    while not in_host(container, "sh", "-c", 'flock -n "$1" true || echo held', "sh", manager_lock):
-        assert time.monotonic() < deadline
-        time.sleep(0.2)
+    hold_lock(container, manager_lock)
     for command in ("stop", "key"):
-        _refused(container, host, f"RISU v0.1.0 的操作（{_CLASSIC_LABEL}）正在這台主機上執行", earliest, command)
+        refused(container, host, f"RISU v0.1.0 的操作（{_CLASSIC_LABEL}）正在這台主機上執行", earliest, command)
 
 
 _NO_FLOCK = "缺少 flock（套件 util-linux）"
@@ -482,7 +461,7 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
 
     engine, gateway = services()
     assert engine and gateway
-    since, earliest = clock(container), _date(container)
+    since, earliest = clock(container), date(container)
     restart = start_risu("restart", *host)
     try:
         deadline = time.monotonic() + 60
@@ -512,7 +491,7 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
         "restart", "running", "completed",
     ), record
-    assert earliest <= int(record["started"]) <= int(record["ended"]) <= _date(container), record
+    assert earliest <= int(record["started"]) <= int(record["ended"]) <= date(container), record
 
     # 沒有做成的操作記為 failed。
     code, out, err = risu("switch", *host, "--engine", "basalt", "--model-path", "/models/missing.basalt")

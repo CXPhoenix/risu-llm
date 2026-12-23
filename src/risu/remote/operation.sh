@@ -9,28 +9,28 @@ risu_running=''   # status 看到的進行中操作屬於哪個家族
 risu_unlocked=''  # 鎖不能用而指令照常進行
 risu_record_file=''  # 這次操作的紀錄；空的表示結束時不寫
 
-# 回報另一個操作正在執行：操作、家族、開始時間；讀不出是哪一個時不帶值。
-risu_fact() {
+# 回報另一個操作正在執行：操作、家族、開始時間，安裝系統套件時再加 packages；讀不出是哪一個時不帶值。
+risu_report_busy() {
     printf 'RISU-FACT\tbusy'
     (( $# == 0 )) || printf '\t%s' "$@"
     printf '\n'
 }
 
 # 回報鎖檔那一行寫的操作；那一行是空的或看不懂時不帶值。
-risu_busy() {
+risu_report_holder() {
     local line=''
     { IFS= read -r line < "$risu_lock"; } 2>/dev/null || true
-    if [[ $line =~ ^(deploy|switch|restart|stop|prepare)\ (classic|basalt|-)\ ([0-9]{1,10})$ ]]; then
+    if [[ $line =~ ^(deploy|switch|restart|stop|prepare)\ (classic|basalt|-)\ ([0-9]{1,10})(\ packages)?$ ]]; then
         risu_running=${BASH_REMATCH[2]}
-        risu_fact "${BASH_REMATCH[@]:1}"
+        risu_report_busy "${BASH_REMATCH[@]:1:3}" ${BASH_REMATCH[4]:+packages}
     else
-        risu_fact
+        risu_report_busy
     fi
 }
 
 # 不能確保一次只有一個操作：<flock（沒有這個指令）或 lock（檔案系統不支援）>。
 # stop 照常停止，status 照常回報並說明，其他指令停下。
-risu_unlockable() {
+risu_cannot_lock() {
     risu_unlocked=1
     [[ $risu_action != stop ]] || return 0
     printf 'RISU-FACT\tmissing\t%s\n' "$1"
@@ -42,7 +42,7 @@ risu_flock() {
     local rc=0
     [[ -z $risu_unlocked ]] || return 0
     flock -w 1 "$@" || rc=$?
-    (( rc < 2 )) || { risu_unlockable lock; return 0; }
+    (( rc < 2 )) || { risu_cannot_lock lock; return 0; }
     return "$rc"
 }
 
@@ -104,7 +104,7 @@ risu_old_lock() {
     # 開啟之前讀：這是持有者開始的時間。
     since=$(stat -c %Y "$3" 2>/dev/null) || since=''
     risu_open "$1" "$3" || return 0
-    risu_flock "$1" || { risu_fact v0.1.0 "$2" "${since:-$(stat -c %Y "$3")}"; exit 1; }
+    risu_flock "$1" || { risu_report_busy v0.1.0 "$2" "${since:-$(stat -c %Y "$3")}"; exit 1; }
 }
 
 # 取得一個家族在 v0.1.0 用的鎖；它的 run 資料夾不存在時沒有鎖可取。
@@ -121,7 +121,7 @@ risu_old_locks() {
 risu_look() {
     [[ -f $2 ]] || return 0
     exec 4< "$2"
-    risu_flock -s 4 || { risu_running=$1; risu_fact v0.1.0 "$1" "$(stat -c %Y "$2")"; return 1; }
+    risu_flock -s 4 || { risu_running=$1; risu_report_busy v0.1.0 "$1" "$(stat -c %Y "$2")"; return 1; }
     exec 4<&-
 }
 
@@ -130,6 +130,11 @@ risu_look_old() {
     risu_look classic /workspace/student-llm/run/setup.lock &&
         risu_look classic /workspace/student-llm/run/manager.lock &&
         risu_look basalt /workspace/basalt-llm/run/setup.lock
+}
+
+# 鎖檔寫上這次的操作與開始時間；正在安裝系統套件時 $1 是 packages。
+risu_note() {
+    { printf '%s %s %s%s\n' "$risu_action" "$risu_kind" "$risu_started" "${1:+ $1}" > "$risu_lock"; } 2>/dev/null || true
 }
 
 # 家族確定後立刻記下這次的操作，給被拒絕的指令與 status 看。
@@ -145,7 +150,7 @@ risu_family() {
         deploy|switch|restart|stop|prepare)
             risu_kind=$1
             printf -v risu_started '%(%s)T' -1
-            { printf '%s %s %s\n' "$risu_action" "$1" "$risu_started" > "$risu_lock"; } 2>/dev/null || true ;;
+            risu_note ;;
         status)
             # 這個家族的首次部署還在進行、沒有設定可以回報：只說明進行中的操作。
             [[ $1 != "$risu_running" || -s $app/$state ]] || exit 0 ;;
@@ -153,22 +158,15 @@ risu_family() {
 }
 
 case $risu_action in
-    deploy|switch|restart|stop) risu_relay ;;
-esac
-
-case $risu_action in
-    deploy|switch|restart|stop|prepare|status|verify|key)
-        # 在建立任何東西之前檢查。
-        command -v flock >/dev/null || risu_unlockable flock ;;
-esac
-
-case $risu_action in
     deploy|switch|restart|stop|prepare)
+        risu_relay
+        # 在建立任何東西之前檢查。
+        command -v flock >/dev/null || risu_cannot_lock flock
         # fd 3 是 RISU 的鎖，4 到 6 是 v0.1.0 的鎖，都持有到 Bash 結束。
         (umask 077 && mkdir -p /workspace/risu) || true
         if risu_open 3 "$risu_lock"; then
             # 取得之後清掉上一個操作那一行，寫上自己的之前不會被當成上一個。
-            if risu_flock 3; then { : > "$risu_lock"; } 2>/dev/null || true; else risu_busy; exit 1; fi
+            if risu_flock 3; then { : > "$risu_lock"; } 2>/dev/null || true; else risu_report_holder; exit 1; fi
         fi
         if [[ $risu_action == prepare ]]; then
             # prepare 不持有 v0.1.0 的鎖，只看一眼。
@@ -178,9 +176,10 @@ case $risu_action in
             risu_old_locks basalt
         fi ;;
     status|verify|key)
+        command -v flock >/dev/null || risu_cannot_lock flock
         # 只看一眼：共享鎖看完立即放開。鎖檔不存在就沒有人持有，不建立任何東西。
         if [[ -f $risu_lock ]] && { exec 3< "$risu_lock"; ! risu_flock -s 3; }; then
-            risu_busy
+            risu_report_holder
             [[ $risu_action == status ]] || exit 1
         else
             risu_look_old || [[ $risu_action == status ]] || exit 1

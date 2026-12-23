@@ -42,7 +42,9 @@ These fill gaps of the spec.
 - `HF_ENDPOINT` and the inputs `RISU_*_SECONDS` are not options of a Deployment. The variables that are
   options are excluded by name; the rest of the environment stays.
 - A refused `deploy` leaves the records of the last operation as they were.
-- The commands that messages suggest can be pasted into PowerShell and `cmd.exe`.
+- The commands that messages suggest can be pasted into PowerShell; for `cmd.exe` a sentence says how to change the quotes
+  (T-0009).
+- The comparison that tells whether model and executable are intact is written here, by the rule in the design of T-0009.
 
 ## 給使用者（zh-TW）
 
@@ -69,3 +71,8 @@ last item under "Settled in this ticket". No criterion and no dependency changed
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last 2 items
 under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0006 and the plans of T-0007 and T-0009
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
