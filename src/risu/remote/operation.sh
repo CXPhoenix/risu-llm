@@ -83,8 +83,14 @@ risu_end() {
     fi
     # stop.lock 先放開：拿到 operation.lock 的下一個指令才不會又看到它。
     exec 7>&- 3>&- 4>&- 5>&- 6>&- >&- 2>&-
+    # 在帶重導向呼叫的函式裡結束時，Bash 5.2 把原本的輸出留在 10 以上的 fd；不關掉，tee 等不到結尾。
+    exec 10>&- 11>&- 12>&- 13>&-
     # Bash 5.0 與更早的 wait 只等得到最後一個；逐次查看讓 Bash 把兩個都回收。
-    while kill -0 "$risu_out" 2>/dev/null || kill -0 "$risu_err" 2>/dev/null; do sleep 0.02 || break; done
+    # 最多等約 5 秒：到了只是不再等，輸出由 tee 自己寫完。
+    local ticks=250
+    while (( ticks-- )) && { kill -0 "$risu_out" 2>/dev/null || kill -0 "$risu_err" 2>/dev/null; }; do
+        sleep 0.02 || break
+    done
     exit "$rc"
 }
 

@@ -191,11 +191,11 @@ _ENGINE_PIDFILE = "/workspace/basalt-llm/run/basalt.pid"
 _GATEWAY_PIDFILE = "/workspace/basalt-llm/run/caddy.pid"
 
 
-def _start_stop_script(container: str, before: str = "", engine_grace: int = 3) -> subprocess.Popen:
-    """在容器裡直接執行部署腳本的 stop；before 是放在腳本前面的 Bash。兩個寬限時間都是短的。"""
+def _start_script(container: str, action: str, before: str = "", engine_grace: int = 3) -> subprocess.Popen:
+    """在容器裡直接執行部署腳本；before 是放在腳本前面的 Bash。兩個寬限時間都是短的。"""
     graces = ["-e", f"RISU_ENGINE_GRACE_SECONDS={engine_grace}", "-e", "RISU_GATEWAY_GRACE_SECONDS=3"]
     run = subprocess.Popen(
-        ["docker", "exec", "-i", *graces, container, "bash", "-s", "stop"],
+        ["docker", "exec", "-i", *graces, container, "bash", "-s", action],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     run.stdin.write((before + runnable_script("deploy_basalt.sh")).encode())
@@ -205,7 +205,7 @@ def _start_stop_script(container: str, before: str = "", engine_grace: int = 3) 
 
 
 def _stop_script(container: str, before: str) -> tuple[int, str]:
-    run = _start_stop_script(container, before)
+    run = _start_script(container, "stop", before)
     try:
         _, err = run.communicate(timeout=90)
     finally:
@@ -308,7 +308,7 @@ def _an_engine_whose_state_cannot_be_read_is_reported(container: str, host: list
     (engine,) = pids_named(container, "basalt")
     send_signal(container, engine, "STOP")
     # 寬限長一點，讓下面的遮蔽在強制結束之前完成。
-    run = _start_stop_script(container, engine_grace=10)
+    run = _start_script(container, "stop", engine_grace=10)
     try:
         seen = []
         for line in run.stderr:
@@ -332,6 +332,43 @@ def _an_engine_whose_state_cannot_be_read_is_reported(container: str, host: list
     assert pids_named(container, "basalt") == [engine]
     in_host(container, "test", "-s", _ENGINE_PIDFILE)
     _assert_nothing_left_after_stop(container, host)
+
+
+# 印訊息的途中停頓一下並留下記號：只拖慢遮蔽訊息用的 sed -u。
+_SLOW_MESSAGES = """echo $$ > /tmp/operation.pid
+sed() { [[ $1 != -u ]] || { : > /tmp/printing; command sleep 2; }; command sed "$@"; }
+"""
+
+
+def _a_signal_while_a_message_is_printed_ends_the_script(container: str, host: list[str]) -> None:
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    services = pids_named(container, "basalt"), pids_named(container, "caddy*")
+    home = in_host(container, "sed", "-n", "s/^BASALT_HOME=//p", "/workspace/basalt-llm/risu.env").decode().strip()
+    run = _start_script(container, "restart", _SLOW_MESSAGES)
+    try:
+        deadline = time.monotonic() + 30
+        while not in_host(container, "sh", "-c", "test ! -e /tmp/printing || echo printing"):
+            assert run.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        operation = int(in_host(container, "cat", "/tmp/operation.pid"))
+        asked = time.monotonic()
+        send_signal(container, operation, "TERM")
+        _, err = run.communicate(timeout=30)
+        elapsed = time.monotonic() - asked
+    finally:
+        run.kill()
+
+    assert run.returncode == 143, err
+    assert elapsed < 15, elapsed
+    assert f"Basalt：{home}" in err.decode().splitlines(), err.decode()
+    left = in_host(container, "ps", "-eo", "args=").decode().splitlines()
+    assert not [args for args in left if args == "bash -s restart" or args.startswith("tee ")], left
+    assert in_host(container, "sh", "-c", "flock -n /workspace/risu/operation.lock true && echo free") == b"free\n"
+    record = in_host(container, "cat", "/workspace/risu/basalt-change").decode()
+    assert "operation=restart\n" in record and "outcome=" not in record, record
+    # 第一個訊息在更動服務之前。
+    assert (pids_named(container, "basalt"), pids_named(container, "caddy*")) == services
 
 
 def test_an_unusable_process_record_never_reaches_another_process(new_host, client_key):
@@ -440,3 +477,5 @@ while True:
         code, out, err = risu("restart", *host)
         assert code == 0, out + err
         check(name, host)
+
+    _a_signal_while_a_message_is_printed_ends_the_script(name, host)

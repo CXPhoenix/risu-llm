@@ -373,3 +373,14 @@ receives no request, and `stop` leaves it alone. When the parent process of Basa
 Merged into the local `main` at 43e48e8 with `--no-ff`; not pushed. The user authorised local merges for T-0001 to T-0009 on the condition of a
 review against the global context and a committee of several models. All three members agreed, one after a second look at the reasons for
 four remarks. The code and tests on `main` equal the gated commit 4a2d6d9, so the suite was not run again.
+
+### 2026-12-24 — replaced by T-0008
+
+Decided by the master. With T-0008, before `deploy`, `switch` or `restart` starts an Inference Engine or a Gateway, it ends every process of
+the same kind and family, whether or not a record names it and whether or not it listens. This replaces three statements above, which stay as
+the record of this ticket:
+
+- Design item 8: the guarantee holds without the condition.
+- The third known limit: a service without a usable record no longer makes these commands fail; it is ended first.
+- Row 6, expected result: the start succeeds, the earlier process is gone and one engine runs. The assertions in `test_basalt.py` and
+  `test_own_processes.py` say this now. That a port has to be free before a start is still covered by row 2.

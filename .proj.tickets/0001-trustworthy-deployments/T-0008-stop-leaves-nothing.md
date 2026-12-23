@@ -2,7 +2,7 @@
 id: T-0008
 title: "`stop` leaves nothing behind"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0007]
 ---
 
@@ -212,3 +212,42 @@ expected result of row 6; the comments that name T-0008 in `test_limits.py` and 
 Basalt is ended by force, its child ends by itself within 3 seconds and frees the memory of the GPU; the Gateway stays and
 carries the mark. Every service process of the three Inference Engines, among them 5 of vLLM, carries the mark and runs as
 root in one PID namespace. The open point under "Checked" is settled, and nothing has to be added for it.
+
+### 2026-12-24 — implementation and coverage report table (stage 5)
+
+Listing and ending processes in a2d0db6, leftover services and "no Deployment" in 6edafec, `stop` next to a `prepare` in 6ebb4d3, the end of a
+run and this entry in the commit of this entry. The one full run with coverage numbers is the final gate.
+
+| Row | Test | Criterion | Seen red by | Not covered, and why |
+|---|---|---|---|---|
+| 1 | `test_shortened_limits.py::test_shortened_reply_limit_and_grace_periods_are_obeyed`, llama.cpp and Basalt; `test_one_operation.py::test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended`; the vLLM case of `test_own_processes.py::test_a_foreign_process_on_a_port_is_named_and_left_alone`; `test_basalt.py::test_an_unusable_process_record_never_reaches_another_process` | AC-29, AC-30; section 1, rows 46, 47, 49 | no force; children listed after the request; a time limit of its own in `manager.py`; only recorded services ended before a start | Nginx; a child that starts during the grace period |
+| 2 | `test_shortened_limits.py::test_stop_gives_a_vllm_worker_the_engine_grace_period` | "Settled" 3 | the supervisor's own 20 seconds | a grace period given through the environment, for the supervisor |
+| 3 | `test_own_processes.py::test_stop_ends_services_that_no_settings_and_no_records_name` | AC-32, AC-58, AC-62; section 1, rows 45, 48 | only settings looked at; the list of one family taken for the other | leftover services of both families at once |
+| 4 | `test_one_operation.py::test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded` | AC-32 | the session of `stop` counted; Python used | |
+| 5 | `test_basalt.py::test_an_unusable_process_record_never_reaches_another_process` | AC-30; "Settled" 1, 2 | no waiting after force; the engine left out; success without looking | the same for llama.cpp and vLLM: shared function |
+| 6 | the same test | AC-38 | only the process id compared | |
+| 5, 6 | the same test: a process whose state cannot be read during the wait | design item 4 | taken for ended | `grep` that cannot be run: tried by hand |
+| 7 | the test of row 1, both engines | "Settled" 6 | giving up at the record, or at the copy of the key | a read-only `/workspace`: by hand in stage 8 |
+| 8 | `test_one_operation.py::test_stop_goes_on_next_to_a_prepare` | AC-61; section 6, row 16; "Settled" 5 | the line of `prepare` replaced; `stop.lock` not looked at; refused at an empty line; an empty line in `stop.lock` | Basalt, `switch`, and a `prepare` that installs system packages: tried by hand or shared code; the order in which the locks are taken |
+| 9 | `test_limits.py` | AC-30 | | |
+| 10 | `test_parse.py` | AC-58 | the line not understood | |
+| 11 | `test_v010.py`, 3 engines, and `test_own_scripts.py`, full disk, unchanged | ticket, criterion 7 | | children of a v0.1.0 service that do not end on request: row 1 has a child without the mark |
+
+**Replaced assertions.** In rows 1 and 6 of T-0007, `restart` had to fail and name the process when an own service had no usable record. Such a
+service is now ended before the start, so three assertions require success, the earlier process gone and one engine running. The test of the
+time for vLLM workers replaces the one for the removed limit. No other assertion was removed or relaxed. The comparisons of files leave out
+`stop.lock`, which a refused `stop` may create.
+
+**Added during stage 5, decided by the master.** A run always ends its output: when it ends while a message is being written, it no longer
+waits for the programs that pass the output on. This also applies to the operations of T-0005 and to `prepare`. The output stays complete, the
+exit status is the same, and the lock was free in every case.
+
+New: 2 test functions and 2 containers, as planned. `deploy` with equal settings still does not touch a running engine of llama.cpp
+(`test_key.py`, unchanged).
+
+The end of a run is covered at the end of the test of rows 5 and 6: red with neither of its two corrections, green with each alone. Not covered: a
+run that ends in this way in the scripts of llama.cpp and vLLM or in `prepare`, which share the function.
+
+Tried by hand, not kept: ending services and `stop` next to a `prepare` on Bash 4.4 and 5.0.
+
+Rows 4 to 8 change files, functions or `/proc` on the host to fix a moment: exceptions from the testing rules of the spec.
