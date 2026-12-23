@@ -2,7 +2,7 @@
 id: T-0005
 title: "One operation at a time per Remote Host"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0004]
 ---
 
@@ -289,3 +289,10 @@ the Remote Host and have no number. The criteria are ticked as verified with sta
 host; `stop` during a `prepare` (AC-61) is not among them.
 
 READY TO MERGE at 5238fb4ed4bb05cb9a5e9bb4256cbbc78d2b9128
+
+### 2026-12-23 — merged
+
+Merged into the local `main` at fd119e2 with `--no-ff`; not pushed. The user authorised local merges for T-0001 to
+T-0009 on the condition of a review against the global context and a committee of several models; all three members
+agreed to 5238fb4. The code and tests on `main` equal that commit, so the suite was not run again.
+A short check on a real host with all three Inference Engines follows and is recorded here.

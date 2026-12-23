@@ -39,6 +39,10 @@ These fill gaps of the spec.
 - A failing output does not end the work, and the end of standard input does not mean that the connection is lost
   (see the record of T-0004 on where each run ends).
 - The file with the engine's environment is replaced in one step, also by `prepare --from-source`.
+- `operation.sh` and the messages of the CLI about a running operation are tidied here, where the same lines change. The
+  output is passed through before the lock is taken, and a missing `flock` is noticed before any file is created.
+- Output that cannot be written on the Operator's computer is not reported as a lost connection.
+- A test shows that the start time shown for an operation stays the same while it runs.
 
 ### Approved differences from the spec
 
@@ -79,3 +83,8 @@ item under "Settled in this ticket". No criterion and no dependency changed.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0004: the last
 2 items under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last 3 items
+under "Settled in this ticket". No criterion and no dependency changed.

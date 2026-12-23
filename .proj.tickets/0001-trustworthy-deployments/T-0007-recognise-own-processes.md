@@ -47,6 +47,12 @@ These fill gaps of the spec.
   T-0001 that writes a process record directly changes with the record's format.
 - The supervisor of vLLM is recognised by both of its command lines, that of v0.1.0 and the present one.
 - A command leaves no ended child process behind on a Remote Host whose PID 1 does not collect them.
+- The check comes immediately before every single request that carries a key, streaming requests included. It also covers a
+  value derived from a key and the key used between the Gateway and the Inference Engine. It passes only when a process of
+  this Deployment listens; no listener is a failed check.
+- An answer from the Gateway port counts only after the check of that port has passed.
+- Two `verify` at the same time do not disturb each other.
+- A new refusal comes before the record of the operation is written.
 
 ## 給使用者（zh-TW）
 
@@ -73,3 +79,8 @@ last 2 items under "Settled in this ticket". No criterion and no dependency chan
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0004: the last
 2 items under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last 4 items
+under "Settled in this ticket". No criterion and no dependency changed.

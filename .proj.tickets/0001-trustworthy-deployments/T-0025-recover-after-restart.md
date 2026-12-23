@@ -42,6 +42,10 @@ These fill gaps of the spec.
 - An operation record that cannot be read counts as an unfinished operation. The plan states the earlier
   state in that case.
 - Once the settings are saved, the operation no longer counts as unfinished.
+- Design item 6 of T-0005 says when an operation counts as unfinished. The record gains what that rule needs: whether the
+  settings were saved and whether a service was touched. An operation that replaces or continues an unfinished one, a
+  `stop` included, carries over its name and its earlier state.
+- The plan says whether a record has to survive a loss of power at the moment it is written.
 - A system file is restored only while it still has RISU's temporary content; otherwise it is left alone and
   the Operator is told.
 
@@ -58,3 +62,8 @@ These fill gaps of the spec.
 The user approved the breakdown of the epic into 28 tickets and the differences D1 to D6 in the master
 session, after two rounds of review by an independent challenger and Codex. The corrections of the second
 round were applied without a third review.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: 2 items
+under "Settled in this ticket". No criterion and no dependency changed.

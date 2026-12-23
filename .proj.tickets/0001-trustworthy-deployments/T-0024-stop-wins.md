@@ -37,6 +37,7 @@ These fill gaps of the spec.
 - Before the settings are saved, the stop request takes precedence over AC-23.
 - Removes the interim refusal of T-0005.
 - Tests include a `stop` while a `restart` replaces the process.
+- An empty line in the lock file means that the holder is not known yet.
 
 ### Approved differences from the spec
 
@@ -70,3 +71,8 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — additions after T-0005
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last item
+under "Settled in this ticket". No criterion and no dependency changed.
