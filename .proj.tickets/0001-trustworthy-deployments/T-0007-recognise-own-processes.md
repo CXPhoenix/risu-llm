@@ -185,3 +185,18 @@ record, rows 5 to 8), `test_one_operation.py` (how a test makes a process unread
 - Not tried: a host without IPv6, ARM64, Nginx.
 
 Before code is written, this design is compared with `main` after the merge of T-0006.
+
+### 2026-12-23 — compared with `main` after the merge of T-0006
+
+Compared with `main` at c6dac11. Decided by the master under the user's advance acceptance of 2026-12-22, who told the user
+the result: goal, criteria, order, scope, the 12 rows and the 5 containers have not changed, and nothing of this ticket was
+already done. One rule of the design and two details of the table change:
+
+- Design item 2 and 4: when the environment of a process is not readable, its arguments decide. "Cannot tell" is left for
+  two cases: the state or the arguments of the process that a record names are not readable; or its start time is the
+  recorded one while its arguments do not match and its environment is not readable. A process that no record names and
+  whose environment is not readable is not a RISU process.
+- Row 5: the process in the record of v0.1.0 is one whose environment is not readable.
+- The test that makes a process unreadable covers its environment and its arguments; its assertions stay.
+
+`prepare` now ends in the same way as an operation, so `test_prepare.py` is among the affected tests.
