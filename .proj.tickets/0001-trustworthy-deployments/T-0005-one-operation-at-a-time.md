@@ -23,9 +23,9 @@ While an operation or a `prepare` runs, for either engine family, the other chan
 
 Brackets name the part of a criterion that this ticket delivers; other tickets deliver the rest.
 
-- [ ] AC-33
-- [ ] AC-34 (*operation in progress*)
-- [ ] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
+- [x] AC-33
+- [x] AC-34 (*operation in progress*)
+- [x] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
 
 Matrix rows (counted from the top of each section, header excluded): section 1: 51; section 6: 1, 2, 3, 5,
 6.
@@ -189,7 +189,8 @@ New: 7 container tests and 1 without a container, 7 containers; 2 existing tests
 planned, so that rows 5 and 7 are separate tests. No existing assertion was changed.
 
 Not covered by any test: the message after Ctrl+C for the other commands; a lock file that cannot be opened a second time
-and a process record that disappears while it is read (both tried once by hand); ARM64; real engines; a real host.
+and a process record that disappears while it is read (both tried once by hand); output that cannot be written on the
+Operator's computer (tried once by hand); ARM64; real engines; a real host.
 
 ### 2026-12-23 — stages 6 and 7, dispositions
 
@@ -214,7 +215,7 @@ Corrected in 034d4b7:
 | S-15, S-18, S-05, S-06, S-09, S-14, S-16, S-19, S-20, S-26, S-29, P-07, P-12 | low | Comments, documents, one message printed twice, exactness of tests |
 
 Moved: S-21, S-22, S-24 and S-25 (tidying of the same lines) to T-0006; V-01 and N-01 to T-0007; P-03 to T-0010; P-13 and
-the rule of P-02 to T-0025; P-01 to T-0026; V-05 and S-10 to the ticket of the Key Roster; V-04 and V-09 to the next epic.
+the rule of P-02 to T-0025; P-01 to T-0026; V-05 and S-10 to a later epic (key rotation); V-04 and V-09 to the next epic.
 Not changed: the others, which are matters of taste, false positives, accepted design, or states that a teacher does not
 meet.
 
@@ -238,7 +239,7 @@ with stand-ins for the engines. The scripts are not kept.
 
 Corrected in the commit of this entry, decided by the master: when a command is interrupted, or its output cannot be
 written on the Operator's computer, the Transport ends the connection at once. This was planned for T-0006. The test of
-row 2 covers it; it was seen red (no end within 20 s) and then green.
+row 2 covers Ctrl+C only; it was seen red (no end within 20 s) and then green.
 
 With the wheel of the corrected tree, one Ctrl+C each: `switch` (vLLM), a first `deploy` and `verify` (llama.cpp), `stop`
 (Basalt) and `prepare` end within 0.2 s with exit 2. The work of `switch`, `deploy` and `stop` went on to its end on the
@@ -253,3 +254,38 @@ The shared Bash file was also tried alone on Ubuntu 22.04, Ubuntu 26.04 and Rock
 and going on without the output work there.
 
 Not covered: Ctrl+C from a Linux or macOS computer outside the test suite, real engines, a real host, ARM64.
+
+### 2026-12-23 — review committee
+
+The committee (three models) looked at 5238fb4; all three agreed and named nothing that has to be corrected before the
+merge. The master passes the low findings on to T-0006 and T-0007.
+
+### 2026-12-23 — final gate
+
+Released by the master. On 5238fb4ed4bb05cb9a5e9bb4256cbbc78d2b9128, clean tree before and after, containing `main` at
+f1d03b6, two parts at the same time. Each ran once.
+
+| Platform | Command | Exit | Result |
+|---|---|---|---|
+| Ubuntu 24.04 in WSL, Python 3.14.2 | `uv run pytest -n 4 --cov=risu --cov-report=term-missing` | 0 | 229 passed in 248.91s (0:04:08) |
+| Windows, Python 3.14.11 | `uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py` | 0 | 150 passed in 45.54s |
+
+No warnings, nothing skipped.
+
+| File | Statements | Missed | Coverage | Missed lines |
+|---|---|---|---|---|
+| `cli.py` | 237 | 10 | 96 % | 54-55, 203, 244, 281, 302-303, 384, 395, 402 |
+| `deploy.py` | 147 | 10 | 93 % | 76, 104, 106, 112, 121, 137, 139, 141, 186, 309 |
+| `preflight.py` | 40 | 0 | 100 % | |
+| `terminal.py` | 53 | 0 | 100 % | |
+| `transport.py` | 77 | 2 | 97 % | 99, 154 |
+| Total | 554 | 22 | 96 % | |
+
+The coverage report table of stage 5 holds for this commit. Of the missed lines two groups belong to this ticket: the
+completion message of `prepare` (302-303) and the choice of the command named after Ctrl+C for `preflight` and `tunnel`
+(395), which was tried by hand. The others are refusals of unusable options, messages about a wrong local setup or an
+incomplete answer, and the options for name, context and parallel without a model. The files in `src/risu/remote/` run on
+the Remote Host and have no number. The criteria are ticked as verified with stand-ins for the engines and not on a real
+host; `stop` during a `prepare` (AC-61) is not among them.
+
+READY TO MERGE at 5238fb4ed4bb05cb9a5e9bb4256cbbc78d2b9128
