@@ -200,15 +200,89 @@ record of the scripts passed again afterwards; the first change has no test of i
 
 | Row | Test | Criterion | Seen red by | Not covered, and why |
 |---|---|---|---|---|
-| 1 | `test_prepare.py::test_an_interrupted_prepare_ends_and_can_be_run_again` | AC-66; AC-25 (`prepare`); section 5, rows 10 and 16; "Settled" 1 | the session never seen as ended; only SIGTERM sent; the connection not aborted; unfinished libraries kept | a network failure the host does not notice; Ubuntu 20.04 and a login shell other than Bash, tried by hand before |
+| 1 | `test_prepare.py::test_an_interrupted_prepare_ends_and_can_be_run_again` | AC-66; AC-25 (`prepare`); section 5, rows 10 and 16; "Settled" 1 | the session never seen as ended; only SIGTERM sent; the connection not aborted; unfinished libraries kept | a network failure the host does not notice; an SSH server without `sshd` above the Bash, tried once by hand; Ubuntu 20.04 and a login shell other than Bash, tried by hand before |
 | 2 | `…::test_an_interrupted_vllm_prepare_can_be_run_again` | AC-66; deliverable | an unusable `uv` kept; an incomplete environment kept; the environment rebuilt every time | the real packages |
-| 3 | `…::test_an_interrupted_build_from_source_can_be_run_again` | D1; AC-66; deliverable; "Settled" 3, 4 | the installation in the interruptible step; the build outside of it; no output relay; an unfinished checkout kept; the environment file overwritten in place | the real `apt-get`, tried by hand before; the real compiler; an interrupted compilation, tried with `make` before |
+| 3 | `…::test_an_interrupted_build_from_source_can_be_run_again` | D1; AC-25; AC-66; deliverable; "Settled" 3, 4 | the download outside of the interruptible step; `--from-source` missing in the message; the installation in the interruptible step; the build outside of it; no output relay; an unfinished checkout kept; the environment file overwritten in place | the real `apt-get`, tried by hand before; the real compiler; an interrupted compilation, tried with `make` before; a session that ends at the very end of the download |
 | 4 | `test_v010.py`, vLLM | "Settled" 2; criterion 3 | a `prepare` that prints the key file | the other two scripts, which do not read a key either |
 | 5 | `test_cli.py::test_remote_output_that_cannot_be_written_is_not_a_connection_problem`, `…::test_own_output_that_cannot_be_written_ends_without_a_traceback` (2 cases) | "Settled" 6 | the error treated as one of the connection | stderr that cannot be written either: exit status 120 instead of 2 |
-| 6 | `test_one_operation.py::test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended` | "Settled" 7 | the time of the question shown | the other operations, which use the same line |
-| tidying | the existing tests, unchanged | "Settled" 5 | | |
+| 6 | `test_one_operation.py::test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended` | "Settled" 7 | the time of the question shown | the other operations, which write the line in the same way; `prepare --from-source`, which writes it three times with the time of its start |
+| tidying | `test_one_operation.py::test_a_prepare_in_progress_keeps_operations_out` | "Settled" 5 | `flock` looked for after the folder is created | that the output is passed through before the lock is taken: read in the code only |
 | existing | `test_v010.py`, 3 engines | criterion 3 | | |
 
 New: 3 container tests in `test_prepare.py` and 3 cases in `test_cli.py`; 3 existing tests extended (`test_one_operation.py`,
 `test_v010.py`, `test_parse.py`, which reads the longer line). No existing assertion was changed. 4 more containers than
 before, 1 more image (`risu-prepare-git`).
+
+### 2026-12-23 — stages 6 and 7, dispositions
+
+Reviewed: cba7ff3 against 2c982d5, by five fresh read-only contexts: Standards (18 findings), Spec (9), old against new
+behaviour (14), security candidates (14) and an independent check of the candidates (2 more). Nothing high, 5 medium, no
+exploitable weakness. Decided by the master under the user's advance acceptance of 2026-12-22, after two independent
+challengers had looked at the dispositions. The user has not reviewed them. Security report:
+[security-T-0006.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0006.md).
+
+Corrected in 89edcc3:
+
+| Finding | Severity | Correction |
+|---|---|---|
+| P-01, P-02 | medium | Tests: `--from-source` run again with the command of the message; the download of the system packages interrupted |
+| P-03, V-07 | medium | The environment of vLLM is complete only with its environment file and a usable `python`; otherwise both are made anew, also when `/workspace` outlived its container |
+| S-01, P-05, P-07, S-03 | medium, low | This text: what the table does not cover, the known limits, and that row 5 has 3 cases that use containers |
+| S-02, P-04 | medium, low | One needless removal is gone; a refused source folder is named, with what to do |
+| V-01, V-02, B-03 | low | A source folder that was built is not removed; when its state cannot be read, `prepare` stops and names it |
+| B-01, B-04 | low | A file that cannot be read is not reported as output that cannot be written; a command without a stdout ends normally |
+| P-06 | low | The message says that the installation may be incomplete |
+| P-08 | low | Test: without `flock`, no file is created |
+| S-05, S-06, S-07, S-08, S-10, S-12, S-13, S-17 | low | Shared helpers of the tests, documents, comments, wording |
+| noticed by the master | low | The archive of llama.cpp is kept until the CUDA libraries are in place |
+
+Passed on by the master: V-03 to T-0021; V-06 and V-13 to the next epic; S-11 to the open questions. Not changed: the
+others, which are matters of taste, false positives, accepted design, or states that a teacher does not meet.
+
+**Known limits, complete list** (replaces the one of the design entry):
+
+- A network failure that the Remote Host does not notice does not end `prepare`; AC-66 speaks of the session there.
+- The end of a session is not noticed when a program outside the container brought it in, when the SSH server is not
+  OpenSSH and was itself started from an OpenSSH session, or, in a short moment at the start, when the login shell
+  stays between `sshd` and Bash. `prepare` then runs to its end and releases the lock; a rerun is only refused until
+  then. The `ubuntu-base` image of GPUtw is not such a host.
+- When only the main Bash is killed, the current step still finishes and holds the lock. A program that leaves its process
+  group during a build keeps the lock until it ends.
+- A `prepare` that is interrupted on a host where llama.cpp was already installed (the prebuilt version while it is
+  unpacked, `--from-source` while it compiles again) can leave `llama-server` unusable. Running services go on; `restart`,
+  `switch` and `deploy` are refused before they stop a service; the same `prepare` again repairs it.
+- After a restart of the Remote Host during a compilation: delete `/workspace/linux-server-build/src` and run `prepare`
+  again. During the installation of system packages: do what `apt-get` says.
+- A source or tool folder without the mark of RISU is refused with its name; delete it when it is not needed. An interruption
+  while an unfinished folder is made or removed can lead there.
+- `prepare` keeps complete downloads only; it does not continue a partly downloaded file.
+- When stderr cannot be written either, the exit status is 120.
+
+Affected tests on the corrected tree, exit 0 each: on Windows `test_prepare`, `test_one_operation` 10 passed; `test_cli`,
+`test_parse`, `test_transport`, `test_core`, `test_v010`, `test_limits` 63 passed; `test_secrets` 8 passed;
+`test_remote_text`, `test_terminal` 121 passed; on Ubuntu 24.04 in WSL `test_prepare` 3 passed. A first run of `test_secrets`
+was cut off by a time limit of the caller, not by a failure.
+
+Re-review of the corrections, one fresh context, one round: all are as described, nothing that worked was broken, no
+findings.
+
+### 2026-12-23 — stage 8, end to end
+
+On 89edcc3: the wheel built from it, installed in an environment of its own on Windows, against local sshd containers. The
+script is not kept.
+
+| Check | Host | Seen |
+|---|---|---|
+| `prepare`, Ctrl+C during the download and while the CUDA libraries are unpacked, then twice again, `preflight` | Ubuntu 24.04 and 20.04, stand-ins | exit 2 within 0.6 s with the command to run again; processes gone within 10.5 s (one ignores SIGTERM) and 1.6 s; lock free; then exit 0 each; `preflight` finds the installed `llama-server` |
+| `prepare --from-source` with the real `apt-get`, `pip` and `git`, Operator's process ended during the download | Ubuntu 24.04 | processes gone after 2.3 s; nothing was installed |
+| the same during the installation | Ubuntu 24.04 | `status` names it; the installation finished; `dpkg --audit` reports nothing; no further step ran |
+| the same while `git` works | Ubuntu 24.04 | processes gone after 1.6 s |
+| the same command again | Ubuntu 24.04 | goes on to the configuration of the build with the complete source of b12864 and stops there with exit 1, because the container has no CUDA Toolkit |
+| A run whose Bash was brought in from outside of the container, its starter ended | Ubuntu 24.04, stand-ins | not noticed, as the known limit says: another `prepare` is refused, the run goes to its end, the lock is free, the next `prepare` exits 0 |
+| Ctrl+C during a first `deploy` and during `tunnel` | Ubuntu 24.04, stand-ins | exit 2 and 0 within 0.6 s; `status` shows the `deploy` in progress |
+
+The master also ran cba7ff3 against a rented host of GPUtw (Ubuntu 22.04): the Operator's process ended during the
+download of the prebuilt llama.cpp; the lock was free within 6 seconds and no process was left; the same command then
+completed in 20 seconds and `preflight` found the installed `llama-server`.
+
+Not covered: the real packages of vLLM, a compilation with CUDA, ARM64.
