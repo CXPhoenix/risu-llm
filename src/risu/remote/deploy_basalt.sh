@@ -178,6 +178,26 @@ stop_server() {
 # 對 loopback 的請求一律直連：不讀 ~/.curlrc，也不用環境變數裡的 proxy。這個函式只給 loopback 用，下載不用它。
 loopback_curl() { curl -q --noproxy '*' "$@"; }
 
+# own_listeners <port>…：送請求之前，每個 port 都由這個部署的服務監聽才回傳 0；沒有人監聽時回傳 1，
+# 那個 port 放進 SILENT_PORT。
+# 別人在監聽或無法判斷時結束腳本，所以不可在 $( … ) 裡呼叫。
+own_listeners() {
+  local port
+  for port; do
+    listener basalt "$port" \
+      || fail "無法判斷 port $port 由誰監聽${HOLDER:+（讀不到程序 $HOLDER 的狀態）}，沒有送出請求。"
+    case $LISTENER in
+      none) SILENT_PORT=$port; return 1 ;;
+      foreign)
+        [[ -z "$HOLDER" ]] || fail "Port $port 被別的程式占用：$PROGRAM（PID $HOLDER），沒有送出請求。"
+        fail "Port $port 被別的程式占用，這台主機沒有顯示是哪個程式。沒有送出請求。" ;;
+    esac
+  done
+}
+
+# 不再等待服務就緒的請求：沒有人監聽也結束。
+require_listeners() { own_listeners "$@" || fail "Port $SILENT_PORT 沒有這個部署的服務在監聽，沒有送出請求。"; }
+
 # 直接問 loopback 上的 Basalt，不經 Gateway（Gateway 不轉送 /health）。/health 不需要 Key。
 health() { loopback_curl -fsS --max-time 5 "http://127.0.0.1:$1/health" 2>/dev/null; }
 
@@ -223,9 +243,10 @@ PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
 check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
 
 verify() {
-  local port="$1" name="$2" body reply
+  local private="$1" port="$2" name="$3" body reply
   body="{\"model\":\"$name\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ready.\"}],\"max_tokens\":32,\"reasoning_effort\":\"none\"}"
   # Key 由管線交給 curl：不進參數，也不用 here-string（舊版 Bash 會為它寫暫存檔）。
+  require_listeners "$private" "$port"
   reply="$(printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
     | loopback_curl -fsS -K - --max-time "$REPLY_LIMIT" "http://127.0.0.1:$port/v1/chat/completions" \
       -H 'Content-Type: application/json' -d "$body")" \
@@ -233,6 +254,7 @@ verify() {
   if [[ "$reply" != *'"choices"'* ]]; then
     reply="$(shown "$reply")"; fail "驗證失敗：回應不含 choices：${reply:0:300}"
   fi
+  require_listeners "$private" "$port"
   code="$(loopback_curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/v1/models" || true)"
   [[ "$code" == 401 ]] || fail "驗證失敗：未帶 API Key 的請求應得到 401，實際是 $code。"
   answer '本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。'
@@ -243,7 +265,7 @@ if [[ "$ACTION" == verify ]]; then
   running_pid "$CADDY_PIDFILE" || fail 'Gateway（caddy）沒有在執行。請先 deploy 或 restart。'
   require_key
   [[ "$KEY_STATE" != absent ]] || fail "找不到 API Key 檔：$KEY"
-  verify "$S_PORT" "$S_NAME"
+  verify "$S_PRIVATE" "$S_PORT" "$S_NAME"
   exit 0
 fi
 
@@ -487,6 +509,8 @@ printf 'BASALT_HOME=%s\nMODEL=%s\nNAME=%s\nCTX=%s\nPORT=%s\nPRIVATE=%s\n' \
 mv -f "$SAVED.tmp" "$SAVED"
 
 stop_server
+# 啟動服務之前它的 port 要是空的，之後的回應才一定來自這次啟動的服務。
+busy="$(port_free basalt "$PRIVATE")" || fail "$busy"
 log_size="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
 say "啟動 basalt serve（loopback port $PRIVATE，模型 $NAME）…"
 # 背景子 shell 以 exec 換成 basalt，$! 才是 basalt 自己的 PID；輸出全部導向記錄檔，
@@ -512,8 +536,9 @@ while (( waited <= LOAD_LIMIT )); do
   waited=$((waited + 1))
   # 剛啟動時 exec 可能還沒完成：只比 PID 與啟動時間。
   still_running "$pid" "$started" || { show_log "$LOG" "$log_size" 30; fail "basalt 啟動後隨即結束。請看 $LOG"; }
-  health_status=0
-  reply="$(health "$PRIVATE")" || health_status=$?
+  # 引擎還沒監聽時不送請求，繼續等。
+  health_status=1 reply=''
+  if own_listeners "$PRIVATE"; then health_status=0; reply="$(health "$PRIVATE")" || health_status=$?; fi
   if (( health_status == 0 )) && [[ "$reply" =~ \"loaded\"[[:space:]]*:[[:space:]]*true ]]; then loaded=1; break; fi
   if (( health_status == 28 )); then waited=$((waited + 5)); fi
   if (( waited - reported >= 60 )); then say "仍在載入模型…（已等 $waited 秒）"; reported=$waited; fi
@@ -521,6 +546,7 @@ done
 (( loaded )) || fail "等了 $LOAD_LIMIT 秒模型仍未載入完成。請看 $LOG"
 
 say "啟動 Gateway（caddy，port $PORT）…"
+busy="$(port_free basalt "$PORT")" || fail "$busy"
 caddy_log_size="$(stat -c %s "$CADDY_LOG" 2>/dev/null || echo 0)"
 (
   export RISU_SERVICE=basalt
@@ -532,10 +558,13 @@ started=$PROCESS_START
 for i in $(seq 1 40); do
   # 每次檢查前先等 0.5 秒。
   sleep 0.5
-  code="$(loopback_curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)"
+  code=000
+  ! own_listeners "$PRIVATE" "$PORT" \
+    || code="$(loopback_curl -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+      "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)"
   [[ "$code" == 401 ]] && break
   still_running "$pid" "$started" || { show_log "$CADDY_LOG" "$caddy_log_size" 20; fail "caddy 啟動後隨即結束。請看 $CADDY_LOG"; }
 done
 [[ "$code" == 401 ]] || fail "Gateway 沒有就緒（未帶 Key 的請求得到 $code，應為 401）。請看 $CADDY_LOG"
-verify "$PORT" "$NAME"
+verify "$PRIVATE" "$PORT" "$NAME"
 answer "Base URL（經 risu tunnel）：http://127.0.0.1:$PORT/v1　模型名稱：$NAME"

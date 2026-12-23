@@ -88,6 +88,9 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
     # 永遠不開始監聽；SIGTERM 仍照預設結束程序。
     while behaviour("never-listen") is not None:
         signal.pause()
+    # 測試移除行為檔之後才開始監聽。
+    while behaviour("hold-listen") is not None:
+        time.sleep(0.2)
     server = ThreadingHTTPServer((host, port), Handler)
     record(engine, "listening")
     linger = behaviour("linger")

@@ -115,8 +115,8 @@ own_process() {
   return 1
 }
 
-# listener <家族> <port>：誰在監聽。0：LISTENER 是 none（沒有人）、own（每個 socket 都由這個家族持有）或 foreign，
-# foreign 時 HOLDER 與 PROGRAM 是占用者的 PID 與程式名稱，主機沒有顯示時是空的。
+# listener <家族> <port>：誰在監聽。0：LISTENER 是 none（沒有人）、own（每個 socket 都由這個家族持有）或 foreign。
+# HOLDER 與 PROGRAM 是持有者（foreign 時是占用者）的 PID 與程式名稱，主機沒有顯示時是空的。
 # 2：無法判斷，HOLDER 是讀不到的程序；監聽清單本身讀不到時是空的。
 listener() {
   local family=$1 hex inode inodes path pid rc unknown
@@ -130,23 +130,47 @@ listener() {
   [[ -z $inodes ]] || command -v find >/dev/null || return 2
   for inode in $inodes; do
     LISTENER=foreign HOLDER='' unknown=''
-    # 主執行緒已經結束的程序，只有 task 底下看得到它開著的檔案。
-    mapfile -t found < <(find /proc/[0-9]*/fd /proc/[0-9]*/task/[0-9]*/fd \
-      -maxdepth 1 -lname "socket:\[$inode\]" 2>/dev/null)
+    mapfile -t found < <(find /proc/[0-9]*/fd -maxdepth 1 -lname "socket:\[$inode\]" 2>/dev/null)
+    # 主執行緒已經結束的程序，只有 task 底下看得到它開著的檔案；一個持有者都沒找到時才找那裡。
+    (( ${#found[@]} )) || mapfile -t found < <(
+      find /proc/[0-9]*/task/[0-9]*/fd -maxdepth 1 -lname "socket:\[$inode\]" 2>/dev/null)
     for path in ${found[@]+"${found[@]}"}; do
       pid=${path#/proc/} pid=${pid%%/*}
       rc=0
       own_process "$family" "$pid" || rc=$?
-      (( rc != 0 )) || { LISTENER=own; break; }
+      (( rc != 0 )) || { LISTENER=own HOLDER=$pid unknown=''; break; }
       (( rc != 2 )) || unknown=$pid
       HOLDER=$pid
     done
-    [[ $LISTENER == foreign ]] || continue
-    [[ -z $unknown ]] || { HOLDER=$unknown; return 2; }
+    HOLDER=${unknown:-$HOLDER} name=()
     [[ -z $HOLDER ]] || { mapfile -t name < "/proc/$HOLDER/comm"; } 2>/dev/null || true
     PROGRAM=${name[*]-} PROGRAM=${PROGRAM//$'\t'/ }
+    [[ $LISTENER == foreign ]] || continue
+    [[ -z $unknown ]] || return 2
     return 0
   done
+}
+
+# port_free <家族> <port>：啟動服務之前，port 要沒有任何監聽者，自己的舊程序也算；最多等 10 秒，每 0.5 秒看一次。
+# 仍被占用或無法判斷時在 stdout 印一句原因並回傳 1。
+port_free() {
+  local left
+  for (( left = 20; ; left-- )); do
+    if listener "$1" "$2"; then
+      [[ $LISTENER != none ]] || return 0
+    elif [[ -z $HOLDER ]]; then
+      echo "讀不到監聽中的 port，無法判斷 port $2 是否被占用，沒有啟動新的服務。"
+      return 1
+    fi
+    (( left > 0 )) || break
+    sleep 0.5
+  done
+  if [[ -n $HOLDER ]]; then
+    echo "Port $2 仍由 $PROGRAM（PID $HOLDER）使用，沒有啟動新的服務。"
+  else
+    echo "Port $2 仍在使用中，這台主機沒有顯示是哪個程式，沒有啟動新的服務。"
+  fi
+  return 1
 }
 
 # check_ports <家族> <port>…：都沒有被別人占用時回傳 0。第一個被占用的在 stdout 印一行事實並回傳 1；

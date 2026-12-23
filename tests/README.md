@@ -79,7 +79,7 @@ finally:
 
 ## 占住 port 的外來程序
 
-`probes.start_foreign(container, port, *wrapper, user="root")` 在容器裡啟動不是 RISU 啟動的 HTTP server（`stand_ins/foreign_server.py`），回傳它的 PID；`wrapper` 放在 `python3` 之前（例如 `env`、`unshare`）。`user="student"` 時，容器的 root 看不到它開著的檔案。`foreign_received()` 讀它收到的請求與 SIGTERM，`end_foreign()` 結束它。
+`probes.start_foreign(container, port, *wrapper, user="root")` 在容器裡啟動不是 RISU 啟動的 HTTP server（`stand_ins/foreign_server.py`），回傳它的 PID；`wrapper` 放在 `python3` 之前（例如 `env`、`unshare`），`status` 與 `body` 是每個請求的回應（預設 200 與 `{}`）。`user="student"` 時，容器的 root 看不到它開著的檔案。`foreign_received()` 讀它收到的請求與 SIGTERM，`end_foreign()` 結束它。
 
 ## 行為檔與事件紀錄
 
@@ -88,6 +88,7 @@ finally:
 | 名稱 | 效果 |
 |---|---|
 | `never-listen` | 記下 `started` 後不開始監聽；收到 SIGTERM 仍會結束。引擎啟動前設定 |
+| `hold-listen` | 記下 `started` 後先不監聽，每 0.2 秒看一次，檔案移除後開始監聽。引擎啟動前設定 |
 | `linger` | 內容是秒數；收到 SIGTERM 後主執行緒先結束，另一個執行緒繼續監聽這麼久，程序才結束。引擎啟動前設定 |
 | `reply-delay` | 內容是秒數；帶有效 Key 的對話請求記下 `chat` 後才延遲回覆 |
 | `stream-delay` | 內容是秒數；只延遲串流的對話請求 |

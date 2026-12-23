@@ -13,7 +13,6 @@ import re
 import secrets
 import shutil
 import signal
-import socket
 import struct
 import subprocess
 import sys
@@ -29,7 +28,6 @@ HUB_TOKEN = os.environ.pop('HF_TOKEN', '').replace('\r', '').replace('\n', '').s
 import limits
 import processes  # processes.sh 的文字
 import supervise_vllm
-from supervise_vllm import process_children
 
 CLASSROOM = False
 APP = Path('/workspace/student-llm')
@@ -328,6 +326,52 @@ check_ports classic "$@"
 '''
 
 
+# 接在 processes.sh 之後的呼叫：回答 <own、none、foreign 或 unknown> <PID> <程式>，看不到的值是空的。
+ASK_LISTENER = r'''
+set -Eeuo pipefail
+listener classic "$1" || { printf 'unknown\t%s\t\n' "$HOLDER"; exit 0; }
+printf '%s\t%s\t%s\n' "$LISTENER" "$HOLDER" "$PROGRAM"
+'''
+
+
+def require_listeners(port):
+    """送往 port 的請求之前：由這個部署的服務監聽才回傳。Gateway 會轉給引擎，送往它時兩個 port 都查。
+
+    沒有人監聽丟 ConnectionError，其他情形丟 RuntimeError。
+    """
+    for checked in (BACKEND, GATEWAY) if port == GATEWAY else (port,):
+        command = ['bash', '-p', '-c', processes.SOURCE + ASK_LISTENER, 'risu', str(checked)]
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
+                                timeout=60, env=clean_env())
+        found = re.fullmatch(r'(own|none|foreign|unknown)\t([0-9]*)\t([^\n]*)\n', result.stdout)
+        state, holder, program = found.groups() if found and not result.returncode else ('', '', '')
+        if state == 'own':
+            continue
+        if state == 'none':
+            raise ConnectionError(f'Port {checked} 沒有這個部署的服務在監聽，沒有送出請求。')
+        if state == 'foreign':
+            who = f'：{program}（PID {holder}），' if holder else '，這台主機沒有顯示是哪個程式。'
+            raise RuntimeError(f'Port {checked} 被別的程式占用{who}沒有送出請求。')
+        reason = f'讀不到程序 {holder} 的狀態' if holder else result.stderr.strip()
+        raise RuntimeError(f'無法判斷 port {checked} 由誰監聽，沒有送出請求：{reason}')
+
+
+# 接在 processes.sh 之後的呼叫：port 一直有人監聽時，它在 stdout 印出原因。
+ASK_FREE = r'''
+set -Eeuo pipefail
+port_free classic "$1"
+'''
+
+
+def require_free(port):
+    """啟動服務之前：port 沒有任何監聽者。"""
+    command = ['bash', '-p', '-c', processes.SOURCE + ASK_FREE, 'risu', str(port)]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
+                            timeout=60, env=clean_env())
+    if result.returncode:
+        raise RuntimeError(result.stdout.strip() or f'無法判斷 port {port} 是否被占用：{result.stderr.strip()}')
+
+
 def check_ports(*confs):
     """設定裡的 port 沒有被別的程式占用；有的話或無法判斷時，以那段檢查的 exit status 結束。"""
     ports = [str(conf[field]) for conf in confs if conf for field in ('private_port', 'public_port')]
@@ -351,21 +395,12 @@ def owned(kind):
     return None if stopped else {'pid': int(pid), 'start': start}
 
 
-def busy(port, host):
-    with socket.socket() as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind((host, port))
-        except OSError:
-            return True
-    return False
-
-
 def spawn(kind, cmd, environment=None):
     # 標記由子程序繼承，processes.sh 以它認出 RISU 啟動的服務。
     environment = dict(environment if environment is not None else clean_env(), RISU_SERVICE='classic')
     if kind == 'vllm':
         environment['SPT_NOENV'] = '1'  # 改自己標題的程序保留環境，標記才讀得到。
+    require_free(BACKEND if is_engine(kind) else GATEWAY)
     with (APP / f'logs/{kind}.log').open('ab') as log, open(os.devnull, 'rb') as devnull:
         process = subprocess.Popen(cmd, stdin=devnull, stdout=log, stderr=log,
                                    start_new_session=True, close_fds=True, env=environment)
@@ -403,13 +438,14 @@ def stop(kind):
 
 def request(port, route, key=None, payload=None, timeout=10):
     headers = {'Accept': 'application/json'}
-    if key:
-        headers['Authorization'] = 'Bearer ' + key
     data = None
     if payload is not None:
         headers['Content-Type'] = 'application/json'
         data = json.dumps(payload).encode()
     req = Request(f'http://127.0.0.1:{port}{route}', headers=headers, data=data)
+    if key:
+        req.add_unredirected_header('Authorization', 'Bearer ' + key)  # 被轉址時不帶著 Key
+    require_listeners(port)
     try:
         with HTTP.open(req, timeout=timeout) as result:
             return result.status, result.read(1048576)
@@ -791,56 +827,6 @@ def activate_runtime(conf):
 
 def live_gateways():
     return [kind for kind in ('nginx', 'caddy') if owned(kind)]
-
-
-def listening_inodes(port):
-    found = set()
-    for network in ('tcp', 'tcp6'):
-        for line in Path('/proc/net/' + network).read_text().splitlines()[1:]:
-            fields = line.split()
-            if fields[3] == '0A' and int(fields[1].rsplit(':', 1)[1], 16) == port:
-                found.add(fields[9])
-    return found
-
-
-def process_socket_inodes(pid):
-    sockets = set()
-    for entry in Path(f'/proc/{pid}/fd').iterdir():
-        try:
-            target = os.readlink(entry)
-        except FileNotFoundError:
-            continue
-        match = re.fullmatch(r'socket:\[([0-9]+)\]', target)
-        if match:
-            sockets.add(match.group(1))
-    return sockets
-
-
-def check_ownership(target=None, old=None):
-    # Confirm actual listener socket ownership, not merely an unrelated live PID.
-    permitted = set()
-    for kind in ('llama', 'vllm', 'nginx', 'caddy'):
-        process = owned(kind)
-        if not process:
-            continue
-        pending = [process['pid']]
-        seen = set()
-        while pending:
-            pid = pending.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-                permitted.update(process_socket_inodes(pid))
-                if kind == 'vllm':
-                    pending.extend(process_children(pid))
-    ports = set()
-    for conf in (runtime_config(old), runtime_config(target or old)):
-        ports.update((conf['private_port'], conf['public_port']))
-    for port in ports:
-        inodes = listening_inodes(port)
-        if (inodes and not inodes.issubset(permitted)) or (busy(port, '0.0.0.0') and not inodes):
-            raise RuntimeError(f'Port {port} 已由其他服務占用；未停止、接管或發送 API Key 給該服務。請確認範本預設服務或選用其他 Port。')
 
 
 def audit_module():
@@ -1231,7 +1217,6 @@ def start_gateway(conf, audit=True):
         return
     if live_gateways():
         raise RuntimeError('另一個受管理 Gateway 仍在執行；拒絕同時啟動。')
-    check_ownership(conf, conf)
     if kind == 'caddy':
         command = [conf['gateway_binary'], 'run', '--config', str(gateway_path(conf)), '--adapter', 'caddyfile']
     else:
@@ -1445,9 +1430,6 @@ def main(action, value=None):
         # 在安裝依賴與下載之前：已保存的與這次要求的 port。
         check_ports(old, runtime_config(saved, use_overrides=True))
         return
-    # stop 不看誰占著 port。
-    if action != 'stop':
-        check_ownership(old, old)
     if action == 'model-source':
         print(requested_source(saved))
         return
@@ -1497,7 +1479,6 @@ def main(action, value=None):
             target.setdefault(field, fallback)
     if type(target['context']) is not int or not 1024 <= target['context'] <= 1048576:
         raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
-    check_ownership(target, old)
     engine = target.setdefault('engine', 'llama.cpp')
     saved_binary = old if old and old.get('engine', 'llama.cpp') == engine else None
     if engine == 'vllm':
@@ -1574,12 +1555,13 @@ def main(action, value=None):
 def verify_stream(conf, key):
     payload = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply OK'}],
                'max_tokens': 32, 'stream': True}
-    headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json',
-               'Accept': 'text/event-stream'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
     req = Request(f'http://127.0.0.1:{GATEWAY}/v1/chat/completions',
                   data=json.dumps(payload).encode(), headers=headers)
+    req.add_unredirected_header('Authorization', 'Bearer ' + key)
     saw_data, saw_done = False, False
     reply_limit = limits.limit('RISU_REPLY_LIMIT_SECONDS')
+    require_listeners(GATEWAY)
     with HTTP.open(req, timeout=reply_limit) as response:
         if response.status != 200 or 'text/event-stream' not in response.headers.get('Content-Type', '').lower():
             raise RuntimeError('SSE 回應狀態或 Content-Type 不正確。')

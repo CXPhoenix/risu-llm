@@ -38,16 +38,18 @@ def install(container: str, path: str, script: str) -> None:
 _FOREIGN = Path(__file__).parent / "stand_ins" / "foreign_server.py"
 
 
-def start_foreign(container: str, port: int, *wrapper: str, user: str = "root") -> int:
+def start_foreign(
+    container: str, port: int, *wrapper: str, user: str = "root", status: int = 200, body: str = "{}"
+) -> int:
     """啟動不是 RISU 啟動的 HTTP server（stand_ins/foreign_server.py）占住 port，回傳它在容器裡的 PID。
 
-    wrapper 是放在 python3 之前的指令。以 docker exec 直接啟動，不在任何 SSH session 或服務之下。
+    wrapper 是放在 python3 之前的指令；每個請求都回 status 與 body。以 docker exec 直接啟動，不在任何 SSH session 或服務之下。
     """
     script, ready = "/tmp/foreign_server.py", f"/tmp/foreign-{port}.pid"
     write = 'cat > "$1" && rm -f "$2" "$3"'
     old = [ready, f"/tmp/foreign-{port}.jsonl"]
     in_host(container, "sh", "-c", write, "sh", script, *old, input=_FOREIGN.read_bytes())
-    command = [*wrapper, "python3", script, str(port), "200", "{}"]
+    command = [*wrapper, "python3", script, str(port), str(status), body]
     subprocess.run(["docker", "exec", "-d", "-u", user, container, *command], check=True, timeout=60)
     wait = 'until [ -s "$1" ]; do sleep 0.1; done; cat "$1"'
     return int(in_host(container, "sh", "-c", wait, "sh", ready))
