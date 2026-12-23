@@ -16,6 +16,7 @@ from risu.transport import (
     ConnectError,
     HostKeyError,
     LocalSetupError,
+    OutputError,
     SshTransport,
 )
 
@@ -354,13 +355,23 @@ _HANDLERS = {
 }
 
 
+def _interrupted(args: argparse.Namespace, what: str) -> None:
+    if args.command in ("preflight", "tunnel"):
+        args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
+    follow = "。" if args.command == "prepare" else f"；執行 {_command(args, 'status')} 查看。"
+    print(f"\n{what}。遠端的工作可能仍在進行{follow}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = _parser().parse_args(argv)
     try:
-        return _HANDLERS[args.command](args)
+        code = _HANDLERS[args.command](args)
+        # 在這裡寫出緩衝區的輸出，寫不出去時由下面處理。
+        sys.stdout.flush()
+        return code
     except HostKeyError as error:
         print(
             f"host key 無法驗證：{clean_value(str(error))}\n"
@@ -384,10 +395,11 @@ def main(argv: list[str] | None = None) -> int:
     except ProtocolError as error:
         print(f"輸出格式錯誤：遠端腳本的輸出無法解讀（{clean_text(str(error))}）", file=sys.stderr)
     except KeyboardInterrupt:
-        if args.command in ("preflight", "tunnel"):
-            args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
-        follow = "。" if args.command == "prepare" else f"；執行 {_command(args, 'status')} 查看。"
-        print(f"\n已中斷。遠端的工作可能仍在進行{follow}", file=sys.stderr)
+        _interrupted(args, "已中斷")
+    except (OutputError, OSError):
+        # 留在緩衝區的輸出改丟棄，Python 結束時的 flush 才不會再失敗。
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        _interrupted(args, "無法寫出輸出，指令已中斷")
     return EXIT_UNAVAILABLE
 
 

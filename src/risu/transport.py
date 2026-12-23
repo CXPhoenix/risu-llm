@@ -46,6 +46,10 @@ class LocalSetupError(TransportError):
     """Operator 這一端的 SSH 設定無法使用，例如私鑰有密碼保護或設定檔有誤。"""
 
 
+class OutputError(Exception):
+    """收到的輸出在 Operator 這一端寫不出去；和連線無關。"""
+
+
 class SshTransport:
     def __init__(
         self,
@@ -136,7 +140,10 @@ class SshTransport:
                     # 有即時輸出的呼叫端自己處理內容；不再另外累積，長時間的部署才不會吃光記憶體。
                     while chunk := await reader.read(4096):
                         if on_output is not None:
-                            on_output(name, chunk)
+                            try:
+                                on_output(name, chunk)
+                            except OSError as error:
+                                raise OutputError(str(error)) from error
                         else:
                             collected[name].append(chunk)
 
@@ -165,5 +172,8 @@ class SshTransport:
             listener = await connection.forward_local_port(
                 "127.0.0.1", local_port, "127.0.0.1", remote_port
             )
-            on_ready(listener.get_port())
+            try:
+                on_ready(listener.get_port())
+            except OSError as error:
+                raise OutputError(str(error)) from error
             await connection.wait_closed()
