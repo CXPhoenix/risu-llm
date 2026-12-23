@@ -541,7 +541,14 @@ The master names all seven when it asks. No ticket branch is pushed without that
    `git push origin --delete tickets/<id>/<slug>`.
 7. Message every other active sub session: the new `main` SHA, whether it conflicts with their
    branch, and whether their evidence must be rerun (step 2's rule).
-8. After an epic's last ticket merges, the master runs the epic close-out of
+8. Before any session writes code for the next ticket, compare that ticket and its plan with what is now on `main`: does
+   the goal still stand, do the criteria still fit, is something already done, newly needed or built on an assumption that
+   no longer holds, and does the order still fit? A plan approved before the last merge is checked again in the same way.
+   The owning sub session reports what changed; the master judges it and records the result (unchanged, or what changes
+   and why) in the ticket's Comments. A change of the plan within the scope is decided as section 2 says. A change of the
+   scope, of an acceptance criterion or of the breakdown goes to the user first, and no code is written until it is
+   settled. Tell the user the result in one or two lines either way.
+9. After an epic's last ticket merges, the master runs the epic close-out of
    [workflow.md](workflow.md). When the batch has ended, delete the patrol and go back to section 3.
 
 ## 10. Changing the master
