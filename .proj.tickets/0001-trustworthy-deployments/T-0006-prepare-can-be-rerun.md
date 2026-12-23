@@ -2,7 +2,7 @@
 id: T-0006
 title: "An interrupted `prepare` can simply be run again"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0005]
 ---
 
@@ -388,3 +388,10 @@ files in `src/risu/remote/` run on the Remote Host and have no number. The crite
 the engines and their packages; the checks on rented hosts are listed under stage 8, each with the commit it was done on.
 
 READY TO MERGE at 7ec914f7633e824e00809be04da5509cdf447deb
+
+### 2026-12-23 — merged
+
+Merged into the local `main` at caec3d4 with `--no-ff`; not pushed. The user authorised local merges for T-0001 to
+T-0009 on the condition of a review against the global context and a committee of several models. The committee needed
+three rounds and a confirmation of the last change; its objections were about what `prepare --from-source` may delete.
+The code and tests on `main` equal the gated commit 7ec914f, so the suite was not run again.

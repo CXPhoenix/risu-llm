@@ -31,6 +31,12 @@ Brackets name the part of a criterion that this ticket delivers; other tickets d
 
 Matrix rows (counted from the top of each section, header excluded): section 5: 1, 9, 15.
 
+### Settled in this ticket
+
+These fill gaps of the spec.
+
+- Whether an interruptible step still runs is told by process id and start time, with the function of T-0007.
+
 ### Approved differences from the spec
 
 Where they differ from the spec, these apply.
@@ -58,3 +64,8 @@ Where they differ from the spec, these apply.
 The user approved the breakdown of the epic into 28 tickets and the differences D1 to D6 in the master
 session, after two rounds of review by an independent challenger and Codex. The corrections of the second
 round were applied without a third review.
+
+### 2026-12-23 — additions after T-0006 and the plans of T-0007 and T-0009
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.

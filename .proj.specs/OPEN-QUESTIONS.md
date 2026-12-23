@@ -26,7 +26,8 @@ behind that call, and the condition that should bring it back. Terms follow
   deploy or switch returns the Remote Host to its earlier state, keeping downloaded files and the Key
   Roster, and the Operator runs the command again.
 - **Known deviation:** [ADR-0006](../docs/adr/0006-agentless-remote-execution.md) requires long
-  operations to survive a dropped connection on their own. RISU does not meet that yet.
+  operations to survive a dropped connection on their own. RISU does not meet that yet. An interrupted `prepare`
+  is completed by running it again (T-0006); it keeps complete downloads and does not continue a partial one.
 - **Revisit when:** the epic that makes deployment results trustworthy has shipped. It becomes its own
   epic.
 
