@@ -153,6 +153,10 @@ def test_vllm_deploy_reaches_the_script_which_reports_vllm_missing(fresh_host_b,
 # 第三方腳本取得當下的雜湊（LF 行尾）。寫死在這裡，紀錄的兩欄一起改也會被發現。
 _AS_OBTAINED = {
     "deploy_student_llama.sh": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
+    # 原本內嵌在上面那支腳本裡，所以記同一個雜湊。
+    "manager.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
+    "limits.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
+    "nginx_audit.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "prepare_linux_server.sh": "6fb8820e382949316f2b0fde9d549d8c7f5244ea56c49a5c170ed6809a6c98b8",
 }
 
@@ -168,7 +172,7 @@ def _record_rows() -> list[list[str]]:
 
 
 def test_the_record_lists_exactly_the_shipped_remote_scripts():
-    shipped = {path.name for path in files("risu").joinpath("remote").iterdir() if path.name.endswith(".sh")}
+    shipped = {path.name for path in files("risu").joinpath("remote").iterdir() if path.name.endswith((".sh", ".py"))}
 
     assert {name for name, *_ in _record_rows()} == shipped
 

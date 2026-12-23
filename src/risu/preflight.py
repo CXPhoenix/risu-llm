@@ -1,5 +1,6 @@
 """Preflight：唯讀檢查 Remote Host 是否符合 Deployment 的條件。"""
 
+import re
 from dataclasses import dataclass
 from importlib import resources
 
@@ -88,6 +89,7 @@ def run_preflight(transport) -> PreflightReport:
 
 
 def remote_script(name: str) -> str:
-    """讀出隨套件發行、要在 Remote Host 上執行的腳本，行尾一律為 LF。"""
+    """讀出隨套件發行、要在 Remote Host 上執行的腳本，行尾一律為 LF。`@@檔名.py@@` 換成那個檔案的內容。"""
     text = resources.files("risu").joinpath("remote", name).read_text(encoding="utf-8")
-    return text.replace("\r\n", "\n")
+    text = text.replace("\r\n", "\n")
+    return re.sub(r"@@(\w+\.py)@@", lambda found: remote_script(found[1]).rstrip("\n"), text)

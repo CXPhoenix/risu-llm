@@ -1,10 +1,10 @@
 """部署腳本的時間限制：以環境變數傳入，`limits` 動作印出依環境變數與預設值算出的值。CLI 不提供這個動作。"""
 
 import subprocess
-from importlib.resources import files
 
 import pytest
 
+from risu.preflight import remote_script
 from risu_cli import risu
 
 # 規格的預設值（秒）；vLLM worker 的 20 秒不在規格內，沿用現值，T-0008 會改。
@@ -27,10 +27,9 @@ _DEFAULTS = {
 
 def _limits(container: str, script: str, variables: dict[str, str] | None = None) -> dict[str, str]:
     options = [word for name, value in (variables or {}).items() for word in ("-e", f"{name}={value}")]
-    source = files("risu").joinpath("remote", script).read_bytes().replace(b"\r\n", b"\n")
     run = subprocess.run(
         ["docker", "exec", "-i", *options, container, "bash", "-s", "limits"],
-        input=source, capture_output=True, timeout=60,
+        input=remote_script(script).encode(), capture_output=True, timeout=60,
     )
     assert run.returncode == 0, run.stderr.decode("utf-8", "replace")
     return dict(line.split("=", 1) for line in run.stdout.decode().splitlines())
