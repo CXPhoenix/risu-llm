@@ -1,6 +1,5 @@
 """Preflight：唯讀檢查 Remote Host 是否符合 Deployment 的條件。"""
 
-import re
 from dataclasses import dataclass
 from importlib import resources
 
@@ -78,18 +77,19 @@ for risu_env in /workspace/llama-cpp-env.sh /workspace/risu-vllm-env.sh; do
 done
 unset risu_env
 """
+# 腳本與上面這段在同一個 shell：不下載模型時，主機環境裡的 Hugging Face token 在腳本開始之前就丟掉。
+DROP_HUB_TOKENS = "unset HF_TOKEN HUGGING_FACE_HUB_TOKEN"
 
 
 def run_preflight(transport) -> PreflightReport:
     """在 Remote Host 上執行隨套件發行的 Preflight 腳本並解析結果。"""
-    result = transport.run_script(ENV_PRELUDE + remote_script("preflight.sh"))
+    result = transport.run_script(f"{ENV_PRELUDE}{DROP_HUB_TOKENS}\n" + remote_script("preflight.sh"))
     if result.exit_status != 0:
         raise ProtocolError(f"Preflight 腳本以 {result.exit_status} 結束：{result.stderr.strip()}")
     return parse_report(result.stdout)
 
 
 def remote_script(name: str) -> str:
-    """讀出隨套件發行、要在 Remote Host 上執行的腳本，行尾一律為 LF。`@@檔名.py@@` 換成那個檔案的內容。"""
+    """讀出隨套件發行、要在 Remote Host 上執行的腳本，行尾一律為 LF。"""
     text = resources.files("risu").joinpath("remote", name).read_text(encoding="utf-8")
-    text = text.replace("\r\n", "\n")
-    return re.sub(r"@@(\w+\.py)@@", lambda found: remote_script(found[1]).rstrip("\n"), text)
+    return text.replace("\r\n", "\n")

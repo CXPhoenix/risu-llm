@@ -25,9 +25,10 @@ from urllib.request import ProxyHandler, Request, build_opener
 # 只給這個程序自己下載模型用；先從環境取出，之後啟動的程序都拿不到。
 HUB_TOKEN = os.environ.pop('HF_TOKEN', '').replace('\r', '').replace('\n', '').strip()
 
-# 主機設了 PYTHONSAFEPATH 時，直譯器不會自動加入腳本所在的資料夾。
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import limits  # 同一個資料夾的時間限制，由部署腳本寫出
+# 以下是 RISU 組在同一段文字裡的模組，Remote Host 上沒有它們的檔案。
+import limits
+import supervise_vllm
+from supervise_vllm import process_children
 
 CLASSROOM = False
 APP = Path('/workspace/student-llm')
@@ -328,47 +329,6 @@ def busy(port, host):
     return False
 
 
-def process_children(pid):
-    children = set()
-    for file in Path(f'/proc/{pid}/task').glob('*/children'):
-        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-            children.update(int(number) for number in file.read_text().split())
-    return children
-
-
-def supervise_vllm(cmd):
-    # A stable, session-local parent owns vLLM even when workers change process
-    # titles, or an engine crash reparents a GPU worker after its launcher exits.
-    import ctypes
-    if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
-        raise OSError('無法建立 vLLM 工作程序監管。')
-    stopping = False
-    def terminate(signum, frame):
-        nonlocal stopping
-        stopping = True
-    signal.signal(signal.SIGTERM, terminate)
-    signal.signal(signal.SIGINT, terminate)
-    server = subprocess.Popen(cmd)
-    while not stopping and server.poll() is None:
-        time.sleep(.1)
-    # Reap all adopted children, including workers that started a new session.
-    deadline = time.monotonic() + limits.limit('RISU_VLLM_WORKER_GRACE_SECONDS')
-    signalled = set()
-    while True:
-        try:
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass
-        except ChildProcessError:
-            return server.returncode or 0
-        for child in process_children(os.getpid()):
-            sig = signal.SIGKILL if time.monotonic() >= deadline else signal.SIGTERM
-            if (child, sig) not in signalled:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(child, sig)
-                signalled.add((child, sig))
-        time.sleep(.1)
-
-
 def spawn(kind, cmd, environment=None):
     with (APP / f'logs/{kind}.log').open('ab') as log, open(os.devnull, 'rb') as devnull:
         process = subprocess.Popen(cmd, stdin=devnull, stdout=log, stderr=log,
@@ -507,7 +467,8 @@ def start_backend(conf):
             env = clean_env()
             env['PATH'] = str(Path(conf['binary']).parent) + os.pathsep + env.get('PATH', os.defpath)
             env.update(VLLM_API_KEY=vllm_backend_key(), HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
-            cmd = [sys.executable, str(APP / 'manager.py'), 'supervise-vllm',
+            cmd = [sys.executable, '-I', '-c', supervise_vllm.SOURCE,
+                   str(limits.limit('RISU_VLLM_WORKER_GRACE_SECONDS')),
                    conf['binary'], 'serve', conf['path'], '--served-model-name', conf['name'],
                    '--host', '127.0.0.1', '--port', str(BACKEND), '--load-format', 'safetensors',
                    '--max-model-len', str(conf['context']), '--max-num-seqs', str(conf['parallel'])]
@@ -847,11 +808,8 @@ def check_ownership(target=None, old=None):
 
 
 def audit_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('cantus_nginx_audit', APP / 'scripts/nginx-audit.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    import nginx_audit
+    return nginx_audit
 
 
 def nginx_audit(installed_only=False, require_running=False):
@@ -1358,7 +1316,7 @@ def announce(conf, rows):
     say(f"Backend {conf['private_port']} 保持不公開。沒有 RPS/RPM 限流；硬體與槽位仍有限。")
     say('Cantus 學生端 .env：OPENAI_BASE_URL 填已驗證的公開 HTTPS 網址；')
     say('  OPENAI_MODEL=' + conf['name'] + '；OPENAI_API_KEY 填各人自己的 Key。')
-    say(f'服務管理：bash {APP}/service.sh status|restart|stop|verify')
+    say('服務管理（在自己的電腦執行）：risu status|restart|stop|verify <主機>')
     say('Gateway 設定：' + str(gateway_path(conf)) + '（含金鑰，不要分享）')
     if CLASSROOM:
         say(f'班級金鑰表：{ROSTER}（請勿整份分享給學生）')
@@ -1604,8 +1562,6 @@ def verify_stream(conf, key):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['supervise-vllm']:
-        sys.exit(supervise_vllm(sys.argv[2:]))
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'stop', 'check', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')

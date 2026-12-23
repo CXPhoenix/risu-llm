@@ -116,8 +116,11 @@ load_key
 if [[ "$ACTION" != deploy && ! -s "$SAVED" ]]; then
   fail '尚未完成首次部署。請先執行 deploy。'
 fi
-mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}
-chmod 700 "$APP/secrets" "$APP/caddy"
+# status 與 stop 在磁碟滿時也要能用：不建立資料夾。
+if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
+  mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}
+  chmod 700 "$APP/secrets" "$APP/caddy"
+fi
 
 # ---------- 已保存的設定 ----------
 saved() { [[ -s "$SAVED" ]] && sed -n "s/^$1=//p" "$SAVED" | head -n 1 || true; }

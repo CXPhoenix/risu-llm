@@ -1,0 +1,187 @@
+"""一次執行的腳本只經 stdin 送到 Remote Host：不寫到磁碟，也不用磁碟上的其他腳本。"""
+
+import json
+from importlib.resources import files
+
+import pytest
+
+from probes import (
+    clear_behaviour, clock, files_holding, gateway_status, in_host, set_behaviour, wait_for_download,
+    wait_until_gone,
+)
+from risu_cli import risu, start_risu, ssh_options
+
+# v0.1.0 放腳本的固定路徑，以及執行起來會留下的記號。
+_FIXED_PATHS = [
+    "/workspace/risu/deploy_student_llama.sh",
+    "/workspace/risu/deploy_basalt.sh",
+    "/workspace/student-llm/manager.py",
+    "/workspace/student-llm/limits.py",
+    "/workspace/student-llm/service.sh",
+    "/workspace/student-llm/scripts/nginx-audit.py",
+]
+_MARKS = "/workspace/risu-test-marks"
+
+
+def _other_script(path: str) -> str:
+    """放在固定路徑的另一支腳本：一執行就留下記號並失敗。"""
+    mark = f"{_MARKS}/{path.rsplit('/', 1)[1]}"
+    if path.endswith(".py"):
+        return f'open("{mark}", "w")\nraise SystemExit(97)\n'
+    return f"#!/bin/sh\n: > {mark}\nexit 97\n"
+
+
+def _write(container: str, path: str, text: str) -> None:
+    write = 'mkdir -p "$(dirname "$1")" && cat > "$1" && chmod 700 "$1"'
+    in_host(container, "sh", "-c", write, "sh", path, input=text.encode())
+
+
+def _plant(container: str) -> None:
+    in_host(container, "sh", "-c", 'umask 077 && mkdir -p "$1"', "sh", _MARKS)
+    for path in _FIXED_PATHS:
+        _write(container, path, _other_script(path))
+
+
+def _script_lines() -> dict[str, str]:
+    """每個隨套件發行的腳本各取一行：純 ASCII、沒有引號與反斜線，組進送出的文字後仍是原樣。"""
+    lines = {}
+    for path in files("risu").joinpath("remote").iterdir():
+        if path.name.endswith((".sh", ".py")):
+            plain = [
+                line for line in path.read_text("utf-8").splitlines()
+                if line.isascii() and not set("\"'\\") & set(line)
+            ]
+            lines[path.name] = max(plain, key=len)
+    return lines
+
+
+def test_a_deploy_runs_its_own_scripts_and_stores_none(new_host, client_key):
+    machine = new_host()
+    container, host = machine.container, ssh_options(machine, client_key)
+    lines = _script_lines()
+
+    def holding() -> set[str]:
+        return set(files_holding(container, list(lines.values())))
+
+    # 搜尋本身找得到每一行。
+    planted = {f"/tmp/risu-planted-{name}" for name in lines}
+    for name, line in lines.items():
+        _write(container, f"/tmp/risu-planted-{name}", f"{line}\n")
+    assert holding() == planted
+    in_host(container, "rm", *planted)
+
+    # 監管程序的參數記在這個檔案裡。
+    record = {"/workspace/student-llm/run/vllm.json"}
+    _plant(container)
+    set_behaviour(container, "download-delay", "8")
+    # 第一個請求之前沒有這個紀錄檔。
+    in_host(container, "touch", "/opt/risu-test/log/hub.jsonl")
+    since = clock(container)
+    deploy = start_risu("deploy", *host, "--engine", "vllm", "--repo", "risu-test/vllm")
+    try:
+        wait_for_download(container, since, deploy)
+        # 先搜尋再重新放，重新放才不會蓋掉這次執行寫下的檔案。
+        during = holding()
+        _plant(container)
+        assert deploy.process.poll() is None, "重新放好之前 deploy 已經結束"
+        clear_behaviour(container, "download-delay")
+        code, out, err = deploy.wait()
+    finally:
+        deploy.kill()
+
+    assert code == 0, out + err
+    assert not in_host(container, "ls", "-A", _MARKS)
+    for path in _FIXED_PATHS:
+        assert in_host(container, "cat", path).decode() == _other_script(path), path
+    assert during <= record, during
+    assert holding() <= record, holding()
+    code, key, err = risu("key", *host)
+    assert code == 0, err
+    assert gateway_status(container, "/v1/models", key.strip()) == "200"
+
+
+# 依 v0.1.0 的格式放好兩種 Deployment 的資料夾、lock、設定與紀錄；引擎與 Gateway 用只會睡覺的程序代替。
+_LAY_OUT = r"""
+import json, os, subprocess
+
+def write(path, text):
+    with open(path, "w") as file:
+        file.write(text)
+
+def stand_in(name):
+    quiet = subprocess.DEVNULL
+    return subprocess.Popen([name, "600"], executable="/bin/sleep", start_new_session=True,
+                            stdin=quiet, stdout=quiet, stderr=quiet).pid
+
+os.umask(0o077)
+classic, basalt = "/workspace/student-llm", "/workspace/basalt-llm"
+for name in "secrets logs scripts nginx caddy bin data run tmp cache/pip cache/huggingface".split():
+    os.makedirs(f"{classic}/{name}", exist_ok=True)
+for name in "secrets logs run models tools bin caddy data cache".split():
+    os.makedirs(f"{basalt}/{name}", exist_ok=True)
+os.makedirs("/workspace/models", exist_ok=True)
+for path in (f"{classic}/run/setup.lock", f"{classic}/run/manager.lock", f"{basalt}/run/setup.lock"):
+    write(path, "")
+for app in (classic, basalt):
+    write(f"{app}/secrets/api-key.txt", "sk-madeup-for-a-full-disk\n")
+
+write(f"{classic}/config.json", json.dumps({
+    "local_model_path": "/models/local.gguf", "path": "/models/local.gguf", "engine": "llama.cpp",
+    "model_source": "local", "name": "class-llm", "context": 8192, "parallel": 2, "base_url": "",
+    "test_tokens": 512, "public_port": 18081, "private_port": 18080, "gpu_layers": 999,
+    "body_limit": 4194304, "connect_timeout": 20, "response_timeout": 3600, "shutdown_grace": 20,
+    "gateway_bind": "0.0.0.0", "gateway_kind": "caddy", "gateway_binary": f"{classic}/bin/caddy-2.11.9",
+    "binary": "/usr/local/bin/llama-server", "extra": [],
+}, indent=2) + "\n")
+write(f"{basalt}/risu.env", "BASALT_HOME=/opt/basalt\nMODEL=/models/local.basalt\n"
+      "NAME=class-llm\nCTX=8192\nPORT=18091\nPRIVATE=18090\n")
+
+pids = {"llama.cpp": {}, "basalt": {}}
+for kind, name in (("llama", "llama-server"), ("caddy", "caddy-2.11.9")):
+    pid = pids["llama.cpp"][kind] = stand_in(name)
+    with open(f"/proc/{pid}/stat") as file:
+        start = file.read().rpartition(") ")[2].split()[19]
+    write(f"{classic}/run/{kind}.json",
+          json.dumps({"pid": pid, "identity": {"start": start, "cmd": [name, "600"]}}, indent=2) + "\n")
+for kind, name in (("basalt", "basalt"), ("caddy", "caddy")):
+    pid = pids["basalt"][kind] = stand_in(name)
+    write(f"{basalt}/run/{kind}.pid", f"{pid}\n")
+print(json.dumps(pids))
+"""
+
+# 先用完空間，再用完 inode。
+_FILL = """
+for mount in /tmp /workspace; do
+    dd if=/dev/zero of=$mount/risu-fill bs=4096 2>/dev/null
+    number=0
+    while touch $mount/risu-inode-$number 2>/dev/null; do number=$((number + 1)); done
+done
+"""
+
+
+@pytest.mark.parametrize("image", [
+    pytest.param("ssh_image", id="ubuntu-24.04"),
+    pytest.param("ssh_image_2004", id="ubuntu-20.04"),
+])
+def test_status_and_stop_work_without_free_disk_space(request, one_host, client_key, image):
+    machine = one_host(
+        request.getfixturevalue(image),
+        "--tmpfs", "/tmp:rw,exec,size=1m,nr_inodes=64",
+        "--tmpfs", "/workspace:rw,exec,size=4m,nr_inodes=256",
+    )
+    container, host = machine.container, ssh_options(machine, client_key)
+    pids = json.loads(in_host(container, "python3", "-", input=_LAY_OUT.encode()))
+    in_host(container, "sh", "-c", _FILL)
+    assert in_host(container, "stat", "-f", "-c", "%f %d", "/tmp", "/workspace") == b"0 0\n0 0\n"
+
+    for engine, services in pids.items():
+        code, out, err = risu("status", *host, "--engine", engine)
+        assert code == 0, out + err
+        for kind, pid in services.items():
+            assert f"{kind}: running PID {pid}" in out + err, out + err
+
+    for engine, services in pids.items():
+        code, out, err = risu("stop", *host, "--engine", engine)
+        assert code == 0, out + err
+        for pid in services.values():
+            wait_until_gone(container, pid)

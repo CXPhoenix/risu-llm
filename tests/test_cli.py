@@ -97,6 +97,18 @@ def test_key_before_any_deployment_exits_1(host_a, client_key):
     assert "尚未完成首次部署" in err
 
 
+def test_a_login_without_root_is_told_so_whatever_is_deployed(host_a, client_key):
+    options = ssh_options(host_a, client_key)
+    options[0] = "student@127.0.0.1"
+
+    # 主機上沒有 Deployment；訊息仍先說明要用 root。
+    for command in ("status", "key"):
+        code, out, err = risu(command, *options)
+
+        assert code == 1, out + err
+        assert "root" in err and "尚未完成首次部署" not in out + err, out + err
+
+
 def test_preflight_for_basalt_checks_its_own_requirements(host_b, client_key):
     code, out, _ = risu("preflight", *ssh_options(host_b, client_key), "--engine", "basalt")
 
@@ -157,6 +169,7 @@ _AS_OBTAINED = {
     "manager.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "limits.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "nginx_audit.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
+    "supervise_vllm.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "prepare_linux_server.sh": "6fb8820e382949316f2b0fde9d549d8c7f5244ea56c49a5c170ed6809a6c98b8",
 }
 

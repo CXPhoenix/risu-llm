@@ -34,6 +34,8 @@ def test_example(new_host, client_key):
 - `command=(...)` 取代 image 的啟動指令，要自己啟動 sshd。例如讓 PID 1 不回收子程序：`new_host(command=("sh", "-c", "/usr/sbin/sshd -D -e & exec sleep infinity"))`。
 - `environment` 寫進 `/etc/environment`。不要用 `docker run -e`：sshd 為每個 session 重新建立環境變數，容器的環境變數傳不到 SSH session（例外：RISU 會從 PID 1 補回 `PATH`、`LD_LIBRARY_PATH`、`CUDA_*`、`NVIDIA_*` 與 `VIRTUAL_ENV`）。
 
+`one_host(image, ...)` 以指定的 image 開一個空的主機；`ssh_image_2004` 是同一個 Dockerfile 換成 Ubuntu 20.04（Bash 5.0）。
+
 不做部署、只讀取的測試用 session 共用的 `host_a`（沒有 GPU）與 `host_b`（有假 GPU、沒有參數說明的 `llama-server`，沒有 vLLM）。會在這種主機上留下檔案的測試改用 `fresh_host_b`：條件和 `host_b` 相同，但只給一個測試用。
 
 ## risu() 與 start_risu()
@@ -179,11 +181,15 @@ v010_deployment(other, "llama.cpp", {"MODEL_SOURCE": "local", "LOCAL_MODEL_PATH"
 | `RISU_GATEWAY_GRACE_SECONDS` | 停止 Gateway 的寬限 | 45 | 45 |
 | `RISU_VLLM_WORKER_GRACE_SECONDS` | vLLM 工作程序的寬限 | 20 | 無 |
 
-classic 是 `deploy_student_llama.sh`（llama.cpp 與 vLLM）。classic 沒有指定 Gateway 寬限時，實際用 45 與 `shutdown_grace + 15` 中較大的值。vLLM 工作程序的寬限在服務啟動時固定，要在 `deploy` 或 `restart` 之前設定，而且引擎寬限要比它長。
+classic 是 `deploy_student_llama.sh`（llama.cpp 與 vLLM），預設值定義在 `limits.py`；Basalt 的定義在 `deploy_basalt.sh`。classic 沒有指定 Gateway 寬限時，實際用 45 與 `shutdown_grace + 15` 中較大的值。vLLM 工作程序的寬限在服務啟動時固定，要在 `deploy` 或 `restart` 之前設定，而且引擎寬限要比它長。
 
 測試用 `new_host(environment={...})` 縮短限制。兩支腳本都有 `limits` 動作，印出依環境變數與預設值算出的秒數；它只讀環境變數，不需要 Deployment，也不寫任何檔案，CLI 不提供：
 
+classic 的腳本要和它的 Python 組在一起才能執行，用 `runnable_script()`：
+
 ```bash
+uv run python -c "import sys; from risu.deploy import runnable_script; sys.stdout.buffer.write(runnable_script('deploy_student_llama.sh').encode())" \
+  | docker exec -i -e RISU_LOAD_LIMIT_SECONDS=4 <容器> bash -s limits
 docker exec -i -e RISU_LOAD_LIMIT_SECONDS=4 <容器> bash -s limits < src/risu/remote/deploy_basalt.sh
 ```
 

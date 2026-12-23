@@ -4,16 +4,21 @@
 
 | 檔案 | 來源 | 取得日期 | SHA-256 取得時（LF 行尾） | SHA-256 隨套件發行（LF 行尾） |
 |---|---|---|---|---|
-| `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `7b25ab966a5317927e495acceab1d7e23680af1611186ba02a74128b6e0542b1` |
-| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `cc94642c6680d55566aa3bf49ea8e54e1454a8ed4a8522b3568a44d2773cb191` |
+| `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `015ffd13a0beda0cb12b29315e55322ec9fec4aec9e02448cafbfd21bbdcd20b` |
+| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `367391b6cf72705a7b1b2ed349cebfcd89f2b84fc5ad5e503e19f2fb2f87daa7` |
 | `limits.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `993a7f0a7d1eea622cdf920c6036ab6da83d5f84db41d10f375c517d19f52f68` |
 | `nginx_audit.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `b2b33fbfdb9732b361d1c9e82d700e8cc3bae413ac4aca60fa69c90256a7fa8a` |
-| `prepare_linux_server.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/prepare_linux_server.sh> | 2026-12-22 | `6fb8820e382949316f2b0fde9d549d8c7f5244ea56c49a5c170ed6809a6c98b8` | `6fb8820e382949316f2b0fde9d549d8c7f5244ea56c49a5c170ed6809a6c98b8` |
+| `supervise_vllm.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `afb98b59c019f1e1fdaee8a232cc5f217c52b466386cb01b67226706a7eab69c` |
+| `prepare_linux_server.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/prepare_linux_server.sh> | 2026-12-22 | `6fb8820e382949316f2b0fde9d549d8c7f5244ea56c49a5c170ed6809a6c98b8` | `46f6776718fdd76da8e2f650b7b608150607f97788206ffd7afd765dc89ed27c` |
 | `prepare_llama_prebuilt.sh` | RISU 自行撰寫；llama.cpp、Ubuntu 24.04 套件與 patchelf 的版本與 SHA-256 釘在腳本開頭 | — | — | — |
 | `prepare_vllm.sh` | RISU 自行撰寫；vLLM 與 transformers 的版本釘在腳本開頭 | — | — | — |
 | `preflight.sh` | RISU 自行撰寫 | — | — | — |
 | `deploy_basalt.sh` | RISU 自行撰寫；Caddyfile 的內容取自 `deploy_student_llama.sh`；Basalt 與 Caddy 的版本與 SHA-256 釘在腳本開頭 | — | — | — |
 
-三個 `.py` 檔原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊；腳本裡的 `@@檔名.py@@` 在送出前換成檔案內容。
+四個 `.py` 檔原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把它們和腳本組成一段文字；要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：
 
-第三方腳本（來源是網址的那幾列）記兩個雜湊：「取得時」是下載當下的內容，之後不改；「隨套件發行」是套件裡現在的檔案。兩者都以 LF 行尾計算。目前 `prepare_linux_server.sh` 與來源內容相同，只把行尾統一為 LF；`deploy_student_llama.sh` 修改了時間限制：載入、回覆與停止寬限的秒數可由環境變數指定，並新增 `limits` 動作，印出依環境變數與預設值算出的秒數。引擎的停止寬限只看 `RISU_ENGINE_GRACE_SECONDS`，不隨 `SHUTDOWN_GRACE_SECONDS` 調整；Gateway 的停止寬限在沒有指定時仍隨它加長。另外修改了 API Key 的處理（教師版的班級金鑰輸出不變）：單一 Key 的部署完成與錯誤訊息不顯示 Key，含外部值的訊息併成一行並遮蔽 Key；Key 檔接受前後有空白的任何英數、`-`、`_` 組合，llama.cpp 改讀去掉空白的副本，Key 改過時設定相同的 `deploy` 也重啟引擎；新增 `check-key` 動作，不能用或讀不到的 Key 檔在下載與更動服務之前就停下；`verify` 送出的錯誤 Key 是固定文字，只有 Gateway 另外收到由現行 Key 改成的一把。Hugging Face token 只交給下載模型的步驟與把它交下去的腳本，下載模型的程序一律以 `HF_TOKEN` 拿到它，安裝步驟與服務程序拿不到；訊息與下載函式庫的警告都遮蔽它。token 先移除 CR、LF 與頭尾空白，中間還有空白或控制字元就拒絕。vLLM 的內部金鑰檔在讀取時，權限寬於只有 root 能讀寫才收回。之後兩邊各自演進，修改腳本時更新「隨套件發行」欄。
+```bash
+uv run python -c "import pathlib; from risu.deploy import runnable_script; pathlib.Path('deploy.sh').write_bytes(runnable_script('deploy_student_llama.sh').encode())"
+```
+
+第三方腳本（來源是網址的那幾列）記兩個雜湊：「取得時」是下載當下的內容，之後不改；「隨套件發行」是套件裡現在的檔案。兩者都以 LF 行尾計算。目前 `prepare_linux_server.sh` 與來源只差最後的提示（改為執行 `risu deploy`），行尾統一為 LF；`deploy_student_llama.sh` 修改了時間限制：載入、回覆與停止寬限的秒數可由環境變數指定，並新增 `limits` 動作，印出依環境變數與預設值算出的秒數。引擎的停止寬限只看 `RISU_ENGINE_GRACE_SECONDS`，不隨 `SHUTDOWN_GRACE_SECONDS` 調整；Gateway 的停止寬限在沒有指定時仍隨它加長。另外修改了 API Key 的處理（教師版的班級金鑰輸出不變）：單一 Key 的部署完成與錯誤訊息不顯示 Key，含外部值的訊息併成一行並遮蔽 Key；Key 檔接受前後有空白的任何英數、`-`、`_` 組合，llama.cpp 改讀去掉空白的副本，Key 改過時設定相同的 `deploy` 也重啟引擎；新增 `check-key` 動作，不能用或讀不到的 Key 檔在下載與更動服務之前就停下；`verify` 送出的錯誤 Key 是固定文字，只有 Gateway 另外收到由現行 Key 改成的一把。Hugging Face token 只交給下載模型的步驟與把它交下去的腳本，下載模型的程序一律以 `HF_TOKEN` 拿到它，安裝步驟與服務程序拿不到；訊息與下載函式庫的警告都遮蔽它。token 先移除 CR、LF 與頭尾空白，中間還有空白或控制字元就拒絕。vLLM 的內部金鑰檔在讀取時，權限寬於只有 root 能讀寫才收回。腳本與它的 Python 不寫到 Remote Host：原本 `service.sh` 的步驟併入部署腳本，不再寫出 `service.sh`。之後兩邊各自演進，修改腳本時更新「隨套件發行」欄。

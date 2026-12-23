@@ -71,6 +71,12 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     assert in_host(container, "cat", loaded) == models.REPOS[repo][models.OLDER][weights or file]
     assert in_host(container, "cat", "/opt/risu-test/hub/main").decode().strip() == models.NEWER
 
+    # v0.1.0 放在固定路徑的檔案；之後的指令都不更動它們。
+    left = [f"/workspace/risu/{script}"]
+    if engine != "basalt":
+        left += [f"/workspace/{app}/{name}" for name in ("manager.py", "service.sh", "scripts/nginx-audit.py")]
+    as_left = in_host(container, "sha256sum", *left)
+
     def run(*words: str, expected: int = 0, env=None) -> str:
         """執行一個不是 key 的指令：Key 檔沒有變動，輸出沒有任何 Key。"""
         code, out, err = risu(words[0], *host, *words[1:], env=env)
@@ -136,3 +142,4 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     code, out, err = risu("key", *host)
     assert (code, out.strip()) == (0, key), err
     assert in_host(container, "cat", key_file) == original
+    assert in_host(container, "sha256sum", *left) == as_left

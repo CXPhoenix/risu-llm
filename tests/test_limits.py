@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from risu.preflight import remote_script
+from risu.deploy import runnable_script
 from risu_cli import risu
 
 # 規格的預設值（秒）；vLLM worker 的 20 秒不在規格內，沿用現值，T-0008 會改。
@@ -29,7 +29,7 @@ def _limits(container: str, script: str, variables: dict[str, str] | None = None
     options = [word for name, value in (variables or {}).items() for word in ("-e", f"{name}={value}")]
     run = subprocess.run(
         ["docker", "exec", "-i", *options, container, "bash", "-s", "limits"],
-        input=remote_script(script).encode(), capture_output=True, timeout=60,
+        input=runnable_script(script).encode(), capture_output=True, timeout=60,
     )
     assert run.returncode == 0, run.stderr.decode("utf-8", "replace")
     return dict(line.split("=", 1) for line in run.stdout.decode().splitlines())

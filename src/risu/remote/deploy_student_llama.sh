@@ -55,10 +55,8 @@ case "$ACTION" in
   key|rotate-key|add-students) [[ $# -eq 2 ]] || { echo 'key/rotate-key 需代號；add-students 需人數（教師版）。' >&2; exit 2; } ;;
   *) echo '用法：[deploy|switch|restart|status|stop|verify]；教師另有 key/rotate-key ID、add-students N。' >&2; exit 2 ;;
 esac
-# 可由 RISU_*_SECONDS 指定的時間限制（秒）只有這一份定義：limits 動作直接執行它，manager.py 匯入它
-# （service.sh 啟動 manager.py 時不經過本腳本的開頭）。
-# 用單引號字串：TMPDIR 指定之前不用需要暫存檔的寫法。Python 的部分只用雙引號。
-LIMITS_PY='@@limits.py@@'
+# RISU 在本腳本之前放了兩個不匯出的變數：LIMITS_PY 是 limits.py，RISU_PYTHON 是 manager.py 與它的模組。
+# 可由 RISU_*_SECONDS 指定的時間限制（秒）只有 limits.py 這一份定義。
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。
 if [[ "$ACTION" == limits ]]; then
   python3 -IB -c "$LIMITS_PY"
@@ -73,9 +71,12 @@ if [[ "$ACTION" != deploy && ! -s "$APP/config.json" ]]; then
   echo '尚未完成首次部署。請先執行對應 deploy 腳本；其他部署目錄不會被接管。' >&2
   exit 1
 fi
-mkdir -p "$APP"/{secrets,logs,scripts,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models
-chmod 755 "$APP" "$APP/logs" "$APP/tmp"
-chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
+# status 與 stop 在磁碟滿時也要能用：不建立資料夾。
+if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
+  mkdir -p "$APP"/{secrets,logs,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models
+  chmod 755 "$APP" "$APP/logs" "$APP/tmp"
+  chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
+fi
 command -v flock >/dev/null || { echo '缺少 flock，請先安裝 util-linux。' >&2; exit 1; }
 exec 9> "$APP/run/setup.lock"
 flock -n 9 || { echo '另一份安裝程式正在執行。' >&2; exit 1; }
@@ -87,52 +88,26 @@ export XDG_CONFIG_HOME="$APP/caddy"
 export PIP_CACHE_DIR="$APP/cache/pip"
 export TMPDIR="$APP/tmp"
 export HF_HUB_DISABLE_TELEMETRY=1
-cat > "$APP/scripts/nginx-audit.py.tmp" <<'CANTUS_NGINX_AUDIT_PY'
-@@nginx_audit.py@@
-CANTUS_NGINX_AUDIT_PY
-chmod 700 "$APP/scripts/nginx-audit.py.tmp"
-mv -f "$APP/scripts/nginx-audit.py.tmp" "$APP/scripts/nginx-audit.py"
-printf '%s\n' "$LIMITS_PY" > "$APP/limits.py.tmp"
-chmod 700 "$APP/limits.py.tmp"
-mv -f "$APP/limits.py.tmp" "$APP/limits.py"
-cat > "$APP/manager.py.tmp" <<'CANTUS_MANAGER_PY'
-@@manager.py@@
-CANTUS_MANAGER_PY
-chmod 700 "$APP/manager.py.tmp"
-mv -f "$APP/manager.py.tmp" "$APP/manager.py"
+# Python 由 stdin 讀程式：不寫到磁碟，也不匯入目前資料夾裡同名的檔案。
+manager() { printf '%s' "$RISU_PYTHON" | python3 /dev/stdin "$@"; }
 # Refuse unknown listeners before dependency installation or service changes.
 if [[ "$ACTION" != key && "$ACTION" != status ]]; then
-  python3 "$APP/manager.py" check
+  manager check
 fi
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
-  python3 "$APP/manager.py" check-key
+  manager check-key
 fi
-cat > "$APP/service.sh.tmp" <<'CANTUS_SERVICE_SH'
-#!/usr/bin/env bash
-set +x
-set -Eeuo pipefail
-umask 077
-export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN
-export HF_HOME=/workspace/student-llm/cache/huggingface
-export HF_HUB_CACHE="$HF_HOME/hub"
-export XDG_CACHE_HOME=/workspace/student-llm/cache
-export XDG_DATA_HOME=/workspace/student-llm/data
-export XDG_CONFIG_HOME=/workspace/student-llm/caddy
-export PIP_CACHE_DIR=/workspace/student-llm/cache/pip
-export TMPDIR=/workspace/student-llm/tmp
-export HF_HUB_DISABLE_TELEMETRY=1
-if [[ $# -eq 0 ]]; then set -- status; fi
-APP=/workspace/student-llm
+# 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。
 manager_python=python3
-if [[ "$1" == switch || ( "$1" == deploy && ! -s "$APP/config.json" ) ]]; then
-  model_source="$(python3 "$APP/manager.py" model-source)"
+if [[ "$ACTION" == switch || ( "$ACTION" == deploy && ! -s "$APP/config.json" ) ]]; then
+  model_source="$(manager model-source)"
   if [[ "$model_source" == huggingface ]]; then
     exec 8> "$APP/run/hf-setup.lock"
     flock 8
     manager_python="$APP/hf-venv/bin/python"
     if [[ ! -x "$manager_python" ]]; then
       if ! python3 -m venv "$APP/hf-venv"; then
-        python3 "$APP/manager.py" dependencies
+        manager dependencies
         python3 -m venv "$APP/hf-venv"
       fi
     fi
@@ -145,15 +120,5 @@ if [[ "$1" == switch || ( "$1" == deploy && ! -s "$APP/config.json" ) ]]; then
     [[ -z "$HF_TOKEN" ]] || export HF_TOKEN
   fi
 fi
-exec "$manager_python" "$APP/manager.py" "$@"
-CANTUS_SERVICE_SH
-chmod 700 "$APP/service.sh.tmp"
-mv -f "$APP/service.sh.tmp" "$APP/service.sh"
-# deploy 與 switch 可能下載模型，token 交給 service.sh；其他動作不交出去。
-if [[ "$ACTION" == deploy || "$ACTION" == switch ]]; then export HF_TOKEN HUGGING_FACE_HUB_TOKEN; fi
 # Nothing follows the manager: its exit status is the script's.
-if [[ -n "$VALUE" ]]; then
-  exec "$APP/service.sh" "$ACTION" "$VALUE"
-else
-  exec "$APP/service.sh" "$ACTION"
-fi
+exec "$manager_python" /dev/stdin "$ACTION" ${VALUE:+"$VALUE"} < <(printf '%s' "$RISU_PYTHON")
