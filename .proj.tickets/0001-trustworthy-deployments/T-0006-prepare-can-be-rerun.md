@@ -2,7 +2,7 @@
 id: T-0006
 title: "An interrupted `prepare` can simply be run again"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0005]
 ---
 
@@ -185,3 +185,30 @@ Added rows of the test plan:
 |---|---|---|---|---|---|---|
 | 5 | CLI | output that cannot be written on the Operator's computer | 1, shared by all commands | "Settled" 6 | the command ends without a traceback and says neither that the host cannot be reached nor that the connection was lost | the error is treated as one of the connection |
 | 6 | CLI | the start time of an operation, asked twice | existing test, Basalt | "Settled" 7 | the same time both times | the time of the question is shown |
+
+### 2026-12-23 — implementation and coverage report table (stage 5)
+
+Tidying in 67a4d23; rows 5 and 6 in 6cafebe and 67a4d23; row 1 in f53feae; row 2 in f0bc98a; row 3 in 8b3b4df; row 4 in
+6d356f1. The one full run with coverage numbers is the final gate.
+
+Affected tests on Windows, exit 0 each: `test_prepare`, `test_v010`, `test_one_operation` 14 passed in 253 s; `test_cli`,
+`test_parse`, `test_secrets`, `test_own_scripts`, `test_transport`, `test_limits` 68 passed in 250 s; `test_deployment`,
+`test_core`, `test_terminal`, `test_remote_text` passed. `test_prepare` on Ubuntu 24.04 in WSL: 3 passed in 61 s. Two
+small changes to `prepare_linux_server.sh` came after these runs, before its commit: nothing is installed when the session
+ended at the end of the download, and a source folder that holds only the mark is made anew. The test of row 3 and the
+record of the scripts passed again afterwards; the first change has no test of its own.
+
+| Row | Test | Criterion | Seen red by | Not covered, and why |
+|---|---|---|---|---|
+| 1 | `test_prepare.py::test_an_interrupted_prepare_ends_and_can_be_run_again` | AC-66; AC-25 (`prepare`); section 5, rows 10 and 16; "Settled" 1 | the session never seen as ended; only SIGTERM sent; the connection not aborted; unfinished libraries kept | a network failure the host does not notice; Ubuntu 20.04 and a login shell other than Bash, tried by hand before |
+| 2 | `…::test_an_interrupted_vllm_prepare_can_be_run_again` | AC-66; deliverable | an unusable `uv` kept; an incomplete environment kept; the environment rebuilt every time | the real packages |
+| 3 | `…::test_an_interrupted_build_from_source_can_be_run_again` | D1; AC-66; deliverable; "Settled" 3, 4 | the installation in the interruptible step; the build outside of it; no output relay; an unfinished checkout kept; the environment file overwritten in place | the real `apt-get`, tried by hand before; the real compiler; an interrupted compilation, tried with `make` before |
+| 4 | `test_v010.py`, vLLM | "Settled" 2; criterion 3 | a `prepare` that prints the key file | the other two scripts, which do not read a key either |
+| 5 | `test_cli.py::test_remote_output_that_cannot_be_written_is_not_a_connection_problem`, `…::test_own_output_that_cannot_be_written_ends_without_a_traceback` (2 cases) | "Settled" 6 | the error treated as one of the connection | stderr that cannot be written either: exit status 120 instead of 2 |
+| 6 | `test_one_operation.py::test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended` | "Settled" 7 | the time of the question shown | the other operations, which use the same line |
+| tidying | the existing tests, unchanged | "Settled" 5 | | |
+| existing | `test_v010.py`, 3 engines | criterion 3 | | |
+
+New: 3 container tests in `test_prepare.py` and 3 cases in `test_cli.py`; 3 existing tests extended (`test_one_operation.py`,
+`test_v010.py`, `test_parse.py`, which reads the longer line). No existing assertion was changed. 5 more containers than
+before, 1 more image (`risu-prepare-git`).
