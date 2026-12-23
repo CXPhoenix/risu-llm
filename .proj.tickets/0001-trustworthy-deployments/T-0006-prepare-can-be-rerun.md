@@ -2,7 +2,7 @@
 id: T-0006
 title: "An interrupted `prepare` can simply be run again"
 epic: 0001-trustworthy-deployments
-status: todo
+status: processing
 blocked_by: [T-0005]
 ---
 
@@ -79,3 +79,84 @@ item under "Settled in this ticket". No criterion and no dependency changed.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0004: the last
 2 items under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — design and test plan table
+
+Decided by the master under the user's advance acceptance of 2026-12-22, after a review by a fresh challenger whose
+corrections are included. The user has not reviewed this table and can overrule it. Implementation starts after T-0005
+is merged.
+
+**Design.**
+
+1. One Bash file, `src/risu/remote/session.sh`, goes into the text after `operation.sh` of T-0005. It finds the `sshd`
+   process this run belongs to and the process directly below it. The session has ended when that process has another
+   parent. Without an `sshd` above it (another SSH server), the parent that Bash had at its start is watched. Neither
+   output nor standard input is used as a sign.
+2. `while_connected <function>` runs one step in a process group of its own and looks at the session every second. When
+   it has ended, the whole group gets SIGTERM and 10 seconds later SIGKILL. It starts nothing in an ended session. The
+   function runs in a child process: its variables do not come back, `exit` ends only that step, and it must not stand
+   before `||` or in an `if`, because Bash then ignores `set -e` in it.
+3. `prepare` gets the output relay of T-0005 before it takes the lock, so that a lost connection does not disturb an
+   installation of system packages.
+4. **D1**, only `prepare --from-source`: the packages are downloaded in an interruptible step. The main Bash then
+   installs them itself without network access and holds the lock until that is done. The build is a further
+   interruptible step, so it does not start in an ended session. During the installation the line in the lock file ends
+   with `packages`, and the fact `busy` has it as a fifth value; the CLI names it as the reason.
+5. Ctrl+C aborts the connection at once, in the Transport, so that the session ends on the Remote Host too. This applies
+   to every command. A connection lost after it was established has its own error, `ConnectionLost`, a kind of
+   `ConnectError`. Here only `prepare` uses it: exit 2, wait a minute, and the same `risu prepare` with its options.
+6. Running again: what is not known to be complete is made anew, and what is complete is kept. This covers the CUDA
+   libraries, `uv`, the Python environment of vLLM, the build tools and the source code. A compilation goes on where it
+   was. A file with the engine's environment is always replaced by renaming.
+
+**For T-0021 to T-0023.** An interruptible Bash step: `while_connected`. A step that has to finish: called directly, then
+`session_alive`. `restart` and `stop` use neither. `manager.py` can use the same comparison of the parent process, but
+how it ends its work is designed in T-0021: it temporarily replaces a system file while it installs packages, so its
+process group may not simply be ended.
+
+**Effect of item 5 on the other commands.** They also end at once on Ctrl+C. What then happens on the Remote Host is the
+matter of T-0005 (operations go on) and T-0021 to T-0023. The reviews of stages 6 and 7 look at `deploy` and `tunnel` in
+particular.
+
+**Measured** in throw-away containers with a real sshd, Ubuntu 24.04 (Bash 5.2) and 20.04 (Bash 5.0), with a trial version
+of the Bash file:
+
+- After the client was killed, all processes were gone within 1.5 to 2.2 seconds, and within 10.4 seconds when one
+  ignored SIGTERM. The lock was free afterwards.
+- Cut during an installation by the real `apt-get`: it finished (47 and 60 seconds), the lock was held until then, no
+  further step ran, `dpkg --audit` reported nothing, and the same run then completed. These two runs used the version
+  before the last two changes (the case without `sshd`, and the check before a step starts).
+- Aborting the connection on cancellation ended the client and the session at once.
+- Ubuntu 24.04 only: after SIGTERM to its group, `make` removed the object file being written, and the build then
+  completed. The compiler was a stand-in that takes 3 seconds.
+
+**Inferred, not measured:** that 10 seconds are enough for real CUDA compilers. SIGTERM reaches the compiler and `make`
+at the same time, so the compiler does not have to finish its file first.
+
+**Test plan table.** New file `tests/test_prepare.py`: 3 new cases, 3 containers; 1 existing case is extended. Downloads,
+packages and compilers are replaced by stand-ins; `git` is real, in an image of its own built on the shared one, with a
+name that cannot be mistaken for it. `tests/ssh_host/` does not change.
+
+| # | Seam | Test intent | Scope | Criterion | Expected | Must turn red when |
+|---|---|---|---|---|---|---|
+| 1 | CLI | Ctrl+C during the download, then the session ended on the Remote Host during unpacking, then the same command again | llama.cpp, prebuilt | AC-66; AC-25; section 5, rows 10 and 16 | both end with exit 2 within 20 s and the message of design item 5, which does not say that the host cannot be reached; within 60 s no process of `prepare` is left, silent ones and one ignoring SIGTERM included; the rerun is not refused and exits 0; the libraries are complete; `preflight` reports the `llama-server` that `prepare` installed | the session is not checked; only SIGTERM is sent; the connection is not aborted; unfinished libraries are kept |
+| 2 | CLI | interrupted while `uv` and while the packages are installed, then again | vLLM | AC-66; deliverable | exit 0 and `vllm --version` runs; one more run does not rebuild the complete environment | an unusable `uv` is kept; an incomplete environment is kept; it is rebuilt every time |
+| 3 | CLI | `--from-source` interrupted during package installation, creation of the build tools and checkout, then again | llama.cpp from source | D1; AC-66; deliverable; "Settled" 3, 4 | the installation finishes with all its output; meanwhile another `prepare` is refused with the reason; afterwards no further step runs and the lock is free; the command from the message finally exits 0; the environment file was replaced by renaming | the installation is interruptible; the build does not use `while_connected`; the output relay is missing; an unfinished checkout is kept; the file is overwritten in place |
+| 4 | CLI, v0.1.0 fixture | the existing v0.1.0 test also runs a successful `prepare`, before its `stop` | vLLM, the only engine with an internal key | "Settled" 2; criterion 3 | no API Key and no internal key in the output; key file and process ids unchanged | the output shows the content of a key file |
+| existing | CLI | the v0.1.0 Deployments keep working | 3 engines | criterion 3 | unchanged | |
+
+The stand-in for `apt-get` fails when nothing was downloaded first or when the installation could use the network. Not
+covered by a test: what real packages and compilers do.
+
+**Decisions of the master.** The change of the Transport belongs to this ticket. `packages` as a fifth value of `busy`
+replaces a separate fact. The image with `git` and the table above are accepted, and so are these known limits, which
+are neither handled nor tested:
+
+- A network failure that the Remote Host does not notice does not end `prepare`; AC-66 speaks of the session there.
+- A session brought into a container by a program outside it cannot be watched.
+- When only the main Bash is killed, the current step still finishes and holds the lock.
+- After a restart of the Remote Host or a forced end during a package installation or a compilation, manual cleaning can
+  be needed.
+- A folder of build tools that carries no mark of RISU is refused with its name. A second interruption while an
+  unfinished folder is being removed can lead there.
+- `prepare` keeps complete downloads only; it does not continue a partly downloaded file.
