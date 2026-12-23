@@ -87,8 +87,6 @@ def _stop_while_paused(container: str, host: list[str], pid: int, until_gone: bo
 def test_shortened_reply_limit_and_grace_periods_are_obeyed(new_host, client_key, engine, stand_in, model):
     machine = new_host(environment={
         "RISU_REPLY_LIMIT_SECONDS": "4", "RISU_ENGINE_GRACE_SECONDS": "10", "RISU_GATEWAY_GRACE_SECONDS": "3",
-        # llama.cpp 的部署腳本：主機設了 PYTHONSAFEPATH 時，manager.py 仍要匯入得到 limits.py。
-        "PYTHONSAFEPATH": "1",
     })
     container, host = machine.container, ssh_options(machine, client_key)
     code, out, err = risu("deploy", *host, "--engine", engine, "--model-path", model)

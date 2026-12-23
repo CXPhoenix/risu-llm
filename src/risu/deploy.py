@@ -53,7 +53,9 @@ def runnable_script(name: str) -> str:
         ]
     program.append(f"exec(compile({ascii(remote_script('manager.py'))}, 'manager.py', 'exec'))")
     variables = {"LIMITS_PY": remote_script("limits.py"), "RISU_PYTHON": "\n".join(program) + "\n"}
-    return "".join(f"{key}={shlex.quote(value)}\n" for key, value in variables.items()) + script
+    # 主機可能匯出過同名的變數；先移除，整段程式才不會進到每個子程序的環境。
+    lines = [f"unset {' '.join(variables)}", *(f"{key}={shlex.quote(value)}" for key, value in variables.items())]
+    return "\n".join([*lines, script])
 
 
 def _stack(engine: str) -> _Stack:
@@ -165,18 +167,17 @@ def run_action(
     """在 Remote Host 上以指定動作執行部署腳本。engine 為 None 時自動判斷。"""
     if action not in ACTIONS:
         raise ValueError(f"不支援的動作：{action}")
-    stacks = (_stack(engine),) if engine else (_CLASSIC, _BASALT)
     lines = [ENV_PRELUDE, "set -euo pipefail"]
     for key, value in (settings or {}).items():
         lines.append(f"export {key}={shlex.quote(value)}")
     if (settings or {}).get("MODEL_SOURCE") == "huggingface":
-        # 要從 Hugging Face 下載模型時，token 是腳本的 shell 變數；腳本只在下載前匯出它。
+        # 要從 Hugging Face 下載模型時，token 是腳本的 shell 變數；腳本只把它交給下載的程序。
         lines.append("export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN")
     else:
         lines.append(DROP_HUB_TOKENS)
     lines += [_REQUIRE_ROOT, f"set -- {action}"]
     if engine:
-        lines.append(runnable_script(stacks[0].script))
+        lines.append(runnable_script(_stack(engine).script))
     else:
         lines += [
             _DETECT,

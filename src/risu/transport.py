@@ -127,7 +127,7 @@ class SshTransport:
                 "bash -s", encoding="utf-8", errors="replace", request_pty=False
             ) as process:
                 # 整段放進一個群組：Bash 解析完才執行，不完整的腳本什麼都不做。
-                # 關掉回顯的那一行要在群組之前，群組裡的內容才不會在解析時被印出來。
+                # 主機可能讓每個 Bash 都印出讀到的內容；關掉它的那一行要在群組之前，群組才不會在解析時被印出來。
                 process.stdin.write(f"set +axv\n{{\n{script}\n}} </dev/null\n")
                 process.stdin.write_eof()
                 collected: dict[str, list[str]] = {"stdout": [], "stderr": []}

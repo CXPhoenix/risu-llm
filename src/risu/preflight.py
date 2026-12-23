@@ -50,8 +50,6 @@ def parse_report(stdout: str) -> PreflightReport:
 
 # 放在每一段送往 Remote Host 的腳本最前面。
 ENV_PRELUDE = r"""
-# 主機可能讓每個 Bash 都印出執行的指令，或匯出所有變數；先關掉，之後的 token 與設定才不會跟著出去。
-set +axv
 # token 只給模型下載步驟：主機環境裡的先收起來，要從 Hugging Face 下載模型時才再匯出。
 export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN
 # 經 SSH 進來的 shell 沒有容器啟動時設定的環境變數（PATH、LD_LIBRARY_PATH、CUDA 相關）。
@@ -76,6 +74,8 @@ for risu_env in /workspace/llama-cpp-env.sh /workspace/risu-vllm-env.sh; do
     fi
 done
 unset risu_env
+# 上面的檔案可能打開了印出指令或匯出所有變數的選項；關掉，之後的 token 與設定才不會跟著出去。
+set +axv
 """
 # 腳本與上面這段在同一個 shell：不下載模型時，主機環境裡的 Hugging Face token 在腳本開始之前就丟掉。
 DROP_HUB_TOKENS = "unset HF_TOKEN HUGGING_FACE_HUB_TOKEN"

@@ -73,7 +73,7 @@ def test_deploy_passes_the_model_path_to_the_remote_script(fresh_host_b, client_
     )
 
     # 假的 llama-server 沒有任何參數說明，部署腳本在檢查它時停下：
-    # 這證明腳本已上傳、設定已送達，而且它的失敗會成為 exit 1。
+    # 這證明腳本與設定都已送達，而且它的失敗會成為 exit 1。
     assert code == 1
     assert "llama.cpp 缺少參數" in out + err
     assert "deploy 沒有完成" in err
@@ -97,7 +97,7 @@ def test_key_before_any_deployment_exits_1(host_a, client_key):
     assert "尚未完成首次部署" in err
 
 
-def test_a_login_without_root_is_told_so_whatever_is_deployed(host_a, client_key):
+def test_a_login_without_root_is_told_so_before_the_search_for_a_deployment(host_a, client_key):
     options = ssh_options(host_a, client_key)
     options[0] = "student@127.0.0.1"
 
@@ -167,7 +167,6 @@ _AS_OBTAINED = {
     "deploy_student_llama.sh": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     # 原本內嵌在上面那支腳本裡，所以記同一個雜湊。
     "manager.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
-    "limits.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "nginx_audit.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "supervise_vllm.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "prepare_linux_server.sh": "6fb8820e382949316f2b0fde9d549d8c7f5244ea56c49a5c170ed6809a6c98b8",

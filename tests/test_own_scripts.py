@@ -11,7 +11,7 @@ from probes import (
 )
 from risu_cli import risu, start_risu, ssh_options
 
-# v0.1.0 放腳本的固定路徑，以及執行起來會留下的記號。
+# 其他版本放腳本的固定路徑，以及執行起來會留下的記號。
 _FIXED_PATHS = [
     "/workspace/risu/deploy_student_llama.sh",
     "/workspace/risu/deploy_basalt.sh",
@@ -149,12 +149,12 @@ for kind, name in (("basalt", "basalt"), ("caddy", "caddy")):
 print(json.dumps(pids))
 """
 
-# 先用完空間，再用完 inode。
+# 先用完空間，再用完 inode；可以重複執行。
 _FILL = """
 for mount in /tmp /workspace; do
-    dd if=/dev/zero of=$mount/risu-fill bs=4096 2>/dev/null
+    cat /dev/zero >> $mount/risu-fill 2>/dev/null
     number=0
-    while touch $mount/risu-inode-$number 2>/dev/null; do number=$((number + 1)); done
+    while touch $mount/risu-inode-$$-$number 2>/dev/null; do number=$((number + 1)); done
 done
 """
 
@@ -181,6 +181,9 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
             assert f"{kind}: running PID {pid}" in out + err, out + err
 
     for engine, services in pids.items():
+        # 前一個 stop 移除紀錄，會空出一點空間；再用完一次。
+        in_host(container, "sh", "-c", _FILL)
+        assert in_host(container, "stat", "-f", "-c", "%f %d", "/tmp", "/workspace") == b"0 0\n0 0\n"
         code, out, err = risu("stop", *host, "--engine", engine)
         assert code == 0, out + err
         for pid in services.values():

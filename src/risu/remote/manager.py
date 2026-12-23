@@ -239,7 +239,7 @@ def server_binary(old):
         '/app/llama-server', '/app/build/bin/llama-server', '/usr/local/bin/llama-server']
     binary = next((str(Path(p).resolve()) for p in candidates if p and os.access(p, os.X_OK)), None)
     if not binary:
-        raise RuntimeError('找不到 llama-server。請先執行 prepare_linux_server.sh 並 source /workspace/llama-cpp-env.sh，或 export LLAMA_SERVER_BIN=/完整路徑。')
+        raise RuntimeError('找不到 llama-server。請先在自己的電腦執行 risu prepare。')
     help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
     help_text = help_result.stdout + help_result.stderr
     if help_result.returncode:

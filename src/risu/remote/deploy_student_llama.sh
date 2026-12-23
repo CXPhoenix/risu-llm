@@ -68,7 +68,7 @@ case "$(uname -m)" in x86_64) ACTUAL_CPU_ARCH=amd64 ;; aarch64) ACTUAL_CPU_ARCH=
 [[ -z "$EXPECTED_CPU_ARCH" || "$EXPECTED_CPU_ARCH" == "$ACTUAL_CPU_ARCH" ]] || { echo '所選 CPU 架構與這台機器不符；請重新選擇相容範本。' >&2; exit 1; }
 command -v python3 >/dev/null || { echo '請先準備 Python 3、CUDA 與所選推論引擎。' >&2; exit 1; }
 if [[ "$ACTION" != deploy && ! -s "$APP/config.json" ]]; then
-  echo '尚未完成首次部署。請先執行對應 deploy 腳本；其他部署目錄不會被接管。' >&2
+  echo '尚未完成首次部署。請先執行 risu deploy。' >&2
   exit 1
 fi
 # status 與 stop 在磁碟滿時也要能用：不建立資料夾。
