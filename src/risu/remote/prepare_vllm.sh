@@ -22,7 +22,8 @@ command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1 || fail 'NVIDIA �
 mkdir -p "$APP"/{tools,cache}
 
 UV="$(command -v uv || true)"
-[[ -n "$UV" || ! -x "$APP/tools/uv" ]] || UV="$APP/tools/uv"
+# 安裝途中被中斷的 uv 不能執行，不算數。
+[[ -n "$UV" ]] || ! "$APP/tools/uv" --version >/dev/null 2>&1 || UV="$APP/tools/uv"
 if [[ -z "$UV" ]]; then
   say "找不到 uv，安裝到 $APP/tools（官方安裝腳本，不修改 shell 設定）…"
   curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$APP/tools" sh >&2
@@ -31,6 +32,8 @@ if [[ -z "$UV" ]]; then
 fi
 export UV_CACHE_DIR="$APP/cache" UV_HTTP_TIMEOUT=300
 
+# 還沒有環境檔就代表從未完成：整個重建，下載好的 wheel 留在快取裡。
+[[ -e /workspace/risu-vllm-env.sh ]] || rm -rf "$APP/venv"
 [[ -x "$APP/venv/bin/python" ]] || "$UV" venv --python 3.12 "$APP/venv" >&2
 say "安裝 $VLLM_SPEC（數 GB，需要幾分鐘）…"
 "$UV" pip install --python "$APP/venv/bin/python" --only-binary :all: \

@@ -5,6 +5,7 @@ import shlex
 import tarfile
 import time
 
+from deploy_host import vllm_wheels
 from probes import in_host, send_signal
 from risu_cli import command_words, risu, start_risu, ssh_options
 
@@ -14,6 +15,7 @@ _LLAMA = "llama-b12864"
 _CUDART = f"cudart-{_LLAMA}-bin-ubuntu-cuda-12.8-x64"
 _LIBRARIES = {"libcublas.so.12": b"cublas\n" * 100, "libcudart.so.12": b"cudart\n" * 100}
 _APP = "/workspace/risu-llama"
+_VLLM = "/workspace/risu-vllm"
 
 # 下載：把 -o 指定的檔案寫成和網址同名的壓縮檔。
 # 停住時只寫一部分，留下一個不理會 SIGTERM 的子程序，之後沒有任何輸出。
@@ -47,20 +49,45 @@ if [ -e {_HERE}/hold-tar ] && [ "${{2##*/}}" = {_CUDART}.tar.gz ]; then
     exec sleep 600
 fi
 """
+# 官方安裝腳本的下載；安裝出來的 uv 是真 uv 外面包一層。
+_CURL_UV_INSTALLER = f"""#!/bin/sh
+cat {_HERE}/install-uv.sh
+"""
+# 停住時留下一個可以執行、但不能用的 uv。
+_UV_INSTALLER = f"""
+if [ -e {_HERE}/hold-uv ]; then
+    head -c 4096 {_HERE}/uv-real > "$UV_UNMANAGED_INSTALL/uv"
+    chmod 755 "$UV_UNMANAGED_INSTALL/uv"
+    : > {_HELD}
+    exec sleep 600
+fi
+cp {_HERE}/uv-wrapper "$UV_UNMANAGED_INSTALL/uv"
+"""
+# 真 uv；停住時，套件裝完之後 vllm 少一個模組，dist-info 還在。
+_UV_WRAPPER = f"""#!/bin/sh
+{_HERE}/uv-real "$@" || exit
+if [ "$1" = pip ] && [ -e {_HERE}/hold-pip ]; then
+    rm {_VLLM}/venv/lib/python3.12/site-packages/vllm/version.py
+    : > {_HELD}
+    exec sleep 600
+fi
+"""
 # 服務這次連線的 sshd 程序，不是監聽連線的那一個。
 _SESSION_SSHD = """
 for p in /proc/[0-9]*; do
     case $(tr '\\0' ' ' < $p/cmdline 2>/dev/null) in "sshd: root@"*) echo ${p#/proc/} ;; esac
 done
 """
-# 除了監聽連線的 sshd（PID 1）與這支程式自己以外的程序。
+# 除了監聽連線的 sshd（PID 1）、這支程式自己與部署用容器的模型下載站以外的程序。
 _OTHER_PROCESSES = """
 import os
 for pid in filter(str.isdigit, os.listdir("/proc")):
     if int(pid) not in (1, os.getpid()):
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as file:
-                print(pid, file.read().replace(b"\\0", b" ").decode(errors="replace"))
+                line = file.read().replace(b"\\0", b" ").decode(errors="replace")
+            if "/opt/risu-test/hub.py" not in line:
+                print(pid, line)
         except OSError:
             pass
 """
@@ -98,10 +125,10 @@ def _lay_out(container: str) -> None:
            _archive({f"{_CUDART}/{name}": content for name, content in _LIBRARIES.items()}))
 
 
-def _start_held(container: str, host: list[str], hold: str):
+def _start_held(container: str, host: list[str], hold: str, *options: str):
     """開始一次停在 hold 指定位置的 prepare。"""
     in_host(container, "sh", "-c", f"rm -f {_HELD} {_HERE}/hold-*; : > {_HERE}/{hold}")
-    prepare = start_risu("prepare", *host)
+    prepare = start_risu("prepare", *host, *options)
     try:
         deadline = time.monotonic() + 60
         while not in_host(container, "sh", "-c", f"[ ! -e {_HELD} ] || echo held"):
@@ -111,6 +138,14 @@ def _start_held(container: str, host: list[str], hold: str):
         prepare.kill()
         raise
     return prepare
+
+
+def _kill_held(container: str, host: list[str], hold: str, *options: str) -> None:
+    """開始一次停在 hold 的 prepare，結束 Operator 端的程序；主機上的工作隨著結束。"""
+    prepare = _start_held(container, host, hold, *options)
+    ended = time.monotonic()
+    prepare.kill()
+    _assert_nothing_left(container, ended)
 
 
 def _assert_asked_to_run_again(machine, client_key, result: tuple[int, str, str], reason: str) -> None:
@@ -160,3 +195,37 @@ def test_an_interrupted_prepare_ends_and_can_be_run_again(fresh_host_b, client_k
     code, out, err = risu("preflight", *host)
     assert code == 0, out + err
     assert f"[通過] llama-server（llama-server）：{_APP}/{_LLAMA}/llama-server" in out.splitlines(), out
+
+
+def test_an_interrupted_vllm_prepare_can_be_run_again(new_host, client_key):
+    machine = new_host()
+    container, host = machine.container, ssh_options(machine, client_key)
+    engine = ["--engine", "vllm"]
+    # 主機沒有 uv；套件只有替身的 wheel。
+    in_host(container, "mv", "/usr/local/bin/uv", f"{_HERE}/uv-real")
+    for name, script in (
+        ("/usr/local/bin/curl", _CURL_UV_INSTALLER),
+        (f"{_HERE}/install-uv.sh", _UV_INSTALLER),
+        (f"{_HERE}/uv-wrapper", _UV_WRAPPER),
+    ):
+        _write(container, name, script.encode())
+    for name, content in vllm_wheels().items():
+        _write(container, f"{_HERE}/packages/{name}", content)
+
+    # 安裝 uv 途中 client 被結束。
+    _kill_held(container, host, "hold-uv", *engine)
+
+    # 再執行一次，套件裝完、vllm 少一個模組時 client 又被結束。
+    _kill_held(container, host, "hold-pip", *engine)
+
+    # 不停住，再執行一次。
+    in_host(container, "sh", "-c", f"rm -f {_HERE}/hold-*")
+    code, out, err = risu("prepare", *host, *engine)
+    assert code == 0, out + err
+    assert in_host(container, f"{_VLLM}/venv/bin/vllm", "--version") == b"0.24.0\n"
+
+    # 完成的環境沿用，不重建。
+    in_host(container, "touch", f"{_VLLM}/venv/kept-by-the-test")
+    code, out, err = risu("prepare", *host, *engine)
+    assert code == 0, out + err
+    in_host(container, "test", "-e", f"{_VLLM}/venv/kept-by-the-test")
