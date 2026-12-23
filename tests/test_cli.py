@@ -1,10 +1,14 @@
 """以子程序執行安裝後的 risu，對真正的 sshd 容器驗證輸出與 exit code。"""
 
 import hashlib
+import shlex
 import subprocess
 from importlib.resources import files
 
-from risu_cli import risu, ssh_options
+import pytest
+
+from probes import hold_lock, in_host
+from risu_cli import command_words, risu, risu_without_a_reader, ssh_options
 
 
 def test_preflight_passes_on_a_host_that_meets_every_condition(host_b, client_key):
@@ -160,6 +164,38 @@ def test_vllm_deploy_reaches_the_script_which_reports_vllm_missing(fresh_host_b,
 
     assert code == 1
     assert "vllm" in (out + err).lower()
+
+
+def _assert_output_could_not_be_written(machine, client_key, code: int, err: str) -> None:
+    """指令因為輸出寫不出去而中斷：和按下 Ctrl+C 一樣請 Operator 查看狀態，不說成連線的問題。"""
+    assert code == 2, err
+    follow = shlex.join(["risu", *command_words(machine, client_key, "status")])
+    assert "無法寫出輸出，指令已中斷。" in err and f"執行 {follow} 查看。" in err, err
+    for wrong in ("無法連到", "連線", "Traceback", "Exception ignored"):
+        assert wrong not in err, err
+
+
+def test_remote_output_that_cannot_be_written_is_not_a_connection_problem(fresh_host_b, client_key):
+    container, lock = fresh_host_b.container, "/workspace/risu/operation.lock"
+    # 有人持有操作的鎖時，status 在腳本執行途中把這件事寫到 stdout。
+    in_host(container, "mkdir", "-p", "/workspace/risu")
+    hold_lock(container, lock)
+
+    code, err = risu_without_a_reader("status", *ssh_options(fresh_host_b, client_key))
+
+    _assert_output_could_not_be_written(fresh_host_b, client_key, code, err)
+
+
+@pytest.mark.parametrize("command", [
+    # 結果在腳本結束後才印出，留在緩衝區裡。
+    ["preflight"],
+    # 連線建立之後印出，指令還在執行。
+    ["tunnel", "--local-port", "0"],
+], ids=["preflight", "tunnel"])
+def test_own_output_that_cannot_be_written_ends_without_a_traceback(host_b, client_key, command):
+    code, err = risu_without_a_reader(*command, *ssh_options(host_b, client_key))
+
+    _assert_output_could_not_be_written(host_b, client_key, code, err)
 
 
 # 第三方腳本取得當下的雜湊（LF 行尾）。寫死在這裡，紀錄的兩欄一起改也會被發現。

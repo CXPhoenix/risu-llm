@@ -14,8 +14,10 @@ from risu.terminal import TextCleaner, clean_text, clean_value
 from risu.transport import (
     AuthError,
     ConnectError,
+    ConnectionLost,
     HostKeyError,
     LocalSetupError,
+    OutputError,
     SshTransport,
 )
 
@@ -152,37 +154,33 @@ def _command(args: argparse.Namespace, name: str) -> str:
     return f"risu {name} {_host_words(args)}{engine}"
 
 
-def _refuse(command: str, reason: str) -> None:
-    print(f"{reason}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
-
-
 def _report_fact(command: str, fact: deploy.Busy | deploy.Missing) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
-    if not isinstance(fact, deploy.Missing):
-        _report_busy(command, fact)
-    elif command == "status":
-        print(f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。", flush=True)
+    if isinstance(fact, deploy.Missing):
+        report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"
+        refusal = f"{_MISSING[fact.what]}，無法確保一次只有一個操作。"
     else:
-        _refuse(command, f"{_MISSING[fact.what]}，無法確保一次只有一個操作。")
-
-
-def _report_busy(command: str, busy: deploy.Busy) -> None:
-    if busy.operation is None:
-        who, when = "另一個 risu 指令", "開始時間不明"
-    else:
-        family = clean_value(_FAMILIES.get(busy.family, busy.family))
-        operation = clean_value(busy.operation)
-        who = f"RISU v0.1.0 的操作（{family}）" if operation == "v0.1.0" else f"risu {operation}（{family}）"
-        if operation == "prepare":
-            who = "risu prepare "
-        when = f"開始時間 {datetime.fromtimestamp(busy.started):%Y-%m-%d %H:%M:%S}"
+        when = "開始時間不明"
+        if fact.started is not None:
+            when = f"開始時間 {datetime.fromtimestamp(fact.started):%Y-%m-%d %H:%M:%S}"
+        if fact.operation == "prepare":
+            # prepare 不算一次操作。
+            report, refusal = "正在安裝推論引擎（risu prepare）", "risu prepare 正在這台主機上安裝推論引擎"
+            if fact.packages:
+                report = "正在安裝系統套件，要等它做完（risu prepare）"
+                refusal = "risu prepare 正在這台主機上安裝系統套件，要等它做完"
+        else:
+            who = "另一個 risu 指令"
+            if fact.operation is not None:
+                family = clean_value(_FAMILIES.get(fact.family, fact.family))
+                name = "RISU v0.1.0 的操作" if fact.operation == "v0.1.0" else f"risu {clean_value(fact.operation)}"
+                who = f"{name}（{family}）"
+            report, refusal = f"操作進行中：{who.removeprefix('risu ')}", f"{who}正在這台主機上執行"
+        report, refusal = f"{report}，{when}", f"{refusal}，{when}。"
     if command == "status":
-        # prepare 不算一次操作。
-        running = "正在安裝推論引擎（risu prepare）" if busy.operation == "prepare" else f"操作進行中：{who.removeprefix('risu ')}"
-        print(f"{running}，{when}", flush=True)
+        print(report, flush=True)
     else:
-        doing = "安裝推論引擎" if busy.operation == "prepare" else "執行"
-        _refuse(command, f"{who}正在這台主機上{doing}，{when}。")
+        print(f"{refusal}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
 
 
 class _Stream:
@@ -361,13 +359,28 @@ _HANDLERS = {
 }
 
 
+def _interrupted(args: argparse.Namespace, what: str) -> None:
+    if args.command == "prepare":
+        source = " --from-source" if args.from_source else ""
+        follow = f"安裝可能沒有完成。請等一分鐘，再執行一次：{_command(args, 'prepare')}{source}"
+    else:
+        if args.command in ("preflight", "tunnel"):
+            args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
+        follow = f"遠端的工作可能仍在進行；執行 {_command(args, 'status')} 查看。"
+    print(f"\n{what}。{follow}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = _parser().parse_args(argv)
     try:
-        return _HANDLERS[args.command](args)
+        code = _HANDLERS[args.command](args)
+        # 在這裡寫出緩衝區的輸出，寫不出去時由下面處理。
+        # 用 print：啟動時沒有 stdout 的指令照常結束。
+        print(end="", flush=True)
+        return code
     except HostKeyError as error:
         print(
             f"host key 無法驗證：{clean_value(str(error))}\n"
@@ -387,14 +400,21 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
     except ConnectError as error:
-        print(f"連線失敗：無法連到遠端主機（{clean_value(str(error))}）", file=sys.stderr)
+        if args.command == "prepare" and isinstance(error, ConnectionLost):
+            _interrupted(args, f"連線中斷（{clean_value(str(error))}）")
+        else:
+            print(f"連線失敗：無法連到遠端主機（{clean_value(str(error))}）", file=sys.stderr)
     except ProtocolError as error:
         print(f"輸出格式錯誤：遠端腳本的輸出無法解讀（{clean_text(str(error))}）", file=sys.stderr)
     except KeyboardInterrupt:
-        if args.command in ("preflight", "tunnel"):
-            args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
-        follow = "。" if args.command == "prepare" else f"；執行 {_command(args, 'status')} 查看。"
-        print(f"\n已中斷。遠端的工作可能仍在進行{follow}", file=sys.stderr)
+        _interrupted(args, "已中斷")
+    except (OutputError, OSError) as error:
+        # 帶檔名的 OSError 不是寫輸出時發生的。
+        if getattr(error, "filename", None):
+            raise
+        # 留在緩衝區的輸出改丟棄，Python 結束時的 flush 才不會再失敗。
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        _interrupted(args, "無法寫出輸出，指令已中斷")
     return EXIT_UNAVAILABLE
 
 

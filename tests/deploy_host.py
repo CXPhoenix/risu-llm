@@ -79,6 +79,37 @@ def fetch_downloads(folder: Path) -> dict[str, bytes]:
         return {url.rsplit("/", 1)[1]: data for (_, url), data in zip(wanted, contents)}
 
 
+def small_wheel(name: str, version: str, modules: dict[str, str], scripts: str = "") -> tuple[str, bytes]:
+    """很小的 py3-none-any wheel：回傳檔名與內容。scripts 是 console_scripts 的內容。"""
+    info = f"{name}-{version}.dist-info"
+    files = {
+        **modules,
+        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{info}/entry_points.txt": f"[console_scripts]\n{scripts}",
+    }
+    files[f"{info}/RECORD"] = "".join(f"{path},,\n" for path in [*files, f"{info}/RECORD"])
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        for path, content in files.items():
+            archive.writestr(path, content)
+    return f"{name}-{version}-py3-none-any.whl", packed.getvalue()
+
+
+def vllm_wheels() -> dict[str, bytes]:
+    """`risu prepare --engine vllm` 安裝的套件的替身（檔名 -> 內容）；vllm --version 匯入兩個模組。"""
+    vllm = {
+        "vllm/__init__.py": "",
+        "vllm/version.py": 'VERSION = "0.24.0"\n',
+        "vllm/cli.py": "from vllm.version import VERSION\n\n\ndef main():\n    print(VERSION)\n",
+    }
+    return dict([
+        small_wheel("vllm", "0.24.0", vllm, "vllm = vllm.cli:main\n"),
+        small_wheel("transformers", "5.10.1", {"transformers/__init__.py": ""}),
+        small_wheel("setuptools", "80.0.0", {"setuptools/__init__.py": ""}),
+    ])
+
+
 def build_files(downloads: dict[str, bytes], nvidia_smi: bytes) -> bytes:
     """每個部署用容器都要有的檔案，打包成解在 / 底下的 tar。"""
     buffer = io.BytesIO()
