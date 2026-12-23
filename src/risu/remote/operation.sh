@@ -56,6 +56,21 @@ risu_old_locks() {
     fi
 }
 
+# 看一眼 v0.1.0 的一個鎖：<家族> <鎖檔>。唯讀開啟、看完放開，不建立任何東西；有人持有時回報並回傳 1。
+risu_look() {
+    [[ -f $2 ]] || return 0
+    exec 4< "$2"
+    flock -s -w 1 4 || { risu_running=$1; risu_fact v0.1.0 "$1" "$(stat -c %Y "$2")"; return 1; }
+    exec 4<&-
+}
+
+# 依序看 v0.1.0 的三個鎖，回報第一個有人持有的。
+risu_look_old() {
+    risu_look classic /workspace/student-llm/run/setup.lock &&
+        risu_look classic /workspace/student-llm/run/manager.lock &&
+        risu_look basalt /workspace/basalt-llm/run/setup.lock
+}
+
 # 家族確定後立刻記下這次的操作，給被拒絕的指令與 status 看。
 risu_family() {
     local app=/workspace/student-llm state=config.json
@@ -66,7 +81,7 @@ risu_family() {
         risu_old_locks "$1"
     fi
     case $risu_action in
-        deploy|switch|restart|stop)
+        deploy|switch|restart|stop|prepare)
             { printf '%s %s %(%s)T\n' "$risu_action" "$1" -1 > "$risu_lock"; } 2>/dev/null || true ;;
         status)
             # 這個家族的首次部署還在進行、沒有設定可以回報：只說明進行中的操作。
@@ -75,22 +90,27 @@ risu_family() {
 }
 
 case $risu_action in
-    deploy|switch|restart|stop)
+    deploy|switch|restart|stop|prepare)
         # fd 3 是 RISU 的鎖，4 到 6 是 v0.1.0 的鎖，都持有到 Bash 結束。
         (umask 077 && mkdir -p /workspace/risu) 2>/dev/null || true
         if risu_open 3 "$risu_lock"; then
             flock -w 1 3 || { risu_busy; exit 1; }
         fi
-        risu_old_locks classic
-        risu_old_locks basalt ;;
+        if [[ $risu_action == prepare ]]; then
+            # prepare 不持有 v0.1.0 的鎖，只看一眼。
+            risu_look_old || exit 1
+        else
+            risu_old_locks classic
+            risu_old_locks basalt
+        fi ;;
     status|verify|key)
         # 只看一眼：共享鎖看完立即放開。鎖檔不存在就沒有人持有，不建立任何東西。
-        if [[ -f $risu_lock ]]; then
-            exec 3< "$risu_lock"
-            if ! flock -s -w 1 3; then
-                risu_busy
-                [[ $risu_action == status ]] || exit 1
-            fi
-            exec 3<&-
-        fi ;;
+        if [[ -f $risu_lock ]] && { exec 3< "$risu_lock"; ! flock -s -w 1 3; }; then
+            risu_busy
+            [[ $risu_action == status ]] || exit 1
+        else
+            risu_look_old || [[ $risu_action == status ]] || exit 1
+        fi
+        # 看 v0.1.0 的鎖時仍持有 RISU 的共享鎖，RISU 的操作不會在中途取得它們而被當成 v0.1.0 的。
+        exec 3<&- ;;
 esac

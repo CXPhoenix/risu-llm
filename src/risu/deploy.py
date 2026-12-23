@@ -299,5 +299,8 @@ def run_prepare(
     else:
         raise ValueError("prepare 只用於 llama.cpp 與 vllm；basalt 由 deploy 自行安裝")
     lines = [ENV_PRELUDE, "set -euo pipefail", "export EXPECTED_CPU_ARCH=amd64", DROP_HUB_TOKENS]
-    script = "\n".join([*lines, remote_script(name)])
-    return transport.run_script(script, on_output=on_output)
+    # prepare 不分家族。安裝腳本不接受位置參數，所以執行它之前清掉；
+    # 它的輸出都改到 stderr，stdout 只留給 operation.sh 回報事實。
+    lines += [_REQUIRE_ROOT, "set -- prepare", remote_script(_OPERATION), "risu_family -"]
+    lines += ["set --", "exec >&2", remote_script(name)]
+    return transport.run_script("\n".join(lines), on_output=on_output)

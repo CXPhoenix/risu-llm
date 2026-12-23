@@ -159,11 +159,16 @@ def _report_busy(command: str, busy: deploy.Busy) -> None:
         family = clean_value(_FAMILIES.get(busy.family, busy.family))
         operation = clean_value(busy.operation)
         who = f"RISU v0.1.0 的操作（{family}）" if operation == "v0.1.0" else f"risu {operation}（{family}）"
+        if operation == "prepare":
+            who = "risu prepare "
         when = f"開始時間 {datetime.fromtimestamp(busy.started):%Y-%m-%d %H:%M:%S}"
     if command == "status":
-        print(f"操作進行中：{who.removeprefix('risu ')}，{when}", flush=True)
+        # prepare 不算一次操作。
+        running = "正在安裝推論引擎（risu prepare）" if busy.operation == "prepare" else f"操作進行中：{who.removeprefix('risu ')}"
+        print(f"{running}，{when}", flush=True)
     else:
-        print(f"{who}正在這台主機上執行，{when}。\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
+        doing = "安裝推論引擎" if busy.operation == "prepare" else "執行"
+        print(f"{who}正在這台主機上{doing}，{when}。\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
 
 
 class _Stream:
@@ -275,6 +280,8 @@ def _deploy(args: argparse.Namespace) -> int:
 def _prepare(args: argparse.Namespace) -> int:
     with closing(_Stream(args.command)) as stream:
         result = deploy.run_prepare(_transport(args), stream, args.from_source, args.engine)
+    if stream.refused:
+        return EXIT_FAILED
     if result.exit_status != 0:
         print(f"\nprepare 沒有完成（遠端腳本以 {result.exit_status} 結束）。", file=sys.stderr)
         return EXIT_FAILED

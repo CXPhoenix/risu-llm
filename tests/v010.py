@@ -2,12 +2,14 @@
 
 import asyncio
 import shlex
+import subprocess
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 import asyncssh
 
-from probes import in_host, point_main
+from probes import in_host, pids_named, point_main, send_signal
 from stand_ins import models
 
 FOLDER = Path(__file__).parent / "v0_1_0"
@@ -46,14 +48,19 @@ def _settings(engine: str, extra: dict[str, str]) -> dict[str, str]:
     return settings | extra
 
 
+def _script_text(path: str, settings: dict[str, str]) -> str:
+    """v0.1.0 送給 `bash -s` 的文字：以 settings 執行 path 上的腳本做 deploy。"""
+    lines = [_frozen("env_prelude.sh"), "set -euo pipefail"]
+    lines += [f"export {key}={shlex.quote(value)}" for key, value in settings.items()]
+    lines += [f"script={shlex.quote(path)}", 'exec bash "$script" deploy </dev/null']
+    return "\n".join(lines) + "\n"
+
+
 async def _run(
     machine, client_key, script: str, settings: dict[str, str], attempts: int = 2, timeout: float = 600
 ) -> None:
     path = f"/workspace/risu/{script}"
     quoted = shlex.quote(path)
-    lines = [_frozen("env_prelude.sh"), "set -euo pipefail"]
-    lines += [f"export {key}={shlex.quote(value)}" for key, value in settings.items()]
-    lines += [f"script={quoted}", 'exec bash "$script" deploy </dev/null']
 
     async with asyncssh.connect(
         "127.0.0.1", port=machine.port, username="root", client_keys=[str(client_key)],
@@ -72,7 +79,7 @@ async def _run(
         failures = []
         for _ in range(attempts):
             result = await connection.run(
-                "bash -s", input="\n".join(lines) + "\n", request_pty=False,
+                "bash -s", input=_script_text(path, settings), request_pty=False,
                 encoding="utf-8", errors="replace", timeout=timeout,
             )
             if result.exit_status == 0:
@@ -103,3 +110,31 @@ def refused_deploy(machine, client_key, engine: str, settings: dict[str, str] | 
     except RuntimeError as error:
         return str(error)
     raise AssertionError("v0.1.0 的部署沒有被擋下")
+
+
+@contextmanager
+def held_deploy(container: str, engine: str, settings: dict[str, str]):
+    """在容器裡開始一次 v0.1.0 的首次部署、不等它結束；離開時結束它與它啟動的引擎。
+
+    先設定 never-listen，它就停在等引擎監聽。
+    """
+    script = _ENGINES[engine][0]
+    path = f"/workspace/risu/{script}"
+    if engine == "basalt":
+        in_host(container, "sh", "-c", _UNPACK_CADDY)
+    upload = f"umask 077 && mkdir -p /workspace/risu && cat > {path}"
+    in_host(container, "sh", "-c", upload, input=_frozen(script).encode())
+    text = "echo $$ > /tmp/risu-v010.pid\n" + _script_text(path, _settings(engine, settings))
+    in_host(container, "sh", "-c", "cat > /tmp/risu-v010.sh", input=text.encode())
+    # setsid 讓它自成一個 process group，結束時整組結束。
+    subprocess.run(
+        ["docker", "exec", "-d", container, "setsid", "bash", "/tmp/risu-v010.sh"],
+        capture_output=True, check=True, timeout=60,
+    )
+    try:
+        yield
+    finally:
+        in_host(container, "bash", "-c", 'kill -KILL -- "-$(cat /tmp/risu-v010.pid)" || true')
+        # 引擎在自己的 session 裡。
+        for pid in pids_named(container, "llama-server" if engine == "llama.cpp" else engine):
+            send_signal(container, pid, "KILL")
