@@ -1,0 +1,573 @@
+"""RISU 只把自己啟動的程序當成自己的服務：真的 risu、sshd 與 Caddy，引擎是替身。"""
+
+import json
+import shlex
+import subprocess
+import time
+from contextlib import contextmanager
+
+import pytest
+
+from probes import (
+    GATEWAY_PORT, clear_behaviour, clock, end_foreign, ended_children, events, file_hashes, foreign_received, in_host,
+    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone,
+)
+from risu_cli import command_words, risu, start_risu, ssh_options
+
+_RECORD = "/workspace/student-llm/run/llama.json"
+
+# 現有格式的紀錄：PID、參數與啟動時間是那個程序的；第三個參數加到啟動時間上。
+_RECORD_OF = r"""
+import json, sys
+from pathlib import Path
+
+process, record = Path("/proc", sys.argv[1]), Path(sys.argv[2])
+start = (process / "stat").read_text().rpartition(") ")[2].split()[19]
+cmd = [part.decode() for part in (process / "cmdline").read_bytes().split(b"\0") if part]
+identity = {"start": str(int(start) + int(sys.argv[3])), "cmd": cmd}
+record.write_text(json.dumps({"pid": int(sys.argv[1]), "identity": identity}, indent=2) + "\n")
+"""
+
+# 參數與環境都是空的程序：正在結束的程序在核心釋放它的記憶體後就是這個樣子。程式由 stdin 讀入。
+_WITHOUT_ARGUMENTS = r"""
+echo 'import time; time.sleep(600)' > /tmp/sleep.py
+python3 -c 'import ctypes; none = (ctypes.c_char_p * 1)(None)
+ctypes.CDLL(None).execve(b"/usr/bin/python3", none, none)' < /tmp/sleep.py >/dev/null 2>&1 &
+while [ -n "$(tr -d '\0' < /proc/$!/cmdline)" ]; do sleep 0.1; done
+echo $!
+"""
+
+
+def test_a_record_that_points_at_another_process_never_reaches_it(new_host, client_key):
+    machine = new_host()
+    name, host = machine.container, ssh_options(machine, client_key)
+
+    def run(command: str, *options: str) -> str:
+        code, out, err = risu(command, *host, *options)
+        assert code == 0, (command, out + err)
+        return out
+
+    run("deploy", "--model-path", "/models/local.gguf")
+    run("stop")
+    # 不是 RISU 啟動的程序，參數裡有 RISU 的資料夾；收到 SIGTERM 會記下來，不結束。
+    other = in_host(name, "sh", "-c", """
+        bash -c 'trap "echo TERM >> /tmp/other.log" TERM; while :; do sleep 0.2; done' \\
+            llama-server /workspace/student-llm/secrets/api-key.txt >/dev/null 2>&1 &
+        echo $!
+    """).decode().strip()
+
+    def another_start_time() -> None:
+        in_host(name, "python3", "-", other, _RECORD, "1", input=_RECORD_OF.encode())
+
+    def damaged() -> None:
+        in_host(name, "sh", "-c", 'cat > "$1"', "sh", _RECORD, input=f'{{"pid": {other}, "identity"'.encode())
+
+    for write_record in (another_start_time, damaged):
+        write_record()
+        assert "llama: stopped" in run("status").splitlines()
+        code, out, err = risu("verify", *host)
+        assert code == 1, (write_record.__name__, out + err)
+        assert "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
+        run("stop")
+        # 紀錄還在：不必先清理就能啟動。
+        run("restart")
+        state = in_host(name, "sh", "-c", 'cat /tmp/other.log 2>/dev/null; kill -0 "$1" && echo alive', "sh", other)
+        assert state == b"alive\n", (write_record.__name__, state)
+        run("stop")
+
+    # 紀錄的 PID 與啟動時間都相同、參數是空的：是同一個程序，還沒結束。
+    ending = in_host(name, "sh", "-c", _WITHOUT_ARGUMENTS).decode().strip()
+    in_host(name, "python3", "-", ending, _RECORD, "0", input=_RECORD_OF.encode())
+    assert f"llama: running PID {ending}" in run("status").splitlines()
+    in_host(name, "sh", "-c", 'kill -KILL "$1"; rm "$2"', "sh", ending, _RECORD)
+
+    # 讀不到紀錄裡的程序：不能說它不是服務，紀錄與服務都不動。用讀環境與參數時失敗的 grep 造出這個情形。
+    run("restart")
+    services = pids_named(name, "llama-server"), pids_named(name, "caddy*")
+    assert all(services), services
+    install(name, "/usr/local/bin/grep", 'case "$*" in */cmdline*|*/environ*) exit 2 ;; esac\nexec /usr/bin/grep "$@"')
+    code, out, err = risu("stop", *host)
+    in_host(name, "rm", "/usr/local/bin/grep")
+    assert code == 1, out + err
+    (gateway,) = services[1]
+    assert f"[ERROR] 讀不到程序 {gateway} 的狀態；服務可能仍在執行，紀錄已保留。" in err.splitlines(), out + err
+    assert (pids_named(name, "llama-server"), pids_named(name, "caddy*")) == services
+    in_host(name, "test", "-s", _RECORD, "-a", "-s", "/workspace/student-llm/run/caddy.json")
+
+
+_STOP_HINT = "這個部署的 Gateway 仍在執行，要停止它："
+_NOT_SHOWN = "，這台主機沒有顯示是哪個程式。"
+
+
+@pytest.mark.parametrize(
+    "engine, model_path, app, options, marked",
+    [
+        # 標記不屬於任何家族：有 RISU_SERVICE 不代表是 RISU 啟動的。
+        pytest.param(
+            "basalt", "/models/local.basalt", "/workspace/basalt-llm", (), ("env", "RISU_SERVICE=other"),
+            id="basalt",
+        ),
+        # 這個家族的標記，但在另一個 PID namespace 裡；unshare 自己不帶標記。
+        pytest.param(
+            "vllm", "/models/local-transformers", "/workspace/student-llm", ("--cap-add", "SYS_ADMIN"),
+            ("unshare", "-p", "-f", "env", "RISU_SERVICE=classic"), id="vllm",
+        ),
+    ],
+)
+def test_a_foreign_process_on_a_port_is_named_and_left_alone(
+    new_host, client_key, engine, model_path, app, options, marked
+):
+    machine = new_host(*options)
+    name, host = machine.container, ssh_options(machine, client_key)
+    # 引擎替身的程序名稱和引擎同名。
+    process = engine
+    chosen = ("--engine", engine)
+    model = [*chosen, "--model-path", model_path]
+    basalt = engine == "basalt"
+    saved = f"{app}/{'risu.env' if basalt else 'config.json'}"
+    # 首次 deploy 取得 v0.1.0 的鎖時會建立空的鎖檔。
+    locks = [f"{app}/run/{lock}" for lock in (["setup.lock"] if basalt else ["setup.lock", "manager.lock"])]
+
+    def services() -> tuple[list[int], list[int]]:
+        return pids_named(name, process), pids_named(name, "caddy*")
+
+    def run(command: str, *options: str) -> None:
+        code, out, err = risu(command, *host, *options)
+        assert code == 0, (command, out + err)
+
+    def turned_away(port: int, holder: str, command: str, *options: str, stop=None, locks=()) -> None:
+        """command 因為別的程式占住 port 而被拒絕：主機上的檔案、服務與那個程式都沒有被碰。
+
+        holder 是訊息第一行在「占用」之後的部分；stop 是停止指令應有的選項，None 表示不該提到它。
+        """
+        left_out = ("/workspace/risu/operation.lock", *locks)
+        before = file_hashes(name, *left_out), services()
+        code, out, err = risu(command, *host, *options)
+        assert (code, out) == (1, ""), (command, out, err)
+        first, *hint, last = err.splitlines()
+        assert first == f"Port {port} 被別的程式占用{holder}", err
+        assert last == f"這次的 {command} 沒有執行，主機上沒有任何變更。", err
+        if stop is None:
+            assert not hint, err
+        else:
+            (line,) = hint
+            assert line.startswith(_STOP_HINT), err
+            program, *words = shlex.split(line.removeprefix(_STOP_HINT))
+            assert (program, words) == ("risu", command_words(machine, client_key, "stop", *stop)), line
+        assert (file_hashes(name, *left_out), services()) == before, command
+        assert foreign_received(name, port) == [], command
+
+    # 首次部署之前。
+    foreign = start_foreign(name, 18080, *marked)
+    turned_away(18080, f"：python3（PID {foreign}）。", "deploy", *model, locks=locks)
+    in_host(name, "test", "!", "-e", saved)
+    end_foreign(name, foreign)
+    run("deploy", *model)
+
+    if engine == "vllm":
+        # 監管程序被強制結束，它的子程序仍在監聽：還是這個部署的服務，但啟動新的引擎之前 port 要是空的。
+        _kill(name, _supervisor(name))
+        (child,) = pids_named(name, process)
+        run("verify")
+        before = events(name, process)
+        code, out, err = risu("restart", *host)
+        assert code == 1, out + err
+        assert f"[ERROR] Port 18080 仍由 vllm（PID {child}）使用，沒有啟動新的服務。" in err.splitlines(), out + err
+        assert [e for e in events(name, process) if e["event"] == "started"] == [
+            e for e in before if e["event"] == "started"
+        ]
+
+    # 引擎被強制結束，它的 port 被占住，自己的 Gateway 還在。
+    engines = pids_named(name, process)
+    assert engines
+    if engine == "vllm":
+        # 監管程序和它的子程序一起結束。
+        engines.append(_supervisor(name))
+    _kill(name, *engines)
+
+    if engine == "vllm":
+        # 新的引擎還沒監聽就結束：原本在執行的 Gateway 在引擎的 port 沒有人監聽時照樣恢復。
+        # T-0014 會改變 restart 失敗後的狀態。
+        set_behaviour(name, "hold-listen")
+        run_held = _start_until_engine_starts(name, "vllm", "restart", *host)
+        try:
+            deadline = time.monotonic() + 30
+            # 印出這一句時紀錄已經寫好，RISU 正在等引擎就緒。
+            while "等待 vllm 就緒" not in run_held.output()[1]:
+                assert run_held.process.poll() is None and time.monotonic() < deadline, run_held.output()
+                time.sleep(0.2)
+            _kill(name, _supervisor(name), *pids_named(name, process))
+            code, out, err = run_held.wait(120)
+        finally:
+            run_held.kill()
+        assert code == 1, out + err
+        assert "原服務狀態已恢復。" in err.splitlines(), out + err
+        report = json.loads(in_host(name, "cat", f"{app}/logs/startup-check.json"))
+        assert (report["kind"], report["outcome"]) == ("vllm", "process_exited"), report
+        assert GATEWAY_PORT in listening_ports(name), out + err
+        clear_behaviour(name, "hold-listen")
+
+    foreign = start_foreign(name, 18080, *marked)
+    held = f"：python3（PID {foreign}）。"
+    turned_away(18080, held, "deploy", *model, stop=chosen)
+    turned_away(18080, held, "switch", *model, stop=chosen)
+    turned_away(18080, held, "restart", stop=())
+    turned_away(18080, held, "verify", stop=())
+
+    # stop 不看 port 被誰占用。
+    run("stop")
+    assert not pids_named(name, "caddy*")
+    in_host(name, "kill", "-0", str(foreign))
+    assert foreign_received(name, 18080) == []
+    end_foreign(name, foreign)
+
+    # root 看不到其他使用者的程序開了什麼。
+    unseen = start_foreign(name, 18081, user="student")
+    turned_away(18081, _NOT_SHOWN, "restart")
+    end_foreign(name, unseen)
+
+    # 監聽的 socket 不是 root 開的：持有它的程序以 root 執行、帶著這個家族的標記，也不是自己的服務。
+    mark = f"RISU_SERVICE={'basalt' if basalt else 'classic'}"
+    foreign = start_foreign(name, 18080, "env", mark, "SOCKET_OWNER=student")
+    turned_away(18080, f"：python3（PID {foreign}）。", "restart")
+
+
+def _start_until_engine_starts(container: str, stand_in: str, *command: str):
+    """開始一個 risu 指令，等到它啟動的引擎記下 started。"""
+    since = clock(container)
+    run = start_risu(*command)
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            if any(e["event"] == "started" and e["time"] > since for e in events(container, stand_in)):
+                return run
+        except subprocess.CalledProcessError:
+            pass  # 第一個引擎啟動之前沒有事件紀錄。
+        if run.process.poll() is not None or time.monotonic() > deadline:
+            run.kill()
+            raise AssertionError(run.output())
+        time.sleep(0.2)
+
+
+def _start_until_file_appears(container: str, path: str, *command: str):
+    """開始一個 risu 指令，等到容器裡出現 path。"""
+    run = start_risu(*command)
+    deadline = time.monotonic() + 90
+    while in_host(container, "sh", "-c", 'test ! -e "$1" || echo there', "sh", path) != b"there\n":
+        if run.process.poll() is not None or time.monotonic() > deadline:
+            run.kill()
+            raise AssertionError(run.output())
+        time.sleep(0.2)
+    return run
+
+
+def _fails_before_the_foreign_hears_anything(container: str, run, port: int, line: str) -> None:
+    """run 以 exit 1 結束並印出 line；占住 port 的外來程序沒有收到任何請求。"""
+    try:
+        code, out, err = run.wait(120)
+    finally:
+        run.kill()
+    assert foreign_received(container, port) == [], out + err
+    assert code == 1, out + err
+    assert f"[ERROR] {line}" in err.splitlines(), out + err
+
+
+def _not_sent(port: int, pid: int) -> str:
+    return f"Port {port} 被別的程式占用：python3（PID {pid}），沒有送出請求。"
+
+
+def _not_started(port: int, pid: int) -> str:
+    return f"Port {port} 仍由 python3（PID {pid}）使用，沒有啟動新的服務。"
+
+
+def test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing(new_host, client_key):
+    # PID 1 是 sleep，不回收子程序。
+    machine = new_host(command=("sh", "-c", "/usr/sbin/sshd -D -e & exec sleep infinity"))
+    name, host = machine.container, ssh_options(machine, client_key)
+    deploy = ("deploy", *host, "--model-path", "/models/local.gguf")
+
+    # 引擎載入模型期間，它的 port 被占住。
+    set_behaviour(name, "hold-listen")
+    run = _start_until_engine_starts(name, "llama-server", *deploy)
+    foreign = start_foreign(name, 18080, body='{"loaded": true}')
+    _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    assert ended_children(name, "llama-server", "bash", "python3", "caddy*") == []
+    end_foreign(name, foreign)
+
+    # Gateway 啟動之前，它的 port 被占住：引擎開始監聽之後才輪到 Gateway。
+    run = _start_until_engine_starts(name, "llama-server", *deploy)
+    foreign = start_foreign(name, 18081, status=401)
+    clear_behaviour(name, "hold-listen")
+    _fails_before_the_foreign_hears_anything(name, run, 18081, _not_started(18081, foreign))
+    assert ended_children(name, "llama-server", "bash", "python3", "caddy*") == []
+
+
+# 放在 /usr/local/bin 的 curl：照樣執行真的 curl。/tmp/swap 存在、Gateway 剛對未帶 Key 的請求回了 401 時
+# （腳本把它當成就緒，接著送帶 Key 的請求），換掉監聽者之後才返回：結束 /tmp/swap 寫的 port 上自己的服務，
+# 讓外來程序占住它。
+_CURL_THAT_SWAPS_THE_LISTENER = r"""out=$(/usr/bin/curl "$@")
+code=$?
+printf '%s' "$out"
+case "$*" in *18081/v1/models*)
+    if [ -e /tmp/swap ] && [ "$out" = 401 ]; then
+        read -r port hex name < /tmp/swap
+        rm /tmp/swap
+        read -r pid _ < "/workspace/basalt-llm/run/$name.pid"
+        kill -KILL "$pid"
+        # 舊的監聽者釋放 port 之後外來程序才綁得上。
+        while grep -q ":$hex [0-9A-F:]* 0A " /proc/net/tcp /proc/net/tcp6; do sleep 0.1; done
+        rm -f "/tmp/foreign-$port.pid" "/tmp/foreign-$port.jsonl"
+        python3 /tmp/foreign_server.py "$port" 401 '{}' >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- &
+        until [ -s "/tmp/foreign-$port.pid" ]; do sleep 0.1; done
+    fi ;;
+esac
+exit $code"""
+
+
+# 放在 /usr/local/bin 的 find：第一次找持有某個 socket 的程序時，先在引擎的記錄寫一行、強制結束引擎，
+# 等它的 port（18080 = 46A0）放開，才照常尋找。
+_FIND_AFTER_THE_ENGINE_ENDED = r"""case "$*" in *socket:*)
+    if mkdir /tmp/find-acted 2>/dev/null; then
+        echo 'engine-last-words' >> /workspace/basalt-llm/logs/basalt.log
+        read -r pid _ < /workspace/basalt-llm/run/basalt.pid
+        kill -KILL "$pid"
+        while grep -q ':46A0 [0-9A-F:]* 0A ' /proc/net/tcp /proc/net/tcp6; do sleep 0.1; done
+    fi ;;
+esac
+exec /usr/bin/find "$@"
+"""
+
+
+def test_a_port_taken_while_basalt_gets_ready_receives_nothing(new_host, client_key):
+    machine = new_host()
+    name, host = machine.container, ssh_options(machine, client_key)
+    deploy = ("deploy", *host, "--engine", "basalt", "--model-path", "/models/local.basalt")
+
+    # 引擎在檢查它的 port 的途中結束：指出它結束了，不說 port 被別的程式占用。
+    install(name, "/usr/local/bin/find", _FIND_AFTER_THE_ENGINE_ENDED)
+    code, out, err = risu(*deploy)
+    in_host(name, "rm", "/usr/local/bin/find")
+    assert code == 1, out + err
+    assert "[ERROR] basalt 啟動後隨即結束。請看 /workspace/basalt-llm/logs/basalt.log" in err.splitlines(), out + err
+    assert "engine-last-words" in err.splitlines(), out + err
+    assert "被別的程式占用" not in err, out + err
+
+    # 引擎載入模型期間，它的 port 被占住。
+    set_behaviour(name, "hold-listen")
+    run = _start_until_engine_starts(name, "basalt", *deploy)
+    foreign = start_foreign(name, 18080, body='{"loaded": true}')
+    _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    end_foreign(name, foreign)
+    clear_behaviour(name, "hold-listen")
+
+    # 把 Caddy 換成開始前先停住的包裝，測試移除 /tmp/caddy-held 才繼續。
+    caddy = "/workspace/basalt-llm/bin/caddy-2.11.9"
+    wait = 'if [ "$1" = run ]; then : > /tmp/caddy-held; while [ -e /tmp/caddy-held ]; do sleep 0.1; done; fi'
+    in_host(name, "mv", caddy, f"{caddy}.real")
+    install(name, caddy, f'{wait}\nexec {caddy}.real "$@"')
+
+    # Gateway 開始監聽之前，它的 port 被占住。
+    run = _start_until_file_appears(name, "/tmp/caddy-held", *deploy)
+    foreign = start_foreign(name, 18081, status=401)
+    in_host(name, "rm", "/tmp/caddy-held")
+    _fails_before_the_foreign_hears_anything(name, run, 18081, _not_sent(18081, foreign))
+    end_foreign(name, foreign)
+
+    # Gateway 開始監聽之前引擎結束了：Gateway 照樣認得出就緒，缺少引擎由之後的檢查指出。
+    run = _start_until_file_appears(name, "/tmp/caddy-held", *deploy)
+    try:
+        _kill(name, *pids_named(name, "basalt"))
+        in_host(name, "rm", "/tmp/caddy-held")
+        code, out, err = run.wait(120)
+    finally:
+        run.kill()
+    assert code == 1, out + err
+    assert "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
+    in_host(name, "mv", "-f", f"{caddy}.real", caddy)
+
+    # Gateway 就緒之後、帶 Key 的請求之前，監聽者換了。外來程序的程式已由前面的 start_foreign 放進容器。
+    install(name, "/usr/local/bin/curl", _CURL_THAT_SWAPS_THE_LISTENER)
+
+    def restart_and_swap(port: int, record: str) -> None:
+        in_host(name, "sh", "-c", 'echo "$@" > /tmp/swap', "sh", str(port), f"{port:04X}", record)
+        run = start_risu("restart", *host)
+        try:
+            code, out, err = run.wait(120)
+        finally:
+            run.kill()
+        pid = int(in_host(name, "cat", f"/tmp/foreign-{port}.pid"))
+        assert foreign_received(name, port) == [], out + err
+        assert code == 1, out + err
+        assert f"[ERROR] {_not_sent(port, pid)}" in err.splitlines(), out + err
+        end_foreign(name, pid)
+
+    restart_and_swap(18081, "caddy")
+    # 引擎換了：經 Gateway 的請求會把 Key 轉給引擎的 port。
+    restart_and_swap(18080, "basalt")
+
+
+_INTERNAL_KEY = "/workspace/student-llm/secrets/vllm-backend.key"
+# 開啟 FIFO 的寫入端：開得起來表示有人正在讀它。之後寫入從 stdin 讀到的內容。
+_WRITE_WHEN_READ = """
+import os, sys, time
+while True:
+    try:
+        fifo = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)
+        break
+    except OSError:
+        time.sleep(0.1)
+print("reading", flush=True)
+os.write(fifo, sys.stdin.buffer.read())
+"""
+
+
+@contextmanager
+def _verify_held_at_the_internal_key(container: str, host: list[str]):
+    """開始 vLLM 的 verify，讓它停在讀取內部金鑰：開始時的檢查已經通過，還沒送出任何請求。
+
+    給出執行中的指令；離開區塊時寫入原來的金鑰，讓它繼續。
+    """
+    key = in_host(container, "cat", _INTERNAL_KEY)
+    in_host(container, "sh", "-c", 'mv "$1" "$1.held" && mkfifo -m 600 "$1"', "sh", _INTERNAL_KEY)
+    command = ["docker", "exec", "-i", container, "timeout", "90", "python3", "-c", _WRITE_WHEN_READ, _INTERNAL_KEY]
+    writer = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    run = start_risu("verify", *host)
+    try:
+        assert writer.stdout.readline() == b"reading\n", run.output()
+        yield run
+        writer.communicate(key, timeout=30)
+    except BaseException:
+        run.kill()
+        raise
+    finally:
+        writer.kill()
+        in_host(container, "mv", "-f", f"{_INTERNAL_KEY}.held", _INTERNAL_KEY)
+
+
+# 放在 /usr/local/bin 的 awk：/tmp/hold 存在時，第一次查 Gateway 的 port（18081 = 46A1）停住，直到測試移除 /tmp/held。
+_AWK_THAT_WAITS = """case "$*" in *port=:46A1*)
+    if [ -e /tmp/hold ]; then
+        mv /tmp/hold /tmp/held
+        while [ -e /tmp/held ]; do sleep 0.1; done
+    fi ;;
+esac
+exec /usr/bin/awk "$@\""""
+
+
+def _supervisor(container: str) -> int:
+    """紀錄裡的 vLLM 監管程序的 PID。"""
+    read = "import json, sys; print(json.load(open(sys.argv[1]))['pid'])"
+    return int(in_host(container, "python3", "-c", read, "/workspace/student-llm/run/vllm.json"))
+
+
+def _kill(container: str, *pids: int) -> None:
+    for pid in pids:
+        send_signal(container, pid, "KILL")
+        wait_until_gone(container, pid)
+
+
+def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, client_key):
+    machine = new_host()
+    name, host = machine.container, ssh_options(machine, client_key)
+
+    def run_to_success(*command: str) -> None:
+        code, out, err = risu(command[0], *host, *command[1:])
+        assert code == 0, (command, out + err)
+
+    def kill_the_engine() -> None:
+        _kill(name, _supervisor(name), *pids_named(name, "vllm"))
+
+    run_to_success("deploy", "--engine", "vllm", "--model-path", "/models/local-transformers")
+
+    # verify 不使用這個共用的暫存檔名：這裡以資料夾占住它。
+    report = "/workspace/student-llm/logs/inference-test.json.tmp"
+    in_host(name, "mkdir", report)
+    run_to_success("verify")
+    in_host(name, "rmdir", report)
+
+    # 服務把帶 Key 的請求轉到別的網址：轉址照跟，Key 不跟著過去。
+    foreign = start_foreign(name, 18099)
+    for redirect in ("models-redirect", "stream-redirect"):
+        set_behaviour(name, redirect, "http://127.0.0.1:18099")
+        earlier = len(foreign_received(name, 18099))
+        code, out, err = risu("verify", *host)
+        asked = foreign_received(name, 18099)[earlier:]
+        assert code == 1 and asked, (redirect, asked, out + err)
+        assert not any(request["authorization"] for request in asked), (redirect, asked)
+        clear_behaviour(name, redirect)
+    end_foreign(name, foreign)
+
+    # 送出內部金鑰之前，引擎換了。
+    with _verify_held_at_the_internal_key(name, host) as run:
+        kill_the_engine()
+        foreign = start_foreign(name, 18080)
+    _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    end_foreign(name, foreign)
+
+    # 送出內部金鑰之前都還在；之後經 Gateway 的請求帶著 Key，這時 Gateway 換了。
+    run_to_success("restart")
+    with _verify_held_at_the_internal_key(name, host) as run:
+        _kill(name, *pids_named(name, "caddy*"))
+        foreign = start_foreign(name, 18081, status=401)
+    _fails_before_the_foreign_hears_anything(name, run, 18081, _not_sent(18081, foreign))
+    end_foreign(name, foreign)
+
+    # 回覆與串流回覆之間 Gateway 換了：回覆還沒送回時 Caddy 收到 SIGTERM，立刻放開 port，做完這個請求才結束。
+    run_to_success("restart")
+    # 回覆停到外來程序就緒、行為檔移除為止；要短於 Caddy 的 grace period（20 秒）。
+    set_behaviour(name, "reply-delay", "held")
+    since = clock(name)
+    run = start_risu("verify", *host)
+    deadline = time.monotonic() + 90
+    while not any(e["event"] == "chat" and e["time"] > since for e in events(name, "vllm")):
+        if run.process.poll() is not None or time.monotonic() > deadline:
+            run.kill()
+            raise AssertionError(run.output())
+        time.sleep(0.2)
+    try:
+        (gateway,) = pids_named(name, "caddy*")
+        send_signal(name, gateway, "TERM")
+        deadline = time.monotonic() + 10
+        while GATEWAY_PORT in listening_ports(name):
+            assert time.monotonic() < deadline, run.output()
+            time.sleep(0.1)
+        foreign = start_foreign(name, 18081, status=401)
+        clear_behaviour(name, "reply-delay")
+    except BaseException:
+        run.kill()
+        raise
+    _fails_before_the_foreign_hears_anything(name, run, 18081, _not_sent(18081, foreign))
+    end_foreign(name, foreign)
+
+    # 沒有人監聽 Gateway 的 port：檢查不通過。
+    wait_until_gone(name, gateway)
+    code, out, err = risu("verify", *host)
+    assert code == 1, out + err
+    assert "[ERROR] Port 18081 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
+
+    # 經 Gateway 的請求會把 Key 轉給引擎：引擎的檢查都通過之後、Gateway 轉送之前，引擎結束了，
+    # 它的 port 沒有人監聽，或由外來程序監聽。
+    install(name, "/usr/local/bin/awk", _AWK_THAT_WAITS)
+    for replaced in (False, True):
+        run_to_success("restart")
+        with _verify_held_at_the_internal_key(name, host) as run:
+            in_host(name, "touch", "/tmp/hold")
+        try:
+            deadline = time.monotonic() + 30
+            while in_host(name, "sh", "-c", "test ! -e /tmp/held || echo held") != b"held\n":
+                assert run.process.poll() is None and time.monotonic() < deadline, run.output()
+                time.sleep(0.2)
+            kill_the_engine()
+            foreign = start_foreign(name, 18080) if replaced else None
+            in_host(name, "rm", "/tmp/held")
+            if not replaced:
+                code, out, err = run.wait(120)
+        except BaseException:
+            run.kill()
+            raise
+        if replaced:
+            _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+        else:
+            assert code == 1, out + err
+            absent = "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。"
+            assert absent in err.splitlines(), out + err

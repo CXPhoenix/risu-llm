@@ -51,7 +51,20 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
         def authorized(self):
             return self.headers.get("Authorization", "") in ["Bearer " + key for key in keys]
 
+        def redirected(self, name):
+            """有行為檔 name 而且請求帶著有效的 Key：回 302 到檔案內容加上原本的路徑。"""
+            target = behaviour(name)
+            if target is None or not self.authorized():
+                return False
+            self.send_response(302)
+            self.send_header("Location", target + self.path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def do_GET(self):
+            if self.path == "/v1/models" and self.redirected("models-redirect"):
+                return
             if self.path == "/health":
                 record(engine, "health", authorization="Authorization" in self.headers)
             if needs_key(self.path) and not self.authorized():
@@ -69,8 +82,14 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
                 return self.reply(404, {})
             stream = bool(json.loads(body).get("stream"))
             record(engine, "chat", stream=stream)
+            if self.redirected("stream-redirect" if stream else "chat-redirect"):
+                return
             delay = behaviour("reply-delay") or (stream and behaviour("stream-delay"))
-            if delay:
+            if delay == "held":
+                # 測試移除行為檔之後才回覆。
+                while behaviour("reply-delay") is not None:
+                    time.sleep(0.1)
+            elif delay:
                 time.sleep(float(delay))
             text = behaviour("reply-text")
             if text is not None:
@@ -88,6 +107,9 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
     # 永遠不開始監聽；SIGTERM 仍照預設結束程序。
     while behaviour("never-listen") is not None:
         signal.pause()
+    # 測試移除行為檔之後才開始監聽。
+    while behaviour("hold-listen") is not None:
+        time.sleep(0.2)
     server = ThreadingHTTPServer((host, port), Handler)
     record(engine, "listening")
     linger = behaviour("linger")

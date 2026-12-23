@@ -173,13 +173,13 @@ def fresh_host_b(ssh_image, client_key, tmp_path_factory):
 
 @pytest.fixture
 def one_host(client_key, tmp_path_factory):
-    """以指定的 image 與 docker run 選項開一個只給一個測試用的主機，測試結束時移除。"""
+    """以指定的 image 與 docker run 選項開一個只給一個測試用的主機，測試結束時移除。command 同 new_host。"""
     started: list[str] = []
 
-    def start(image: str, *docker_options: str) -> SshHost:
+    def start(image: str, *docker_options: str, command: tuple[str, ...] = ()) -> SshHost:
         name = f"risu-test-own-{uuid.uuid4().hex[:8]}"
         started.append(name)
-        _start_container(name, image, client_key, *docker_options)
+        _start_container(name, image, client_key, *docker_options, command=command)
         return _ssh_host(name, tmp_path_factory.mktemp("own"))
 
     yield start

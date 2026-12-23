@@ -89,7 +89,7 @@ export HF_HUB_DISABLE_TELEMETRY=1
 # Python 由 stdin 讀程式：不寫到磁碟，也不匯入目前資料夾裡同名的檔案。
 manager() { printf '%s' "$RISU_PYTHON" | python3 /dev/stdin "$@"; }
 # Refuse unknown listeners before dependency installation or service changes.
-if [[ "$ACTION" != key && "$ACTION" != status ]]; then
+if [[ "$ACTION" != key && "$ACTION" != status && "$ACTION" != stop ]]; then
   manager check
 fi
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
