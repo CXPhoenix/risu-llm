@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import signal
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +33,16 @@ def record(engine, event, **details):
 
 def option(args, name):
     return args[args.index(name) + 1]
+
+
+# 不理會 SIGTERM 的子程序；名稱和引擎不同。
+_WORKER = """
+import ctypes, signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+ctypes.CDLL(None).prctl(15, b"engine-worker")  # PR_SET_NAME
+while True:
+    signal.pause()
+"""
 
 
 def serve(engine, host, port, alias, keys, needs_key, pages):
@@ -104,6 +115,8 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
         def log_message(self, *args):
             pass
 
+    if behaviour("worker") is not None:
+        subprocess.Popen(["/usr/bin/python3", "-c", _WORKER], env={})
     # 永遠不開始監聽；SIGTERM 仍照預設結束程序。
     while behaviour("never-listen") is not None:
         signal.pause()

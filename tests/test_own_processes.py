@@ -69,7 +69,8 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
         assert code == 1, (write_record.__name__, out + err)
         assert "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
         run("stop")
-        # 紀錄還在：不必先清理就能啟動。
+        # 紀錄還在：不必先清理就能啟動。stop 會刪掉紀錄，所以再放一次。
+        write_record()
         run("restart")
         state = in_host(name, "sh", "-c", 'cat /tmp/other.log 2>/dev/null; kill -0 "$1" && echo alive', "sh", other)
         assert state == b"alive\n", (write_record.__name__, state)
@@ -165,17 +166,13 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
     run("deploy", *model)
 
     if engine == "vllm":
-        # 監管程序被強制結束，它的子程序仍在監聽：還是這個部署的服務，但啟動新的引擎之前 port 要是空的。
+        # 監管程序被強制結束，它的子程序仍在監聽：還是這個部署的服務，啟動新的引擎之前先結束它。
         _kill(name, _supervisor(name))
         (child,) = pids_named(name, process)
         run("verify")
-        before = events(name, process)
-        code, out, err = risu("restart", *host)
-        assert code == 1, out + err
-        assert f"[ERROR] Port 18080 仍由 vllm（PID {child}）使用，沒有啟動新的服務。" in err.splitlines(), out + err
-        assert [e for e in events(name, process) if e["event"] == "started"] == [
-            e for e in before if e["event"] == "started"
-        ]
+        run("deploy", *model)
+        (engine_after,) = pids_named(name, process)
+        assert engine_after != child
 
     # 引擎被強制結束，它的 port 被占住，自己的 Gateway 還在。
     engines = pids_named(name, process)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RISU：在 Remote Host 上部署 Basalt（https://github.com/jesdga95/basalt）。
 # 用法：deploy_basalt.sh [deploy|switch|status|verify|restart|stop]
-# 除了 limits，要由 runnable_script() 和 operation.sh、processes.sh 組在一起執行，不能單獨執行。
+# 要由 runnable_script() 和 operation.sh、processes.sh 組在一起執行，不能單獨執行。
 # 設定一律由環境變數傳入；留白代表沿用已保存的設定。
 #   MODEL_SOURCE=local        LOCAL_MODEL_PATH=/abs/model.basalt
 #   MODEL_SOURCE=huggingface  MODEL_REPO=owner/repo  MODEL_FILE=name.basalt  [HF_REVISION=main]
@@ -97,16 +97,14 @@ case "$ACTION" in
   deploy|switch|status|verify|restart|stop|limits) [[ $# -le 1 ]] || fail '此動作不接受額外參數。' ;;
   *) fail '用法：[deploy|switch|status|verify|restart|stop]' ;;
 esac
-# 時間限制（秒）。limit_or <值> <預設>：只接受 1 到 999999；其他（含空字串）一律用預設值，不另外拒絕。
-limit_or() { if [[ "$1" =~ ^[1-9][0-9]{0,5}$ ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+# 時間限制（秒）；limit_or 與停止服務的寬限在 processes.sh。
 LOAD_LIMIT="$(limit_or "${RISU_LOAD_LIMIT_SECONDS:-}" 1800)"
 REPLY_LIMIT="$(limit_or "${RISU_REPLY_LIMIT_SECONDS:-}" 300)"
-ENGINE_GRACE="$(limit_or "${RISU_ENGINE_GRACE_SECONDS:-}" 60)"
-GATEWAY_GRACE="$(limit_or "${RISU_GATEWAY_GRACE_SECONDS:-}" 45)"
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。
 if [[ "$ACTION" == limits ]]; then
   printf '%s\n' "RISU_LOAD_LIMIT_SECONDS=$LOAD_LIMIT" "RISU_REPLY_LIMIT_SECONDS=$REPLY_LIMIT" \
-    "RISU_ENGINE_GRACE_SECONDS=$ENGINE_GRACE" "RISU_GATEWAY_GRACE_SECONDS=$GATEWAY_GRACE"
+    "RISU_ENGINE_GRACE_SECONDS=$(grace_period basalt engine)" \
+    "RISU_GATEWAY_GRACE_SECONDS=$(grace_period basalt gateway)"
   exit 0
 fi
 [[ "$EUID" -eq 0 ]] || fail '請以 root 執行。'
@@ -156,23 +154,12 @@ record_process() {
   printf '%s %s\n' "$2" "${PROCESS_START:-0}" > "$1"
 }
 
-# stop_one <pidfile> <寬限秒數>：送 SIGTERM，寬限時間過後仍在就 SIGKILL。
-stop_one() {
-  local pid start left
-  if running_pid "$1"; then
-    pid=$RUNNING_PID start=$PROCESS_START
-    kill "$pid" 2>/dev/null || true
-    # 每輪至少 0.5 秒，所以寬限時間不會縮短。
-    for (( left = $2 * 2; left > 0; left-- )); do still_running "$pid" "$start" || break; sleep 0.5; done
-    if still_running "$pid" "$start"; then kill -KILL "$pid" 2>/dev/null || true; fi
-  fi
-  # pidfile 在這期間改記了別的 PID（有人寫了新的有效紀錄）就保留，否則刪除。
-  read_record "$1" && [[ "$SERVICE_PID" != "$RUNNING_PID" ]] || rm -f "$1"
-}
-
+# 啟動服務之前與 stop：結束這個家族的 Gateway 與引擎（不論有沒有紀錄），再刪除它們的紀錄。
+# 結束不了或無法判斷時紀錄保留，以 1 結束。
 stop_server() {
-  stop_one "$CADDY_PIDFILE" "$GATEWAY_GRACE"
-  stop_one "$PIDFILE" "$ENGINE_GRACE"
+  end_services basalt gateway engine || exit 1
+  # 刪不掉時 rm 說明系統給的原因，照常繼續。
+  rm -f "$CADDY_PIDFILE" "$PIDFILE" || true
 }
 
 # 對 loopback 的請求一律直連：不讀 ~/.curlrc，也不用環境變數裡的 proxy。這個函式只給 loopback 用，下載不用它。
@@ -207,17 +194,10 @@ health() { loopback_curl -fsS --max-time 5 "http://127.0.0.1:$1/health" 2>/dev/n
 # show_log <記錄檔> <啟動前的大小> <行數>：只摘錄這次啟動寫下的最後幾行。
 show_log() { tail -c "+$(($2 + 1))" "$1" | tail -n "$3" | hide_keys >&2 || true; }
 
-# 把這次操作寫進紀錄，連同之前的服務狀態：沒有保存的設定是 none，其他看引擎與 Gateway。
+# 把這次操作寫進紀錄，連同之前的服務狀態。
 record_start() {
   local word
-  word=$(
-    exec 2>/dev/null
-    [[ -s "$SAVED" ]] || { echo none; exit; }
-    up=0
-    ! running_pid "$PIDFILE" || up=$((up + 1))
-    ! running_pid "$CADDY_PIDFILE" || up=$((up + 1))
-    case $up in 2) echo running ;; 1) echo partly ;; *) echo stopped ;; esac
-  ) || word=unknown
+  word=$(earlier_state basalt "$SAVED" 2>/dev/null) || word=unknown
   risu_record "$word"
 }
 
@@ -232,7 +212,7 @@ fi
 if [[ "$ACTION" == stop ]]; then
   record_start
   stop_server
-  rm -f "$ENGINE_KEY"
+  rm -f "$ENGINE_KEY" || true
   answer '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi

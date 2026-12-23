@@ -167,6 +167,15 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         # 操作被強制結束後，服務仍在，鎖不留在服務上。
         _end_lock_holders(container, services)
         assert pids_named(container, "basalt") == services
+
+        # 還沒監聽、紀錄也不見了的引擎：restart 啟動新的之前先結束它。
+        in_host(container, "mv", "/workspace/basalt-llm/run/basalt.pid", "/tmp/basalt.pid")
+        clear_behaviour(container, "never-listen")
+        code, out, err = start_risu("restart", *host).wait(90)
+        assert code == 0, out + err
+        (engine,) = pids_named(container, "basalt")
+        assert engine not in services
+
         code, out, err = start_risu("stop", *host).wait(60)
         assert code == 0, out + err
         assert not listening_ports(container) & {ENGINE_PORT, GATEWAY_PORT}

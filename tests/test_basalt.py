@@ -265,7 +265,7 @@ while True:
     assert code == 0, out + err
     assert_untouched("restart")
 
-    # 引擎正常執行，紀錄不見了：它仍是這個部署的服務，但啟動新的引擎之前 port 要是空的。
+    # 引擎正常執行，紀錄不見了：它仍是這個部署的服務，啟動新的引擎之前先結束它。
     (engine,) = pids_named(name, "basalt")
 
     def starts() -> int:
@@ -274,18 +274,14 @@ while True:
     before = starts()
     in_host(name, "mv", _ENGINE_PIDFILE, "/tmp/basalt.pid")
     code, out, err = risu("restart", *host)
-    assert code == 1, out + err
-    assert f"[ERROR] Port 18080 仍由 basalt（PID {engine}）使用，沒有啟動新的服務。" in err.splitlines(), out + err
-    assert starts() == before
-    in_host(name, "mv", "/tmp/basalt.pid", _ENGINE_PIDFILE)
-    code, out, err = risu("restart", *host)
     assert code == 0, out + err
+    (new_engine,) = pids_named(name, "basalt")
+    assert new_engine != engine and starts() == before + 1
 
-    # Gateway 的紀錄不見了也一樣：舊的 Gateway 仍占著 port。
+    # Gateway 的紀錄不見了也一樣。
     (gateway,) = pids_named(name, "caddy*")
     in_host(name, "mv", "/workspace/basalt-llm/run/caddy.pid", "/tmp/caddy.pid")
     code, out, err = risu("restart", *host)
-    assert code == 1, out + err
-    held = f"[ERROR] Port 18081 仍由 caddy-2.11.9（PID {gateway}）使用，沒有啟動新的服務。"
-    assert held in err.splitlines(), out + err
-    assert pids_named(name, "caddy*") == [gateway]
+    assert code == 0, out + err
+    (new_gateway,) = pids_named(name, "caddy*")
+    assert new_gateway != gateway

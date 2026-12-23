@@ -1,10 +1,10 @@
-# RISU：回答「紀錄裡的服務是否仍在執行」與「誰在監聽這個 port」，llama.cpp、vLLM 與 Basalt 共用。
+# RISU：回答「紀錄裡的服務是否仍在執行」與「誰在監聽這個 port」，列出並結束服務程序；llama.cpp、vLLM 與 Basalt 共用。
 # 只定義函式，不執行任何事；deploy.py 把本檔組在部署腳本之前。
 # 這裡不用 here-document 與 here-string，不寫檔案，也不用 Python：磁碟滿或沒有系統 python3 時 status 與 stop 也要能用。
 
 # process_start <pid>：0 在執行，1 已經結束，2 程序還在但讀不到狀態。
 # PROCESS_DIR 是讀它的環境與參數的目錄；PROCESS_START 是啟動時間，已結束而尚未回收的程序也填上。
-# PROCESS_PARENT 是父程序的 PID。
+# PROCESS_PARENT 是父程序的 PID，PROCESS_SESSION 是 session 的 ID。
 process_start() {
   local -a lines fields
   local stat
@@ -16,8 +16,8 @@ process_start() {
   # 程式名稱可能含空白、括號與換行：併成一行，取最後一個 ") " 之後的欄位（全是狀態字母與數字）。
   stat="${lines[*]}"
   fields=(${stat##*\) })
-  # fields[0] 是狀態，fields[1] 是父程序，fields[17] 是執行緒數，fields[19] 是啟動時間。
-  PROCESS_PARENT=${fields[1]} PROCESS_START=${fields[19]}
+  # fields[0] 是狀態，fields[1] 是父程序，fields[3] 是 session，fields[17] 是執行緒數，fields[19] 是啟動時間。
+  PROCESS_PARENT=${fields[1]} PROCESS_SESSION=${fields[3]} PROCESS_START=${fields[19]}
   # Z、X 只表示主執行緒結束；還有其他執行緒時，port 與記憶體尚未釋放，不算結束。
   [[ "${fields[0]}" == [ZXx] ]] || return 0
   (( fields[17] > 1 )) || return 1
@@ -213,4 +213,182 @@ check_ports() {
     printf 'RISU-FACT\tport\t%s\t%s\t%s\t%s\n' "$port" "$HOLDER" "$PROGRAM" "$gateway"
     return 1
   done
+}
+
+# limit_or <值> <預設>：只接受 1 到 999999；其他（含空字串）一律用預設值，不另外拒絕。
+limit_or() { if [[ "$1" =~ ^[1-9][0-9]{0,5}$ ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+
+# grace_period <classic|basalt> <gateway|engine>：停止服務的寬限秒數，只在這裡定義。
+grace_period() {
+  case $1.$2 in
+    *.gateway) limit_or "${RISU_GATEWAY_GRACE_SECONDS:-}" 45 ;;
+    basalt.*) limit_or "${RISU_ENGINE_GRACE_SECONDS:-}" 60 ;;
+    *) limit_or "${RISU_ENGINE_GRACE_SECONDS:-}" 45 ;;
+  esac
+}
+
+# program_of <pid>：PROGRAM 是程式名稱；SERVICE_KIND 是 gateway（名稱以 caddy 或 nginx 開頭）或 engine。
+program_of() {
+  local -a name=()
+  { mapfile -t name < "/proc/$1/comm"; } 2>/dev/null || true
+  PROGRAM=${name[*]-} PROGRAM=${PROGRAM//$'\t'/ } SERVICE_KIND=engine
+  [[ $PROGRAM != caddy* && $PROGRAM != nginx* ]] || SERVICE_KIND=gateway
+}
+
+# list_services <家族>：把這個家族現在的服務程序併進呼叫端的 MEMBERS（PID → 啟動時間），已經列入的不拿掉。
+# 服務程序是紀錄指著的、帶這個家族標記的（父程序不在也算），以及它們的子孫；和本腳本同一個 session 的程序與
+# 本腳本的祖先永遠不算。無法判斷的放進呼叫端的 UNKNOWN（PID → 類）；grep 不能執行時是 UNKNOWN[0]。
+list_services() {
+  local family=$1 records='/workspace/student-llm/run/*.json' file found pid up rc added=1
+  local -a start=() parent=() session=() environment=() own=()
+  [[ $family != basalt ]] || records='/workspace/basalt-llm/run/*.pid'
+  for file in /proc/[0-9]*; do
+    pid=${file#/proc/} rc=0
+    process_start "$pid" || rc=$?
+    (( rc != 1 )) || continue
+    environment+=("$PROCESS_DIR/environ")
+    (( rc == 0 )) || continue
+    start[pid]=$PROCESS_START parent[pid]=$PROCESS_PARENT session[pid]=$PROCESS_SESSION
+  done
+  pid=$$
+  while (( pid > 0 )); do own[pid]=1; pid=${parent[pid]:-0}; done
+  for pid in "${!start[@]}"; do
+    [[ ${session[pid]} != "${session[$$]-}" ]] || own[pid]=1
+  done
+  for file in $records; do
+    rc=0
+    recorded_service "$family" "$file" || rc=$?
+    (( rc != 1 )) && [[ -z ${own[SERVICE_PID]-} ]] || continue
+    if (( rc == 0 )); then
+      MEMBERS[SERVICE_PID]=$PROCESS_START
+    else
+      program_of "$SERVICE_PID"; UNKNOWN[SERVICE_PID]=$SERVICE_KIND
+    fi
+  done
+  # 所有程序的環境一次看完。讀不到的讓 grep 以 2 結束，照樣列出相符的。
+  rc=0
+  found=$(grep -lsz -- "^RISU_SERVICE=$family\$" "${environment[@]}" 2>/dev/null) || rc=$?
+  (( rc < 3 )) || UNKNOWN[0]=$rc
+  for file in $found; do
+    PROCESS_DIR=${file%/environ} pid=${file#/proc/} pid=${pid%%/*}
+    [[ -z ${own[pid]-} ]] && root_process && [[ $PROCESS_DIR/ns/pid -ef /proc/self/ns/pid ]] || continue
+    if [[ -n ${start[pid]-} ]]; then
+      MEMBERS[pid]=${start[pid]}
+    else
+      program_of "$pid"; UNKNOWN[pid]=$SERVICE_KIND
+    fi
+  done
+  while (( added )); do
+    added=0
+    for pid in "${!start[@]}"; do
+      up=${parent[pid]}
+      [[ -z ${own[pid]-} && ${MEMBERS[pid]-} != "${start[pid]}" && -n ${MEMBERS[up]-} ]] || continue
+      [[ ${MEMBERS[up]} == "${start[up]-}" ]] || continue
+      MEMBERS[pid]=${start[pid]} added=1
+    done
+  done
+  for pid in "${!MEMBERS[@]}"; do unset "UNKNOWN[$pid]"; done
+}
+
+# running_members <類>：MEMBERS 裡這一類還沒結束的，放進呼叫端的 alive（PID → 父程序）。
+# 讀不到狀態的不算結束，父程序記 0。
+running_members() {
+  local pid rc
+  alive=()
+  for pid in "${!MEMBERS[@]}"; do
+    rc=0
+    same_process "$pid" "${MEMBERS[pid]}" || rc=$?
+    (( rc != 1 )) || continue
+    program_of "$pid"
+    [[ $SERVICE_KIND == "$1" ]] || continue
+    if (( rc == 0 )); then alive[pid]=$PROCESS_PARENT; else alive[pid]=0; fi
+  done
+}
+
+# named <PID>…：每個是「程式（PID n）」，以頓號分隔。
+named() {
+  local pid text=''
+  for pid; do program_of "$pid"; text+="${text:+、}$PROGRAM（PID $pid）"; done
+  printf '%s' "$text"
+}
+
+# end_kind <家族> <類>：結束這一類的服務程序。最上層的先收到 SIGTERM，它結束後還在的子程序再直接送；
+# 寬限時間整組共用，到了就對每個還在的送 SIGKILL，最多再等 10 秒；都不在之後再列一次，抓途中新增的。
+# 仍在的放進呼叫端的 left，讀不到狀態的放進 UNKNOWN。
+end_kind() {
+  local family=$1 kind=$2 label=' Gateway' grace ticks pid rc
+  local -a alive=() asked=()
+  [[ $kind == gateway ]] || label='引擎'
+  grace=$(grace_period "$family" "$kind")
+  # 每輪至少 0.2 秒，所以寬限時間不會縮短。
+  for (( ticks = 0; ; ticks++ )); do
+    running_members "$kind"
+    # 強制結束之前也再列一次，寬限期間新增的子程序才會一起結束。
+    if (( ! ${#alive[@]} || ticks == grace * 5 )); then
+      list_services "$family"
+      running_members "$kind"
+      (( ${#alive[@]} )) || return 0
+    fi
+    (( ticks < grace * 5 + 50 )) || break
+    (( ticks )) || echo "正在停止$label：$(named "${!alive[@]}")，最多等 $grace 秒。" >&2
+    (( ticks != grace * 5 )) || echo "$grace 秒後仍在執行，強制結束：$(named "${!alive[@]}")。" >&2
+    for pid in "${!alive[@]}"; do
+      # 送訊號之前確認仍是同一個程序。
+      if (( ticks >= grace * 5 )); then
+        ! same_process "$pid" "${MEMBERS[pid]}" || kill -KILL "$pid" 2>/dev/null || true
+      elif [[ -z ${asked[pid]-} && -z ${alive[alive[pid]]-} ]]; then
+        asked[pid]=1
+        ! same_process "$pid" "${MEMBERS[pid]}" || kill "$pid" 2>/dev/null || true
+      fi
+    done
+    sleep 0.2
+  done
+  for pid in "${!alive[@]}"; do
+    rc=0
+    same_process "$pid" "${MEMBERS[pid]}" || rc=$?
+    case $rc in 0) left+=("$pid") ;; 2) UNKNOWN[pid]=$kind ;; esac
+  done
+}
+
+# end_services <家族> <gateway|engine>…：依序結束這些類的服務程序；前一類結束不了時後面的照樣處理。
+# 0 都結束了，1 仍有程序在，2 無法判斷。原因寫到 stderr。
+end_services() {
+  local family=$1 kind pid rc=0
+  # 途中不丟掉列過的程序：父程序結束後，沒有標記的子程序只剩這份清單認得。
+  local -a MEMBERS=() UNKNOWN=() left=()
+  shift
+  list_services "$family"
+  for kind; do end_kind "$family" "$kind"; done
+  if (( ${#left[@]} )); then
+    echo "[ERROR] 強制結束後 10 秒仍在執行：$(named "${left[@]}")。" >&2
+    rc=1
+  fi
+  for kind; do
+    for pid in "${!UNKNOWN[@]}"; do
+      [[ ${UNKNOWN[pid]} == "$kind" ]] || continue
+      # 之後已經結束的不算。
+      kill -0 "$pid" 2>/dev/null || continue
+      echo "[ERROR] 讀不到程序 $pid 的狀態；服務可能仍在執行，紀錄已保留。" >&2
+      return 2
+    done
+  done
+  if [[ -n ${UNKNOWN[0]-} ]]; then
+    echo "[ERROR] 不能執行 grep（exit ${UNKNOWN[0]}），無法判斷服務是否仍在執行；紀錄已保留。" >&2
+    return 2
+  fi
+  return "$rc"
+}
+
+# earlier_state <家族> <保存的設定檔>：操作紀錄的 earlier，是 none、running、partly、stopped 或 unknown。
+earlier_state() {
+  local up=''
+  local -a MEMBERS=() UNKNOWN=() alive=()
+  [[ -s $2 ]] || { echo none; return; }
+  list_services "$1"
+  (( ! ${#UNKNOWN[@]} )) || { echo unknown; return; }
+  running_members gateway
+  (( ! ${#alive[@]} )) || up+=x
+  running_members engine
+  (( ! ${#alive[@]} )) || up+=x
+  case $up in xx) echo running ;; x) echo partly ;; *) echo stopped ;; esac
 }

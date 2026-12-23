@@ -1,11 +1,10 @@
 import os
 import re
 
+# 停止服務的寬限定義在 processes.sh。
 DEFAULTS = {
     "RISU_LOAD_LIMIT_SECONDS": 900,
     "RISU_REPLY_LIMIT_SECONDS": 300,
-    "RISU_ENGINE_GRACE_SECONDS": 45,
-    "RISU_GATEWAY_GRACE_SECONDS": 45,
     "RISU_VLLM_WORKER_GRACE_SECONDS": 20,
 }
 
