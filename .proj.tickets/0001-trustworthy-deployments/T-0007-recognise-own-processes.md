@@ -2,7 +2,7 @@
 id: T-0007
 title: "RISU recognises its own processes and refuses foreign ones"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0005]
 ---
 
@@ -203,3 +203,43 @@ already done. One rule of the design and two details of the table change:
 - The test that makes a process unreadable covers its environment and its arguments; its assertions stay.
 
 `prepare` now ends in the same way as an operation, so `test_prepare.py` is among the affected tests.
+
+### 2026-12-24 — implementation and coverage report table (stage 5)
+
+Records and mark in 6c06d99, refusals in 5c696b1, checks before requests and starts in d27d6cc, ended child processes and the
+rest in 979e8f4. The shared test helpers were moved first, in 59518c1. The one full run with coverage numbers is the final
+gate.
+
+| Row | Test | Criterion | Seen red by | Not covered, and why |
+|---|---|---|---|---|
+| 1 | `test_own_processes.py::test_a_foreign_process_on_a_port_is_named_and_left_alone`, Basalt and vLLM | AC-39, AC-47; "Settled" 3, 13 | no check; the check after the record of the operation; `stop` checking too; family, PID namespace or own Gateway not looked at | llama.cpp, which begins like vLLM; a table of listeners that is not readable |
+| 2 | `…::test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing`, `…::test_a_port_taken_while_basalt_gets_ready_receives_nothing` | AC-47; "Settled" 11 | the requests of the engine and of the Gateway check without a look at the listener | the engine port looked at again while the Gateway of Basalt gets ready |
+| 3 | the Basalt test of row 2 | AC-47; "Settled" 10 | the request with the key without its check; only the Gateway port looked at | the last request, without a key: tried once, not kept |
+| 4 | `…::test_a_listener_replaced_during_a_vllm_verify_receives_nothing` | AC-47; "Settled" 10 | each of: no check in `request()`; requests to the Gateway left out; only the Gateway port looked at; the streamed request left out; no listener accepted | llama.cpp: same functions |
+| 5 | `test_basalt.py::test_an_unusable_process_record_never_reaches_another_process`; `test_own_processes.py::test_a_record_that_points_at_another_process_never_reaches_it` | AC-38; "Settled" 5 | the start time not compared; a damaged record as an error; an unreadable environment taken for "cannot tell" | `deploy` and `switch`, which read the record like `restart` |
+| 6 | the vLLM case of row 1; the Basalt test of row 5 | AC-39; "Settled" 3, 4 | vLLM started without the mark; no look at the port before a start | |
+| 7 | `test_basalt.py::test_stop_waits_until_an_engine_that_is_still_ending_has_ended` | "Settled" 6 | the main thread alone looked at | llama.cpp and vLLM: shared function |
+| 8 | the llama.cpp test of row 2; `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space` | "Settled" 9 | children not collected; the former way of waiting, on Ubuntu 20.04 | |
+| 9 | `test_secrets.py::test_keys_reach_only_their_recipients`, 3 engines | "Settled" 3 | no mark; vLLM without `SPT_NOENV` | |
+| 10 | the test of row 4 | "Settled" 12 | one temporary name for all | two `verify` at the same moment |
+| 11 | `test_parse.py::test_a_port_that_another_program_holds_is_reported` | AC-39 | the line not understood | |
+| 12 | `test_v010.py`, 3 engines, unchanged | ticket, criterion 4; "Settled" 2, 7, 8 | parent processes not looked at (vLLM); the arguments of v0.1.0 not known (all three) | |
+
+Added by the master during stage 5: the API Key is not passed on with a redirect. The test of row 4 covers `request()` and
+`verify_stream()`, `test_basalt.py::test_a_local_model_is_verified_and_reached_through_a_tunnel_until_ctrl_c` the Basalt
+script; each was seen red. Also covered beyond the table: a process that is ending and shows no arguments still counts as
+running, and `stop` of llama.cpp keeps everything when it cannot tell.
+
+Affected tests on 979e8f4, Windows, `-n 2` each, exit 0 each, no warnings: `test_own_processes`, `test_own_scripts`,
+`test_basalt`, `test_secrets` 22 passed; `test_one_operation`, `test_prepare`, `test_deployment` 13 passed (these two on the
+same content before the commit); `test_v010`, `test_shortened_limits`, `test_limits`, `test_parse`, `test_cli` 59 passed;
+`test_key`, `test_remote_text`, `test_remote_script`, `test_core`, `test_terminal`, `test_transport`, `test_exec_record` 147
+passed.
+
+New: 6 container cases and 1 without a container, 6 containers. That is one container more than planned: row 5 for llama.cpp
+has a host of its own, so that it does not depend on row 4. Existing tests extended: 5; no assertion was removed or relaxed.
+
+Tried by hand, not kept: the functions of `processes.sh` on Bash 5.0 and 4.4.
+
+Not covered by any test: a host that hides its table of listeners, or has no IPv6; ARM64; Nginx; real engines and a real host
+with this version.
