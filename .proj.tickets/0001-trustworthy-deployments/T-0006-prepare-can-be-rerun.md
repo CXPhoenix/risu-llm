@@ -253,8 +253,11 @@ others, which are matters of taste, false positives, accepted design, or states 
   `switch` and `deploy` are refused before they stop a service; the same `prepare` again repairs it.
 - After a restart of the Remote Host during a compilation: delete `/workspace/linux-server-build/src` and run `prepare`
   again. During the installation of system packages: do what `apt-get` says.
-- A source or tool folder without the mark of RISU is refused with its name; delete it when it is not needed. An interruption
-  while an unfinished folder is made or removed can lead there.
+- When `git` was ended by force while it brought an existing source folder up to date, it names a file ending in `.lock`:
+  delete that file and run `prepare` again. A source folder that v0.1.0 left in the middle of the checkout is not
+  completed, as before: delete `/workspace/linux-server-build/src`.
+- A source or tool folder without the mark of RISU is refused with its name; delete it when it is not needed. An
+  interruption at the moment at which the tool folder is made or removed can lead there.
 - `prepare` keeps complete downloads only; it does not continue a partly downloaded file.
 - When stderr cannot be written either, the exit status is 120.
 
@@ -306,6 +309,25 @@ corrections, made in the commit of this entry:
 
 Not changed, as decided by the master: the careful wording for read-only commands when output cannot be written, and a
 command that has neither stdout nor a stderr that can be written.
+
+Affected tests, exit 0 each: `test_prepare` 3 passed on Windows and on Ubuntu 24.04 in WSL; the record of the scripts 2
+passed.
+
+### 2026-12-23 — review committee, round 2
+
+On 24910fa one of the three models agreed after changes; the master ordered this correction, made in the commit of this
+entry. It replaces what round 1 changed about the source folder, and design item 6 as far as the source is concerned:
+
+- `prepare --from-source` no longer removes an existing source folder in any case. Without one, the source is fetched into
+  `llama.cpp-<ref>.tmp`, which only RISU uses, and gets its name when it is complete; an interruption leaves only the
+  folder with `.tmp`, which is made anew. An existing folder is checked as before (mark, state readable, no changes)
+  and then brought to the pinned version again, as on `main`.
+- Checked first with git 2.43 and 2.25: a renamed folder keeps no trace of its earlier name, and the build folder is created
+  after the renaming; an existing complete folder can be brought up to date again after SIGTERM during the fetch or the
+  checkout; after SIGKILL a `.lock` file can stay (known limit). A folder that v0.1.0 left during the fetch is
+  completed; one that it left during the checkout is not (known limit, unchanged).
+- Test: a branch without a commit and a change of its own in the source stay, and so does the built `llama-server`, with
+  a working `git` (seen red before the correction) and when `git` fails.
 
 Affected tests, exit 0 each: `test_prepare` 3 passed on Windows and on Ubuntu 24.04 in WSL; the record of the scripts 2
 passed.

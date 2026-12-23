@@ -152,24 +152,23 @@ fi
 printf 'CMake: %s (%s)\n' "$SELECTED_CMAKE_VERSION" "$CMAKE_BIN"
 
 SOURCE_DIR="$PREP/src/llama.cpp-$LLAMA_CPP_REF"
-# 以 1 結束是還沒有 commit，也就是沒有取完：受管理的刪掉重抓。git 本身失敗是 128，不刪，由下面讀狀態時停下。
-source_head=0
-[[ ! -d "$SOURCE_DIR/.git" ]] || git --git-dir="$SOURCE_DIR/.git" rev-parse -q --verify HEAD >/dev/null || source_head=$?
-if [[ -f "$SOURCE_DIR/.classroom-owned" && "$source_head" == 1 ]]; then
-  rm -rf "$SOURCE_DIR"
-fi
+FETCH_DIR="$SOURCE_DIR"
 if [[ -e "$SOURCE_DIR" ]]; then
   [[ -f "$SOURCE_DIR/.classroom-owned" && -d "$SOURCE_DIR/.git" ]] || fail "來源資料夾沒有 RISU 的記號或不完整：$SOURCE_DIR。不需要它的話，刪除後再執行一次。"
   source_changes="$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" || fail "讀不到來源的狀態：$SOURCE_DIR"
   [[ -z "$source_changes" ]] || fail "來源已有修改：$SOURCE_DIR。請使用另一個 WORKSPACE／LLAMA_CPP_REF。"
 else
-  mkdir "$SOURCE_DIR"
-  touch "$SOURCE_DIR/.classroom-owned"
-  git -C "$SOURCE_DIR" init -q
-  git -C "$SOURCE_DIR" remote add origin https://github.com/ggml-org/llama.cpp.git
-  git -C "$SOURCE_DIR" fetch --depth 1 origin "$LLAMA_CPP_REF"
-  git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
+  # 取完才改成正式的名稱；中斷只會留下 .tmp，下次重做。
+  FETCH_DIR="$SOURCE_DIR.tmp"
+  rm -rf "$FETCH_DIR"
+  mkdir "$FETCH_DIR"
+  git -C "$FETCH_DIR" init -q
+  git -C "$FETCH_DIR" remote add origin https://github.com/ggml-org/llama.cpp.git
+  touch "$FETCH_DIR/.classroom-owned"
 fi
+git -C "$FETCH_DIR" fetch --depth 1 origin "$LLAMA_CPP_REF"
+git -C "$FETCH_DIR" checkout --detach FETCH_HEAD
+[[ "$FETCH_DIR" == "$SOURCE_DIR" ]] || mv "$FETCH_DIR" "$SOURCE_DIR"
 printf 'CPU: %s; CUDA Toolkit: %s; CUDA architectures: %s\n' "$ARCH" "$CUDA_VERSION" "$CUDA_ARCHITECTURES"
 "$CMAKE_BIN" -S "$SOURCE_DIR" -B "$SOURCE_DIR/build" \
   -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_NATIVE=ON \

@@ -395,22 +395,21 @@ def test_an_interrupted_build_from_source_can_be_run_again(one_host, ssh_image_g
     server = f"{_BUILD}/src/llama.cpp-b12864/build/bin/llama-server"
     assert f"[通過] llama-server（llama-server）：{server}" in out.splitlines(), out
 
-    # 讀不到原始碼的狀態時停下：老師自己的修改與建好的 llama-server 都留著，建置不往下做。
+    # 老師在原始碼裡開了還沒有 commit 的 branch 並修改：建置停下，修改與建好的 llama-server 都留著。
     source_dir = f"{_BUILD}/src/llama.cpp-b12864"
     built = in_host(container, "stat", "-c", "%i", _ENV_FILE)
-    in_host(container, "git", "-C", source_dir, "checkout", "-q", "-b", "mine")
+    in_host(container, "git", "-C", source_dir, "checkout", "-q", "--orphan", "mine")
     _write(container, f"{source_dir}/ggml.c", b"mine\n")
-    _write(container, "/root/.gitconfig", b"[broken\n")
 
-    def stops_at_the_source() -> None:
+    def stops_at_the_source(reason: str) -> None:
         code, out, err = risu("prepare", *host, *source)
         assert code == 1, out + err
         assert in_host(container, "cat", f"{source_dir}/ggml.c") == b"mine\n"
+        in_host(container, "test", "-x", f"{source_dir}/build/bin/llama-server")
         assert in_host(container, "stat", "-c", "%i", _ENV_FILE) == built
-        assert f"讀不到來源的狀態：{source_dir}" in err, err
+        assert f"{reason}：{source_dir}" in err, err
 
-    stops_at_the_source()
-    in_host(container, "test", "-x", f"{source_dir}/build/bin/llama-server")
-    # 清掉 build 想重新編譯時也一樣。
-    in_host(container, "rm", "-r", f"{source_dir}/build")
-    stops_at_the_source()
+    stops_at_the_source("來源已有修改")
+    # git 本身失敗、讀不到狀態時也一樣。
+    _write(container, "/root/.gitconfig", b"[broken\n")
+    stops_at_the_source("讀不到來源的狀態")
