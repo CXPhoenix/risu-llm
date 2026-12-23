@@ -2,7 +2,7 @@
 id: T-0005
 title: "One operation at a time per Remote Host"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0004]
 ---
 
@@ -170,3 +170,29 @@ To be kept in mind, agreed with the master for T-0006, without a larger scope:
   `prepare --from-source` once and sees it stop at its own check of the host.
 - The general message after Ctrl+C names `risu status`; the one for `prepare` comes with T-0006.
 - The number of values of `busy` is not written down in more places than needed: T-0006 adds one.
+
+### 2026-12-23 — implementation and coverage report table (stage 5)
+
+Row 1 in 0ec0dbb, rows 2 to 4 in be5a1e8, rows 5 to 9 in 767963c, rows 10 to 12 in the commit of this entry. Affected
+tests on that tree, two halves at the same time with `-n 2` each on Windows: 23 passed in 302 s and 193 passed in 594 s.
+The one full run with coverage numbers is the final gate.
+
+| Row | Test | Criterion | Seen red by | Not covered, and why |
+|---|---|---|---|---|
+| 1 | `test_one_operation.py::test_a_first_deploy_in_progress_keeps_other_operations_out` | AC-33, AC-34; "Settled" 2, 6, 7, 10 | RISU's lock not taken; the locks of v0.1.0 not taken | vLLM, which takes the same way as llama.cpp |
+| 2 | `…::test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended` | AC-33, AC-34 | services started with the lock | |
+| 3 | `…::test_a_prepare_in_progress_keeps_operations_out` | AC-33; "Settled" 5 | `prepare` takes no lock | what `prepare` installs; `prepare_vllm.sh`, which is sent in the same way |
+| 4 | `…::test_an_operation_of_v010_in_progress_keeps_operations_out`, both families | AC-33 (last part); "Settled" 8 | the locks of v0.1.0 not looked at | an operation of v0.1.0 on an existing Deployment |
+| 5 | `…::test_a_host_without_flock_only_reports_and_stops`; llama.cpp in the test of row 6 | AC-33 (cannot enforce); "Settled" 4 | going on without the lock; a check of its own in the classic script | a file system without locks: tried once by hand, not kept |
+| 6 | `…::test_llama_cpp_verify_stop_and_an_ended_restart` | section 6, row 3 | `verify` keeps the lock | `status` and `key`, which look in the same way |
+| 7 | `…::test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded` | "Settled" 3 | output not passed through | llama.cpp and vLLM: shared code |
+| 8 | the tests of rows 6 and 7 | "Settled" 1, 12 | recording with Python; an ended Bash and an ended Python recorded as an outcome | `outcome=failed`, `earlier=partly` and `unknown` |
+| 9 | `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space`, 2 cases | "Settled" 11 | a failed record ends `stop`; a failed record does not end `restart` | |
+| 10 | `test_deployment.py`, 3 engines | "Settled" 9 | `status` of Basalt on stderr | the completion message of `prepare` |
+| 11 | `test_parse.py::test_a_fact_in_the_output_is_read_once_its_line_is_complete` | "Settled" 2 | parsing before the line is complete | |
+| 12 | `test_v010.py`, 3 engines, unchanged | ticket, criterion 3 | | |
+
+New: 6 container tests and 1 without a container, 7 containers; 2 existing tests extended. One more container than
+planned, so that rows 5 and 7 are separate tests. No existing assertion was changed.
+
+Not covered by any test: the messages after Ctrl+C; ARM64; real engines; a real host.

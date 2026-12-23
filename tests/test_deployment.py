@@ -8,8 +8,15 @@ import pytest
 from probes import (
     ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, shows_no_key,
 )
-from risu_cli import risu, ssh_options
+from risu_cli import command_words, risu, ssh_options
 from stand_ins import models
+
+
+def _assert_answer(out: str, *expected: str) -> None:
+    """stdout 逐行等於 expected；{pid} 的位置是任一 PID。"""
+    patterns = [re.escape(line).replace(re.escape("{pid}"), r"\d+") for line in expected]
+    lines = out.splitlines()
+    assert len(lines) == len(patterns) and all(map(re.fullmatch, patterns, lines)), out
 
 
 @pytest.mark.parametrize(
@@ -30,12 +37,56 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     code, out, err = risu("preflight", *host, "--engine", engine)
     assert code == 0, out + err
 
+    if engine == "basalt":
+        passed = "本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。"
+        deployed = [passed, "Base URL（經 risu tunnel）：http://127.0.0.1:18081/v1　模型名稱：class-llm"]
+        progress = "啟動 basalt serve（loopback port 18080，模型 class-llm）…"
+    else:
+        passed = "本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。"
+        deployed = [
+            "",
+            f"部署完成；Model：class-llm；引擎：{engine}；Gateway：caddy",
+            "本機 Base URL：http://127.0.0.1:18081/v1",
+            *(["vLLM 後端日誌：/workspace/student-llm/logs/vllm.log"] if engine == "vllm" else []),
+            "請將已驗證的 HTTPS 入口轉送至 Gateway HTTP 18081；後端不對外公開。"
+            "若用雲端入口，取消互動式登入頁，複製實際 HTTPS 網址並加 /v1。",
+            "Backend 18080 保持不公開。沒有 RPS/RPM 限流；硬體與槽位仍有限。",
+            "Cantus 學生端 .env：OPENAI_BASE_URL 填已驗證的公開 HTTPS 網址；",
+            "  OPENAI_MODEL=class-llm；OPENAI_API_KEY 填各人自己的 Key。",
+            "服務管理（在自己的電腦執行）：risu status|restart|stop|verify <主機>",
+            "Gateway 設定：/workspace/student-llm/caddy/Caddyfile（含金鑰，不要分享）",
+            "API Key 檔案：/workspace/student-llm/secrets/api-key.txt（內容不顯示）",
+        ]
+        progress = "已驗證 1 把金鑰與公開路由，執行一次短推論……"
+    host_words = shlex.join(command_words(machine, client_key, "key")[1:])
+
     code, out, err = risu("deploy", *host, "--engine", engine, *source)
     assert code == 0, out + err
     printed, completion = out + err, out
+    _assert_answer(
+        out,
+        *deployed,
+        "",
+        f"完成。要顯示 API Key：risu key {host_words} --engine {engine}",
+        f"在自己的電腦使用：risu tunnel {host_words}",
+        "Base URL 為 http://127.0.0.1:18081/v1",
+    )
+    assert progress in err.splitlines() and progress not in out, err
 
     code, out, err = risu("status", *host)
     assert code == 0, out + err
+    if engine == "basalt":
+        services = ["basalt: running PID {pid}", "caddy: running PID {pid}"]
+        engine_line = "推論引擎：basalt（/opt/basalt）"
+    else:
+        services = [
+            "llama: running PID {pid}" if engine == "llama.cpp" else "llama: stopped",
+            "vllm: running PID {pid}" if engine == "vllm" else "vllm: stopped",
+            "nginx: stopped",
+            "caddy: running PID {pid}",
+        ]
+        engine_line = f"推論引擎：{engine}"
+    _assert_answer(out, *services, "模型：class-llm", engine_line, "Gateway：caddy；公開 Port：18081；Backend：18080")
     # 要引擎自己那一行的明確狀態：「not running」、「stopped」與只有 Gateway 在執行都不算。
     assert re.search(rf"^{process}: running\b", out + err, re.MULTILINE), out + err
     printed += out + err
@@ -43,6 +94,14 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     code, out, err = risu("preflight", *host, "--engine", engine)
     assert code == 0, out + err
     printed += out + err
+
+    code, out, err = risu("verify", *host)
+    assert code == 0, out + err
+    printed += out + err
+    _assert_answer(out, passed)
+    if engine != "basalt":
+        # Basalt 的 verify 沒有進度訊息。
+        assert progress in err.splitlines() and progress not in out, err
 
     code, out, err = risu("key", *host)
     assert code == 0, err
@@ -74,6 +133,7 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
 
     code, out, err = risu("stop", *host)
     assert code == 0, out + err
+    _assert_answer(out, "本腳本管理的服務已停止；模型、設定與金鑰均保留。")
     assert shows_no_key(out + err, *secrets), out + err
     assert not listening_ports(name) & {ENGINE_PORT, GATEWAY_PORT}
 

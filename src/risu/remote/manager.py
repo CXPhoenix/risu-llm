@@ -59,6 +59,11 @@ def shown(message):
 
 
 def say(message):
+    print(shown(message), file=sys.stderr, flush=True)
+
+
+def answer(message):
+    """指令的答案寫到 stdout；進度、警告與其他訊息用 say。"""
     print(shown(message), flush=True)
 
 
@@ -1305,26 +1310,26 @@ def clean_env():
 
 
 def announce(conf, rows):
-    say('')
-    say(f"部署完成；Model：{conf['name']}；引擎：{conf.get('engine', 'llama.cpp')}；Gateway：{conf['gateway_kind']}")
-    say(f"本機 Base URL：http://127.0.0.1:{conf['public_port']}/v1")
+    answer('')
+    answer(f"部署完成；Model：{conf['name']}；引擎：{conf.get('engine', 'llama.cpp')}；Gateway：{conf['gateway_kind']}")
+    answer(f"本機 Base URL：http://127.0.0.1:{conf['public_port']}/v1")
     if conf.get('engine') == 'vllm':
-        say(f'vLLM 後端日誌：{APP}/logs/vllm.log')
+        answer(f'vLLM 後端日誌：{APP}/logs/vllm.log')
     if conf.get('base_url'):
-        say('你提供的公開 Base URL（尚未外部驗證）：' + conf['base_url'])
-    say(f"請將已驗證的 HTTPS 入口轉送至 Gateway HTTP {conf['public_port']}；後端不對外公開。若用雲端入口，取消互動式登入頁，複製實際 HTTPS 網址並加 /v1。")
-    say(f"Backend {conf['private_port']} 保持不公開。沒有 RPS/RPM 限流；硬體與槽位仍有限。")
-    say('Cantus 學生端 .env：OPENAI_BASE_URL 填已驗證的公開 HTTPS 網址；')
-    say('  OPENAI_MODEL=' + conf['name'] + '；OPENAI_API_KEY 填各人自己的 Key。')
-    say('服務管理（在自己的電腦執行）：risu status|restart|stop|verify <主機>')
-    say('Gateway 設定：' + str(gateway_path(conf)) + '（含金鑰，不要分享）')
+        answer('你提供的公開 Base URL（尚未外部驗證）：' + conf['base_url'])
+    answer(f"請將已驗證的 HTTPS 入口轉送至 Gateway HTTP {conf['public_port']}；後端不對外公開。若用雲端入口，取消互動式登入頁，複製實際 HTTPS 網址並加 /v1。")
+    answer(f"Backend {conf['private_port']} 保持不公開。沒有 RPS/RPM 限流；硬體與槽位仍有限。")
+    answer('Cantus 學生端 .env：OPENAI_BASE_URL 填已驗證的公開 HTTPS 網址；')
+    answer('  OPENAI_MODEL=' + conf['name'] + '；OPENAI_API_KEY 填各人自己的 Key。')
+    answer('服務管理（在自己的電腦執行）：risu status|restart|stop|verify <主機>')
+    answer('Gateway 設定：' + str(gateway_path(conf)) + '（含金鑰，不要分享）')
     if CLASSROOM:
-        say(f'班級金鑰表：{ROSTER}（請勿整份分享給學生）')
-        say(f'單人 Key：bash {APP}/service.sh key student-01')
-        say('teacher 是分配標籤，沒有額外 API 管理權限。最後一行是老師的 API Key：')
+        answer(f'班級金鑰表：{ROSTER}（請勿整份分享給學生）')
+        answer(f'單人 Key：bash {APP}/service.sh key student-01')
+        answer('teacher 是分配標籤，沒有額外 API 管理權限。最後一行是老師的 API Key：')
         print(selected_key(rows, 'teacher'), flush=True)
     else:
-        say(f'API Key 檔案：{KEY}（內容不顯示）')
+        answer(f'API Key 檔案：{KEY}（內容不顯示）')
 
 
 def change_keys(action, value, old, rows):
@@ -1392,13 +1397,13 @@ def main(action, value=None):
     if action == 'status':
         for kind in ('llama', 'vllm', 'nginx', 'caddy'):
             process = owned(kind)
-            say(f"{kind}: " + (f"running PID {process['pid']}" if process else 'stopped'))
-        say('模型：' + (old['name'] if old else '尚未部署'))
+            answer(f"{kind}: " + (f"running PID {process['pid']}" if process else 'stopped'))
+        answer('模型：' + (old['name'] if old else '尚未部署'))
         if old:
-            say('推論引擎：' + old.get('engine', 'llama.cpp'))
-            say(f"Gateway：{old['gateway_kind']}；公開 Port：{GATEWAY}；Backend：{BACKEND}")
+            answer('推論引擎：' + old.get('engine', 'llama.cpp'))
+            answer(f"Gateway：{old['gateway_kind']}；公開 Port：{GATEWAY}；Backend：{BACKEND}")
             if CLASSROOM:
-                say(f'學生金鑰數：{len(read_keys())-1}；未顯示金鑰內容。')
+                answer(f'學生金鑰數：{len(read_keys())-1}；未顯示金鑰內容。')
         return
     if action == 'earlier':
         # 給操作紀錄用：這次操作之前的服務狀態，依引擎與 Gateway 是否在執行。
@@ -1424,7 +1429,7 @@ def main(action, value=None):
     if action == 'stop':
         stop_gateways()
         stop_backends()
-        say('本腳本管理的服務已停止；模型、設定與金鑰均保留。')
+        answer('本腳本管理的服務已停止；模型、設定與金鑰均保留。')
         return
     if action != 'deploy' and not old:
         raise RuntimeError('請先完成首次部署。')
@@ -1435,7 +1440,7 @@ def main(action, value=None):
         verify(test_conf, read_keys())
         if old['gateway_kind'] == 'nginx':
             nginx_audit(require_running=True)
-        say('本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。')
+        answer('本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。')
         return
     if action in ('rotate-key', 'add-students'):
         change_keys(action, value, old, read_keys())

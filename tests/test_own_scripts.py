@@ -180,6 +180,19 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
         for kind, pid in services.items():
             assert f"{kind}: running PID {pid}" in out + err, out + err
 
+    # 鎖檔已經存在（之前的操作留下的）而操作紀錄寫不下：restart 停下，服務照舊。
+    make_lock = "rm /workspace/risu-inode-* && mkdir -p /workspace/risu && : > /workspace/risu/operation.lock"
+    in_host(container, "sh", "-c", make_lock)
+    in_host(container, "sh", "-c", _FILL)
+    assert in_host(container, "stat", "-f", "-c", "%f %d", "/tmp", "/workspace") == b"0 0\n0 0\n"
+    code, out, err = risu("restart", *host, "--engine", "basalt")
+    assert code == 1, out + err
+    assert "寫不了操作紀錄：/workspace/risu/basalt-change" in err.splitlines(), out + err
+    code, out, err = risu("status", *host, "--engine", "basalt")
+    for kind, pid in pids["basalt"].items():
+        assert f"{kind}: running PID {pid}" in out.splitlines(), out + err
+    in_host(container, "rm", "/workspace/risu/operation.lock")
+
     for engine, services in pids.items():
         # 前一個 stop 移除紀錄，會空出一點空間；再用完一次。
         in_host(container, "sh", "-c", _FILL)

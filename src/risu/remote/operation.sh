@@ -1,6 +1,8 @@
 # RISU：一台 Remote Host 同一時間只執行一個操作。deploy.py 把本檔組在部署腳本之前；$1 是動作，
 # 家族（classic、basalt）確定之後呼叫 risu_family。
 # 這裡不用 here-document 與 here-string：磁碟滿時 status 與 stop 也要能用。
+# 單獨執行組好的檔案時，和經 CLI 一樣：tee 等子程序拿不到 token。
+export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN
 risu_action=${1:-deploy}
 risu_lock=/workspace/risu/operation.lock
 risu_running=''   # status 看到的進行中操作屬於哪個家族

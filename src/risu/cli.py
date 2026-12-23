@@ -391,7 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     except ProtocolError as error:
         print(f"輸出格式錯誤：遠端腳本的輸出無法解讀（{clean_text(str(error))}）", file=sys.stderr)
     except KeyboardInterrupt:
-        print("\n已中斷。遠端的工作可能仍在進行；重新執行相同指令會接續。", file=sys.stderr)
+        follow = "。" if args.command == "prepare" else f"；執行 risu status {_host_words(args)} 查看。"
+        print(f"\n已中斷。遠端的工作可能仍在進行{follow}", file=sys.stderr)
     return EXIT_UNAVAILABLE
 
 

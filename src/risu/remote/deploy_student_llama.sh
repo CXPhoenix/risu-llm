@@ -109,13 +109,13 @@ if [[ "$ACTION" == switch || ( "$ACTION" == deploy && ! -s "$APP/config.json" ) 
     flock 8
     manager_python="$APP/hf-venv/bin/python"
     if [[ ! -x "$manager_python" ]]; then
-      if ! python3 -m venv "$APP/hf-venv"; then
+      if ! python3 -m venv "$APP/hf-venv" >&2; then
         manager dependencies
-        python3 -m venv "$APP/hf-venv"
+        python3 -m venv "$APP/hf-venv" >&2
       fi
     fi
     if ! "$manager_python" -c 'import huggingface_hub' 2>/dev/null; then
-      "$manager_python" -m pip install 'huggingface_hub>=0.34,<2'
+      "$manager_python" -m pip install 'huggingface_hub>=0.34,<2' >&2
     fi
     exec 8>&-
     # 只有真的要下載模型的 manager.py 拿得到 token，一律用 HF_TOKEN 這個名稱；沒有 token 就不設。

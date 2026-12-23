@@ -65,6 +65,8 @@ hide_keys() {
 # 一則含有外部值的訊息：併成一行，遮蔽 Key 與 token。要縮短的話，在這之後。
 shown() { local text="$*"; printf '%s\n' "${text//[$'\t\r\n']/ }" | hide_keys; }
 say() { shown "$*" >&2; }
+# 指令的答案寫到 stdout；進度、警告與錯誤用 say 與 fail。
+answer() { shown "$*"; }
 fail() { say "[ERROR] $*"; exit 1; }
 
 # load_key：讀一次 Key 檔，結果放進 KEY_STATE（usable、absent、unusable、unreadable）與 API_KEY。
@@ -216,18 +218,18 @@ record_start() {
 }
 
 if [[ "$ACTION" == status ]]; then
-  if running_pid "$PIDFILE" basalt; then say "basalt: running PID $RUNNING_PID"; else say 'basalt: stopped'; fi
-  if running_pid "$CADDY_PIDFILE" caddy; then say "caddy: running PID $RUNNING_PID"; else say 'caddy: stopped'; fi
-  say "模型：${S_NAME:-尚未部署}"
-  say "推論引擎：basalt（$S_HOME）"
-  say "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
+  if running_pid "$PIDFILE" basalt; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
+  if running_pid "$CADDY_PIDFILE" caddy; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
+  answer "模型：${S_NAME:-尚未部署}"
+  answer "推論引擎：basalt（$S_HOME）"
+  answer "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
   exit 0
 fi
 if [[ "$ACTION" == stop ]]; then
   record_start
   stop_server
   rm -f "$ENGINE_KEY"
-  say '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
+  answer '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
 
@@ -244,7 +246,7 @@ verify() {
   fi
   code="$(loopback_curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/v1/models" || true)"
   [[ "$code" == 401 ]] || fail "驗證失敗：未帶 API Key 的請求應得到 401，實際是 $code。"
-  say '本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。'
+  answer '本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。'
 }
 
 if [[ "$ACTION" == verify ]]; then
@@ -541,4 +543,4 @@ for i in $(seq 1 40); do
 done
 [[ "$code" == 401 ]] || fail "Gateway 沒有就緒（未帶 Key 的請求得到 $code，應為 401）。請看 $CADDY_LOG"
 verify "$PORT" "$NAME"
-say "Base URL（經 risu tunnel）：http://127.0.0.1:$PORT/v1　模型名稱：$NAME"
+answer "Base URL（經 risu tunnel）：http://127.0.0.1:$PORT/v1　模型名稱：$NAME"
