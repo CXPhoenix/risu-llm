@@ -2,7 +2,7 @@
 id: T-0004
 title: "Each command runs its own scripts"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0001]
 ---
 
@@ -139,3 +139,45 @@ Not yet run with the prototype: `deploy`, `switch`, a vLLM Deployment.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0003: the last
 item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — implementation and coverage report table (stage 5)
+
+**Trial before the design counted as settled.** With T-0002 and T-0003 merged (a25bdff), a throw-away change sent
+everything the new way: `uv run pytest -n 4 -q tests/test_limits.py tests/test_deployment.py tests/test_basalt.py
+tests/test_secrets.py tests/test_v010.py tests/test_transport.py tests/test_cli.py tests/test_core.py`, 63 passed and
+1 failed. The failure was the recorded hash of the changed script. `deploy`, `switch` and vLLM worked.
+
+**The move** (91ff6ac). `manager.py`, `limits.py` and `nginx_audit.py` left `deploy_student_llama.sh`; the text sent
+to the Remote Host was byte for byte the one before (SHA-256
+`64e1fdb5eda3dd277352c900c6a2858cbdf989252b44af120245e7daec2f3d27`). `supervise_vllm.py` followed with 6748044,
+because it starts in another way; its two functions differ from the original only in how the grace period arrives.
+
+**Where a run ends (design, item 8).** Each command is one `bash -s` under the SSH session.
+
+- llama.cpp and vLLM: that Bash replaces itself by Python for the last step, so the action runs in the same process
+  id. The steps before it (`check`, `check-key`, `model-source`, `dependencies`) are children of the Bash.
+- Basalt, `prepare`, `preflight` and `key`: the Bash runs to the end itself.
+- The whole text has arrived before the first step, and every step reads an ended stdin. The end of stdin therefore
+  says nothing about the connection.
+- Python reads its program from `/dev/stdin` and not as `python3 -`, which would import a file of the same name from
+  the current folder.
+
+**Coverage report table.** Commit 6748044, affected tests only: the 10 files of rows 1 to 6 and their neighbours,
+66 passed in 100 s and 30 passed in 228 s with `-n 4`. The one full run with coverage numbers is the final gate.
+
+| Row | Test | Criterion | Seen red by | Not covered, and why |
+|---|---|---|---|---|
+| 1 | `test_transport.py::test_a_script_without_its_end_runs_nothing` | AC-65 (incomplete) | sending without the group: the first command ran | a real break inside a packet; a script without its end stands for it |
+| 2 | `test_own_scripts.py::test_a_deploy_runs_its_own_scripts_and_stores_none` | AC-65 (replaced); "Settled" 3, 5 | the script written to its fixed path and run from there: found during the download | Basalt and llama.cpp, which take the same way; settings files that overlapping commands share (T-0005) |
+| 3 | `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space`, Ubuntu 24.04 and 20.04 | "Settled" 2, 4 | a here-document on the way to `stop`: 20.04 failed; a file written there: both failed | that no folder is created: the folders of a Deployment exist already. `deploy`, `switch` and vLLM on Ubuntu 20.04: the stand-ins need Python 3.12 |
+| 4 | `test_v010.py::test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 engines | ticket, criterion 2 | the manager written to its fixed path: llama.cpp and vLLM failed | |
+| 5 | `test_cli.py::test_a_login_without_root_is_told_so_whatever_is_deployed` | ticket, criterion 2 | the check after the search for a Deployment | `prepare`, whose scripts check root themselves |
+| 6 | `test_secrets.py::test_the_token_reaches_only_the_download_step`, 3 engines | AC-49 | the line that turns echoing off moved into the group: all 3 failed | |
+| existing | `test_secrets.py` | "Settled" 7; AC-46, AC-49 | | the only process that may hold a token is now the download |
+| existing | `test_cli.py`, record of bundled scripts | AC-55 | | `.py` files included |
+
+During the red proof of row 2 the test first stayed green, because it put the other scripts back before it searched. It
+now searches first, and then fails as it should.
+
+Not covered by any test: the Nginx path (only the import of its module was tried by hand), what the `prepare` scripts
+install, ARM64, real engines.
