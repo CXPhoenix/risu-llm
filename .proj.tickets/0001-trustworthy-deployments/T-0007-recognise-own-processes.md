@@ -118,14 +118,15 @@ overrule it.
 
    The name that the system shows for a process is not used: `basalt serve` replaces itself with a Python program.
 6. A port passes when each of its listening sockets was opened by root and is held by a process of this engine family: one
-   that carries the mark or matches a record, or a descendant of such a process.
+   that carries the mark or matches a record, or a descendant of such a process. A socket that closes during the check is
+   left out.
 7. When the check is made:
 
    | When | Rule |
    |---|---|
    | `deploy`, `switch`, `restart` begin (saved and requested ports), `verify` begins (saved ports) | a foreign process on either port: refused, before the record of the operation, the check of the key file and any installation. No listener is accepted here |
    | after the old services were stopped, before an Inference Engine or a Gateway is started | nobody listens on its port, RISU's own processes included. RISU waits up to 10 seconds for this, then fails and names the process |
-   | before every request of RISU to either port, with or without a key | a process of this Deployment listens; for a request to the Gateway, on both ports. While a service is getting ready, no listener means waiting on; a foreign process ends the operation at once. The request that asks whether the Gateway is ready also accepts that nobody listens on the engine port; every request of `verify` needs both |
+   | before every request of RISU to either port, with or without a key | a process of this Deployment listens; for a request to the Gateway, on both ports. While a service is getting ready, no listener means waiting on; a foreign process ends the operation at once. The request that asks whether the Gateway is ready also accepts that nobody listens on the engine port; every request of `verify` to the Gateway needs both |
 
    `stop`, `status` and `key` do not depend on who listens.
 8. **What the second row guarantees:** when `restart` or `switch` succeeds, the answers came from the Inference Engine and
@@ -195,7 +196,8 @@ record, rows 5 to 8), `test_one_operation.py` (how a test makes a process unread
   does.
 - `verify` also looks at the ports in `PUBLIC_PORT` and `PRIVATE_PORT` if the Remote Host exports them.
 - The Remote Host needs `find`, `awk` and `grep`, and has to show RISU who listens. Otherwise the command exits 1.
-- A command ended by force can leave a temporary file without any key in the folder of the Deployment.
+- A command ended by force can leave a temporary file in the folder of the Deployment. One with a key in it is readable by
+  root only.
 - `risu tunnel` forwards a port and does not check who listens on it.
 - Not tried: a host without IPv6, ARM64, Nginx.
 
@@ -224,11 +226,11 @@ gate.
 
 | Row | Test | Criterion | Seen red by | Not covered, and why |
 |---|---|---|---|---|
-| 1 | `test_own_processes.py::test_a_foreign_process_on_a_port_is_named_and_left_alone`, Basalt and vLLM | AC-39, AC-47; "Settled" 3, 13 | no check; the check after the record of the operation; `stop` checking too; family, PID namespace or own Gateway not looked at | llama.cpp, which begins like vLLM; a table of listeners that is not readable |
-| 2 | `…::test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing`, `…::test_a_port_taken_while_basalt_gets_ready_receives_nothing` | AC-47; "Settled" 11 | the request sent, or its answer used, before the listener is looked at, for each of the two ports | the engine port looked at again while the Gateway of Basalt gets ready |
+| 1 | `test_own_processes.py::test_a_foreign_process_on_a_port_is_named_and_left_alone`, Basalt and vLLM | AC-39, AC-47; "Settled" 3, 13 | no check; the check after the record of the operation; `stop` checking too; family, PID namespace, own Gateway or the user who opened the socket not looked at; the engine port needed while the Gateway gets ready | llama.cpp, which begins like vLLM; a table of listeners that is not readable |
+| 2 | `…::test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing`, `…::test_a_port_taken_while_basalt_gets_ready_receives_nothing` | AC-47; "Settled" 11 | the request sent, or its answer used, before the listener is looked at, for each of the two ports; the list of listeners read only once; for Basalt, the engine port needed while the Gateway gets ready | a holder that ends after it was found |
 | 3 | the Basalt test of row 2 | AC-47; "Settled" 10 | the request with the key without its check; only the Gateway port looked at | the last request, without a key: tried once, not kept |
-| 4 | `…::test_a_listener_replaced_during_a_vllm_verify_receives_nothing` | AC-47; "Settled" 10 | each of: no check in `request()`; requests to the Gateway left out; only the Gateway port looked at; the streamed request left out; no listener accepted | llama.cpp: same functions |
-| 5 | `test_basalt.py::test_an_unusable_process_record_never_reaches_another_process`; `test_own_processes.py::test_a_record_that_points_at_another_process_never_reaches_it` | AC-38; "Settled" 5 | the start time not compared; a damaged record as an error; an unreadable environment taken for "cannot tell" | `deploy` and `switch`, which read the record like `restart` |
+| 4 | `…::test_a_listener_replaced_during_a_vllm_verify_receives_nothing` | AC-47; "Settled" 10 | each of: no check in `request()`; requests to the Gateway left out; only the Gateway port looked at; the streamed request left out; no listener accepted, on either port | llama.cpp: same functions |
+| 5 | `test_basalt.py::test_an_unusable_process_record_never_reaches_another_process`; `test_own_processes.py::test_a_record_that_points_at_another_process_never_reaches_it` | AC-38; "Settled" 5 | the start time not compared; a damaged record as an error; an unreadable environment taken for "cannot tell"; a process of another user accepted | `deploy` and `switch`, which read the record like `restart` |
 | 6 | the vLLM case of row 1; the Basalt test of row 5 | AC-39; "Settled" 3, 4 | vLLM started without the mark; no look at the port before a start | |
 | 7 | `test_basalt.py::test_stop_waits_until_an_engine_that_is_still_ending_has_ended` | "Settled" 6 | the main thread alone looked at | llama.cpp and vLLM: shared function |
 | 8 | the llama.cpp test of row 2; `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space` | "Settled" 9 | children not collected; only one of the two outputs waited for, on Ubuntu 20.04 | |
@@ -259,4 +261,55 @@ host to fix a moment: exceptions from the testing rules of the spec, which T-002
 Not covered by any test: a host that hides its table of listeners, or has no IPv6; the vLLM supervisor with the present
 command line and without the mark; a recorded process whose start time matches while its arguments do not and its environment
 is not readable; a mark of the other real family; requested ports that differ from the saved ones; a port that becomes free
-while RISU waits for it; ARM64; Nginx; real engines and a real host with this version.
+while RISU waits for it; a check that takes longer than its limit (looked at once by hand); a service that ends just before
+its signal; ARM64; Nginx; real engines and a real host with this version.
+
+### 2026-12-24 — stages 6 and 7, dispositions
+
+Reviewed: a9611cf against c6dac11, by five fresh read-only contexts: Standards (22 findings), Spec (14), old against new
+behaviour (13), security candidates (14) and an independent check of the candidates (2 more). Nothing high. Decided by the
+master under the user's advance acceptance of 2026-12-22, after two independent challengers had looked at the proposed
+dispositions. The user has not reviewed them. Security report:
+[security-T-0007.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0007.md).
+
+Corrected in 08664bc and 7b91e2d, the first four each with a test seen red first:
+
+| Finding | Severity | Correction |
+|---|---|---|
+| B-01, P-01, N-01, B-03, P-02 | medium | After a failed `restart` the state with only the Gateway is restored and reported as such, and the report about the engine is kept. Design item 7 |
+| B-02 | medium | A service that ends during the check is reported as ended. Design item 6 |
+| V-01, V-02 | medium | A listening socket has to be opened by root. Design item 6 |
+| V-03 | low to medium | The service in a process record has to run as root. Design item 4 |
+| S-02, S-18, S-19, S-20, S-21 | medium, low | Tests wait for events, not for a number of seconds; whole messages are compared |
+| V-08, B-04, P-13, S-05, S-06, S-08, P-05, S-11 | low | Messages when a check cannot be made or takes too long; exit status 1; a process that is already gone is no error; an unused value removed |
+| S-01, S-09, S-12, S-13, S-14, S-22, P-06, P-07, P-08, P-14 | medium, low | This text, comments and `SOURCES.md` |
+
+Moved by the master: V-05 and P-11 to T-0014, T-0015, T-0016 and T-0017; S-07, P-09 and B-13 to T-0009; N-02 to the open
+questions. Known limits: V-04, V-06, V-14, B-06, B-07, B-08, B-09, B-10, B-12, P-10. Not changed: the others, which are matters
+of taste, not reproducible, or states that a teacher does not meet.
+
+Re-review of the corrections, one fresh context, one round: all are as decided, and every request with a key is still checked
+first. Its 8 findings are low or for information. R-01, R-03, R-05 and R-06 concern this text and are corrected here; R-02 and
+R-07 are corrected in 558c44f, tests only: the test of row 4 now also has nobody on the engine port, and was seen red with the
+exception for the Gateway given to every request. R-04 and R-08 are not changed: rare, and nothing is sent.
+
+Affected tests on the content of 7b91e2d, Windows, two parts with `-n 2` each, exit 0, no warnings: 78 passed in 437 s
+(`test_own_processes`, `test_basalt`, `test_own_scripts`, `test_secrets`, `test_parse`, `test_cli`, `test_remote_text`,
+`test_limits`) and 34 passed in 475 s (`test_v010`, `test_one_operation`, `test_deployment`, `test_shortened_limits`,
+`test_prepare`, `test_key`). The changed test again on 558c44f: 1 passed.
+
+### 2026-12-24 — stage 8, end to end
+
+On 558c44f: the wheel built from it, installed in an environment of its own on Windows, against local sshd containers with
+stand-ins for the engines. For each of the three Inference Engines once from an empty host and once on a Deployment of v0.1.0;
+all six runs passed. The script is not kept.
+
+| Check | Seen |
+|---|---|
+| `preflight` and `deploy` (empty host only), `key`, `status`, `verify`, `restart`, `switch`, `status`, `stop` | exit 0 each; the same key all the time, shown by `key` only; with the key 200, without it 401 |
+| After `restart` and `switch` | every service carries the mark; both listening sockets were opened by root |
+| Another program on the Gateway port: `restart`, `verify`, `stop` | the first two exit 1 and name port, process id and program; `stop` exits 0; the program received nothing |
+| Afterwards `restart`, `verify`, `stop` twice, `status` | exit 0 each; ports closed, no service process left |
+
+Not covered: real engines and a real host with this version, ARM64, a Linux or macOS computer for the Operator outside the
+test suite.
