@@ -202,6 +202,19 @@ health() { loopback_curl -fsS --max-time 5 "http://127.0.0.1:$1/health" 2>/dev/n
 # show_log <記錄檔> <啟動前的大小> <行數>：只摘錄這次啟動寫下的最後幾行。
 show_log() { tail -c "+$(($2 + 1))" "$1" | tail -n "$3" | hide_keys >&2 || true; }
 
+# 把這次操作寫進紀錄，連同之前的服務狀態：沒有保存的設定是 none，其他看引擎與 Gateway。
+record_start() {
+  local word
+  word=$(
+    [[ -s "$SAVED" ]] || { echo none; exit; }
+    up=0
+    ! running_pid "$PIDFILE" basalt || up=$((up + 1))
+    ! running_pid "$CADDY_PIDFILE" caddy || up=$((up + 1))
+    case $up in 2) echo running ;; 1) echo partly ;; *) echo stopped ;; esac
+  ) || word=unknown
+  risu_record "$word"
+}
+
 if [[ "$ACTION" == status ]]; then
   if running_pid "$PIDFILE" basalt; then say "basalt: running PID $RUNNING_PID"; else say 'basalt: stopped'; fi
   if running_pid "$CADDY_PIDFILE" caddy; then say "caddy: running PID $RUNNING_PID"; else say 'caddy: stopped'; fi
@@ -211,6 +224,7 @@ if [[ "$ACTION" == status ]]; then
   exit 0
 fi
 if [[ "$ACTION" == stop ]]; then
+  record_start
   stop_server
   rm -f "$ENGINE_KEY"
   say '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
@@ -244,6 +258,7 @@ fi
 
 # ---------- deploy / switch / restart ----------
 require_key
+record_start
 
 # uv：Basalt 的伺服器環境與模型下載都需要它。
 UV="$(command -v uv || true)"

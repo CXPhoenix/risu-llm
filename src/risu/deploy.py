@@ -222,7 +222,14 @@ class Busy:
     started: int | None = None
 
 
-def parse_fact(line: str) -> tuple[str, Busy | None]:
+@dataclass(frozen=True)
+class Missing:
+    """Remote Host 不能確保一次只有一個操作：what 是 flock（沒有這個指令）或 lock（檔案系統不支援）。"""
+
+    what: str
+
+
+def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
     """找出一行輸出裡的事實，回傳它之前的文字（login shell 可能先印出文字）與事實。
 
     不是認得的事實時回傳整行與 None。
@@ -233,6 +240,8 @@ def parse_fact(line: str) -> tuple[str, Busy | None]:
         return before, Busy()
     if marker and len(values) == 4 and values[0] == "busy" and re.fullmatch(r"[0-9]{1,10}", values[3]):
         return before, Busy(values[1], values[2], int(values[3]))
+    if marker and values in (["missing", "flock"], ["missing", "lock"]):
+        return before, Missing(values[1])
     return line, None
 
 

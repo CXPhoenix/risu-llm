@@ -77,7 +77,6 @@ if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
   chmod 755 "$APP" "$APP/logs" "$APP/tmp"
   chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
 fi
-command -v flock >/dev/null || { echo '缺少 flock，請先安裝 util-linux。' >&2; exit 1; }
 export HF_HOME="$APP/cache/huggingface"
 export HF_HUB_CACHE="$HF_HOME/hub"
 export XDG_CACHE_HOME="$APP/cache"
@@ -95,8 +94,14 @@ fi
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
   manager check-key
 fi
+# 把這次操作寫進紀錄，連同之前的服務狀態。
+if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart || "$ACTION" == stop ]]; then
+  earlier="$(manager earlier 2>/dev/null)" || earlier=unknown
+  risu_record "$earlier"
+fi
 # 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。
 manager_python=python3
+give_token=''
 if [[ "$ACTION" == switch || ( "$ACTION" == deploy && ! -s "$APP/config.json" ) ]]; then
   model_source="$(manager model-source)"
   if [[ "$model_source" == huggingface ]]; then
@@ -115,8 +120,11 @@ if [[ "$ACTION" == switch || ( "$ACTION" == deploy && ! -s "$APP/config.json" ) 
     exec 8>&-
     # 只有真的要下載模型的 manager.py 拿得到 token，一律用 HF_TOKEN 這個名稱；沒有 token 就不設。
     [[ "${HF_TOKEN:-}" == *[![:space:]]* ]] || HF_TOKEN="${HUGGING_FACE_HUB_TOKEN:-}"
-    [[ -z "$HF_TOKEN" ]] || export HF_TOKEN
+    [[ -z "$HF_TOKEN" ]] || give_token=1
   fi
 fi
 # Nothing follows the manager: its exit status is the script's.
-exec "$manager_python" /dev/stdin "$ACTION" ${VALUE:+"$VALUE"} < <(printf '%s' "$RISU_PYTHON")
+(
+  [[ -z "$give_token" ]] || export HF_TOKEN
+  exec "$manager_python" /dev/stdin "$ACTION" ${VALUE:+"$VALUE"} < <(printf '%s' "$RISU_PYTHON")
+)

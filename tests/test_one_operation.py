@@ -6,7 +6,8 @@ from datetime import datetime
 
 import v010
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, clear_behaviour, clock, events, in_host, listening_ports, pids_named, set_behaviour,
+    ENGINE_PORT, GATEWAY_PORT, clear_behaviour, clock, events, in_host, listening_ports, pids_named,
+    send_signal, set_behaviour,
 )
 from risu_cli import risu, start_risu, ssh_options
 
@@ -304,3 +305,192 @@ def test_an_operation_of_v010_in_progress_keeps_operations_out(new_host, client_
                 refused("switch", "--model-path", model_path)
                 refused("restart")
             assert (_files(container, lock), pids_named(container, stand_in)) == (files, services)
+
+
+_NO_FLOCK = "缺少 flock（套件 util-linux）"
+
+
+def _take_flock_away(container: str) -> None:
+    in_host(container, "sh", "-c", 'mv "$(command -v flock)" /root/flock.away')
+
+
+def test_a_host_without_flock_only_reports_and_stops(new_host, client_key):
+    machine = new_host()
+    container, host = machine.container, ssh_options(machine, client_key)
+    model = ["--engine", "basalt", "--model-path", "/models/local.basalt"]
+    code, out, err = risu("deploy", *host, *model)
+    assert code == 0, out + err
+    _take_flock_away(container)
+    files, services = _files(container), pids_named(container, "basalt")
+    assert services
+
+    for command, options in (
+        ("deploy", model), ("switch", model), ("restart", []), ("verify", []), ("key", []), ("prepare", []),
+    ):
+        code, out, err = risu(command, *host, *options)
+        assert (code, out) == (1, ""), (command, out, err)
+        assert f"這台主機{_NO_FLOCK}，無法確保一次只有一個操作。" in err.splitlines(), (command, err)
+        assert f"這次的 {command} 沒有執行，主機上沒有任何變更。" in err.splitlines(), (command, err)
+        assert "沒有完成" not in err, (command, err)
+    assert (_files(container), pids_named(container, "basalt")) == (files, services)
+
+    code, out, err = risu("status", *host)
+    assert code == 0, out + err
+    assert f"無法判斷是否有操作進行中：這台主機{_NO_FLOCK}。" in out.splitlines(), out
+    assert "模型：class-llm" in (out + err).splitlines(), out + err
+
+    code, out, err = risu("stop", *host)
+    assert code == 0, out + err
+    assert "flock" not in out + err, out + err
+    assert not listening_ports(container) & {ENGINE_PORT, GATEWAY_PORT}
+
+
+def test_llama_cpp_verify_stop_and_an_ended_restart(new_host, client_key):
+    machine = new_host()
+    container, host = machine.container, ssh_options(machine, client_key)
+    code, out, err = risu("deploy", *host, "--model-path", "/models/local.gguf")
+    assert code == 0, out + err
+    record = _record(container, "classic-change")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
+        "deploy", "none", "completed",
+    ), record
+
+    # 等回覆中的 verify 不擋住變更。
+    set_behaviour(container, "reply-delay", "60")
+    since = clock(container)
+    verify = start_risu("verify", *host)
+    try:
+        deadline = time.monotonic() + 60
+        while not any(e["event"] == "chat" and e["time"] > since for e in events(container, "llama-server")):
+            assert verify.process.poll() is None and time.monotonic() < deadline, verify.output()
+            time.sleep(0.2)
+        code, out, err = risu("stop", *host)
+        assert code == 0, out + err
+    finally:
+        verify.kill()
+    clear_behaviour(container, "reply-delay")
+    record = _record(container, "classic-stop")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
+        "stop", "running", "completed",
+    ), record
+
+    # 執行 restart 的 Python 被 SIGTERM 結束：紀錄沒有結果。
+    restart = _start_held(container, "llama-server", "/workspace/student-llm/run/llama.json", host, "restart")
+    try:
+        (python,) = in_host(container, "sh", "-c", _RESTART_PYTHON).split()
+        send_signal(container, int(python), "TERM")
+        code, out, err = restart.wait(60)
+    finally:
+        restart.kill()
+    assert code == 1, out + err
+    _assert_unfinished(container, "classic-change", "restart", "stopped")
+
+    _take_flock_away(container)
+    code, out, err = risu("status", *host)
+    assert code == 0, out + err
+    assert f"無法判斷是否有操作進行中：這台主機{_NO_FLOCK}。" in out.splitlines(), out
+    assert "模型：class-llm" in (out + err).splitlines(), out + err
+
+    code, out, err = risu("stop", *host)
+    assert code == 0, out + err
+    assert not listening_ports(container) & {ENGINE_PORT, GATEWAY_PORT}
+    assert not pids_named(container, "llama-server")
+
+
+# 持有鎖而父程序不是 bash 的 bash，就是執行操作的那一個（它的子 shell 不算）。
+_OPERATION_BASH = """
+for p in /proc/[0-9]*; do
+    [ "$(cat $p/comm 2>/dev/null)" = bash ] || continue
+    ls -l $p/fd 2>/dev/null | grep -q /workspace/risu/operation.lock || continue
+    parent=$(sed -n 's/^PPid:[[:space:]]*//p' $p/status)
+    [ "$(cat /proc/$parent/comm)" = bash ] || echo ${p#/proc/}
+done
+"""
+
+
+# classic 的 restart 裡執行 manager.py 的 Python。
+_RESTART_PYTHON = """
+for p in /proc/[0-9]*; do
+    case $(tr '\\0' ' ' < $p/cmdline 2>/dev/null) in *"/dev/stdin restart ") echo ${p#/proc/} ;; esac
+done
+"""
+
+
+def _assert_unfinished(container: str, name: str, operation: str, earlier: str) -> None:
+    """紀錄停在開始：沒有結束時間與結果。"""
+    record = _record(container, name)
+    assert (record.get("operation"), record.get("earlier")) == (operation, earlier), record
+    assert "ended" not in record and "outcome" not in record, record
+
+
+# T-0026 改成經 `status` 檢查。
+def _record(container: str, name: str) -> dict[str, str]:
+    text = in_host(container, "sh", "-c", 'cat "$1" 2>/dev/null || true', "sh", f"/workspace/risu/{name}").decode()
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host, client_key):
+    machine = new_host()
+    container, host = machine.container, ssh_options(machine, client_key)
+    # 收到 SIGTERM 的引擎多留幾秒，Operator 的程序在這期間被結束。
+    set_behaviour(container, "linger", "4")
+    code, out, err = risu("deploy", *host, "--engine", "basalt", "--model-path", "/models/local.basalt")
+    assert code == 0, out + err
+
+    def services() -> tuple[list[int], list[int]]:
+        return pids_named(container, "basalt"), pids_named(container, "caddy*")
+
+    engine, gateway = services()
+    assert engine and gateway
+    since, earliest = clock(container), _date(container)
+    restart = start_risu("restart", *host)
+    try:
+        deadline = time.monotonic() + 60
+        while not any(e["event"] == "ending" and e["time"] > since for e in events(container, "basalt")):
+            assert restart.process.poll() is None and time.monotonic() < deadline, restart.output()
+            time.sleep(0.2)
+    finally:
+        restart.kill()
+    clear_behaviour(container, "linger")
+
+    deadline = time.monotonic() + 90
+    while "操作進行中" in (answer := risu("status", *host))[1]:
+        assert time.monotonic() < deadline, answer
+        time.sleep(1)
+    new_engine, new_gateway = services()
+    assert new_engine and new_gateway, answer
+    assert new_engine != engine and new_gateway != gateway
+    code, out, err = risu("verify", *host)
+    assert code == 0, out + err
+
+    record = _record(container, "basalt-change")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
+        "restart", "running", "completed",
+    ), record
+    lock = in_host(container, "cat", "/workspace/risu/operation.lock").decode()
+    assert lock == f"restart basalt {record['started']}\n", (lock, record)
+    assert earliest <= int(record["started"]) <= int(record["ended"]) <= _date(container), record
+
+    # 主機沒有系統 python3 時，stop 照常完成並留下紀錄。
+    python = in_host(container, "sh", "-c", 'command -v python3').decode().strip()
+    in_host(container, "mv", python, "/root/python3.away")
+    try:
+        code, out, err = risu("stop", *host)
+    finally:
+        in_host(container, "mv", "/root/python3.away", python)
+    assert code == 0, out + err
+    record = _record(container, "basalt-stop")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
+        "stop", "running", "completed",
+    ), record
+
+    # 執行操作的 Bash 被 SIGTERM 結束：紀錄沒有結果。
+    restart = _start_held(container, "basalt", "/workspace/basalt-llm/run/basalt.pid", host, "restart")
+    try:
+        (bash,) = in_host(container, "sh", "-c", _OPERATION_BASH).split()
+        send_signal(container, int(bash), "TERM")
+        code, out, err = restart.wait(60)
+    finally:
+        restart.kill()
+    assert code == 1, out + err
+    _assert_unfinished(container, "basalt-change", "restart", "stopped")

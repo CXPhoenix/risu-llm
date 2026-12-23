@@ -188,3 +188,6 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
         assert code == 0, out + err
         for pid in services.values():
             wait_until_gone(container, pid)
+
+    # 上面的 stop 是在鎖檔與操作紀錄都寫不下的主機上完成的。
+    assert not in_host(container, "sh", "-c", "find /workspace/risu -type f 2>/dev/null; true")

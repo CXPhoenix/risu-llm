@@ -45,6 +45,7 @@ _ENGINE_CHECKS = {
 
 
 _FAMILIES = {"classic": "llama.cpp／vLLM", "basalt": "Basalt"}
+_MISSING = {"flock": "這台主機缺少 flock（套件 util-linux）", "lock": "這台主機的 /workspace 不支援檔案鎖"}
 
 
 def _version() -> str:
@@ -151,8 +152,21 @@ def _command(args: argparse.Namespace, name: str) -> str:
     return f"risu {name} {_host_words(args)}{engine}"
 
 
+def _refuse(command: str, reason: str) -> None:
+    print(f"{reason}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
+
+
+def _report_fact(command: str, fact: deploy.Busy | deploy.Missing) -> None:
+    """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
+    if not isinstance(fact, deploy.Missing):
+        _report_busy(command, fact)
+    elif command == "status":
+        print(f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。", flush=True)
+    else:
+        _refuse(command, f"{_MISSING[fact.what]}，無法確保一次只有一個操作。")
+
+
 def _report_busy(command: str, busy: deploy.Busy) -> None:
-    """status 把進行中的操作當作回報的一部分；其他指令說明自己被拒絕。"""
     if busy.operation is None:
         who, when = "另一個 risu 指令", "開始時間不明"
     else:
@@ -168,7 +182,7 @@ def _report_busy(command: str, busy: deploy.Busy) -> None:
         print(f"{running}，{when}", flush=True)
     else:
         doing = "安裝推論引擎" if busy.operation == "prepare" else "執行"
-        print(f"{who}正在這台主機上{doing}，{when}。\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
+        _refuse(command, f"{who}正在這台主機上{doing}，{when}。")
 
 
 class _Stream:
@@ -201,8 +215,8 @@ class _Stream:
             self._stdout(rest)
 
     def _stdout(self, line: str) -> None:
-        before, busy = deploy.parse_fact(line)
-        if busy is None:
+        before, fact = deploy.parse_fact(line)
+        if fact is None:
             self._print("stdout", line)
             return
         # 換行讓清理器結束標記之前沒有收尾的跳脫序列。
@@ -210,7 +224,7 @@ class _Stream:
         if before.strip():
             sys.stdout.write(before)
         self.refused = self._command != "status"
-        _report_busy(self._command, busy)
+        _report_fact(self._command, fact)
 
     def _print(self, name: str, text: str) -> None:
         target = sys.stderr if name == "stderr" else sys.stdout
@@ -313,9 +327,9 @@ def _key(args: argparse.Namespace) -> int:
     if result.exit_status != 0:
         # 被拒絕時腳本在 stdout 回報事實。
         for line in result.stdout.splitlines():
-            _, busy = deploy.parse_fact(line)
-            if busy:
-                _report_busy(args.command, busy)
+            _, fact = deploy.parse_fact(line)
+            if fact:
+                _report_fact(args.command, fact)
         return EXIT_FAILED
     sys.stdout.write(clean_text(result.stdout))
     return EXIT_OK

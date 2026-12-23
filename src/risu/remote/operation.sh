@@ -4,6 +4,8 @@
 risu_action=${1:-deploy}
 risu_lock=/workspace/risu/operation.lock
 risu_running=''   # status 看到的進行中操作屬於哪個家族
+risu_unlocked=''  # 鎖不能用而指令照常進行
+risu_record_file=''  # 這次操作的紀錄；空的表示結束時不寫
 
 # 回報另一個操作正在執行：操作、家族、開始時間；讀不出是哪一個時不帶值。
 risu_fact() {
@@ -22,6 +24,62 @@ risu_busy() {
     else
         risu_fact
     fi
+}
+
+# 不能確保一次只有一個操作：<flock（沒有這個指令）或 lock（檔案系統不支援）>。
+# stop 照常停止，status 照常回報並說明，其他指令停下。
+risu_unlockable() {
+    risu_unlocked=1
+    [[ $risu_action != stop ]] || return 0
+    printf 'RISU-FACT\tmissing\t%s\n' "$1"
+    [[ $risu_action == status ]] || exit 1
+}
+
+# 取鎖，最多等 1 秒：0 取得，1 有人持有；flock 以其他狀態結束是鎖不能用。
+risu_flock() {
+    local rc=0
+    [[ -z $risu_unlocked ]] || return 0
+    flock -w 1 "$@" || rc=$?
+    (( rc < 2 )) || { risu_unlockable lock; return 0; }
+    return "$rc"
+}
+
+# 輸出經 tee 轉出：Operator 的連線消失後 tee 繼續讀完，腳本與它的子程序不會收到寫入錯誤。
+# 在取得鎖之前呼叫，tee 才不持有鎖。
+risu_relay() {
+    exec > >(tee -p /dev/null); risu_out=$!
+    exec 2> >(tee -p /dev/null >&2); risu_err=$!
+    trap risu_end EXIT
+    # 被訊號結束不算結束：此時 EXIT trap 看到的 $? 是 0，所以放棄紀錄。
+    trap 'risu_record_file=""; exit 143' TERM HUP INT
+}
+
+# 記下這次操作的開始：<之前的服務狀態：none、running、partly、stopped、unknown>。
+# 先寫暫存檔再改名，紀錄不會只有一半。寫不下時 stop 照常停止，其他操作停下。
+risu_record() {
+    local file=/workspace/risu/$risu_kind-change
+    [[ $risu_action != stop ]] || file=/workspace/risu/$risu_kind-stop
+    if { (umask 077 && printf 'operation=%s\nstarted=%s\nearlier=%s\n' "$risu_action" "$risu_started" "$1" > "$file.tmp") &&
+        mv -f "$file.tmp" "$file"; } 2>/dev/null; then
+        risu_record_file=$file
+    elif [[ $risu_action != stop ]]; then
+        echo "寫不了操作紀錄：$file" >&2
+        exit 1
+    fi
+}
+
+# 結束時寫下紀錄的結果、放開鎖、關閉輸出，等兩個 tee 結束，主機上才不會留下它們。
+risu_end() {
+    local rc=$? outcome=completed
+    (( rc == 0 )) || outcome=failed
+    # 大於 128 是被訊號結束，不算結束。
+    if [[ -n $risu_record_file ]] && (( rc <= 128 )); then
+        # 一次寫完兩行。
+        { printf 'ended=%(%s)T\noutcome=%s\n' -1 "$outcome" >> "$risu_record_file"; } 2>/dev/null || true
+    fi
+    exec 3>&- 4>&- 5>&- 6>&- >&- 2>&-
+    wait "$risu_out" "$risu_err" || true
+    exit "$rc"
 }
 
 # 以 >> 把鎖檔開在 <fd>，不清掉內容、不改修改時間。
@@ -43,7 +101,7 @@ risu_old_lock() {
     # 開啟之前讀：這是持有者開始的時間。
     since=$(stat -c %Y "$3" 2>/dev/null) || since=''
     risu_open "$1" "$3" || return 0
-    flock -w 1 "$1" || { risu_fact v0.1.0 "$2" "${since:-$(stat -c %Y "$3")}"; exit 1; }
+    risu_flock "$1" || { risu_fact v0.1.0 "$2" "${since:-$(stat -c %Y "$3")}"; exit 1; }
 }
 
 # 取得一個家族在 v0.1.0 用的鎖；它的 run 資料夾不存在時沒有鎖可取。
@@ -60,7 +118,7 @@ risu_old_locks() {
 risu_look() {
     [[ -f $2 ]] || return 0
     exec 4< "$2"
-    flock -s -w 1 4 || { risu_running=$1; risu_fact v0.1.0 "$1" "$(stat -c %Y "$2")"; return 1; }
+    risu_flock -s 4 || { risu_running=$1; risu_fact v0.1.0 "$1" "$(stat -c %Y "$2")"; return 1; }
     exec 4<&-
 }
 
@@ -82,7 +140,9 @@ risu_family() {
     fi
     case $risu_action in
         deploy|switch|restart|stop|prepare)
-            { printf '%s %s %(%s)T\n' "$risu_action" "$1" -1 > "$risu_lock"; } 2>/dev/null || true ;;
+            risu_kind=$1
+            printf -v risu_started '%(%s)T' -1
+            { printf '%s %s %s\n' "$risu_action" "$1" "$risu_started" > "$risu_lock"; } 2>/dev/null || true ;;
         status)
             # 這個家族的首次部署還在進行、沒有設定可以回報：只說明進行中的操作。
             [[ $1 != "$risu_running" || -s $app/$state ]] || exit 0 ;;
@@ -90,11 +150,21 @@ risu_family() {
 }
 
 case $risu_action in
+    deploy|switch|restart|stop) risu_relay ;;
+esac
+
+case $risu_action in
+    deploy|switch|restart|stop|prepare|status|verify|key)
+        # 在建立任何東西之前檢查。
+        command -v flock >/dev/null || risu_unlockable flock ;;
+esac
+
+case $risu_action in
     deploy|switch|restart|stop|prepare)
         # fd 3 是 RISU 的鎖，4 到 6 是 v0.1.0 的鎖，都持有到 Bash 結束。
         (umask 077 && mkdir -p /workspace/risu) 2>/dev/null || true
         if risu_open 3 "$risu_lock"; then
-            flock -w 1 3 || { risu_busy; exit 1; }
+            risu_flock 3 || { risu_busy; exit 1; }
         fi
         if [[ $risu_action == prepare ]]; then
             # prepare 不持有 v0.1.0 的鎖，只看一眼。
@@ -105,7 +175,7 @@ case $risu_action in
         fi ;;
     status|verify|key)
         # 只看一眼：共享鎖看完立即放開。鎖檔不存在就沒有人持有，不建立任何東西。
-        if [[ -f $risu_lock ]] && { exec 3< "$risu_lock"; ! flock -s -w 1 3; }; then
+        if [[ -f $risu_lock ]] && { exec 3< "$risu_lock"; ! risu_flock -s 3; }; then
             risu_busy
             [[ $risu_action == status ]] || exit 1
         else

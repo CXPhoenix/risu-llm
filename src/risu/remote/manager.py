@@ -1400,6 +1400,11 @@ def main(action, value=None):
             if CLASSROOM:
                 say(f'學生金鑰數：{len(read_keys())-1}；未顯示金鑰內容。')
         return
+    if action == 'earlier':
+        # 給操作紀錄用：這次操作之前的服務狀態，依引擎與 Gateway 是否在執行。
+        up = [any(owned(kind) for kind in kinds) for kinds in (('llama', 'vllm'), ('nginx', 'caddy'))]
+        print('none' if not saved else 'running' if all(up) else 'partly' if any(up) else 'stopped')
+        return
     check_ownership(old, old)
     if action == 'model-source':
         print(requested_source(saved))
@@ -1563,7 +1568,7 @@ def verify_stream(conf, key):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'stop', 'check', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'stop', 'check', 'check-key', 'dependencies', 'model-source', 'earlier', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:
