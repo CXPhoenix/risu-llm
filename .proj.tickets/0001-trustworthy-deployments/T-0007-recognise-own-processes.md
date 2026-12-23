@@ -23,10 +23,10 @@ signalled. Before each request that carries a key, RISU has checked who listens 
 
 Brackets name the part of a criterion that this ticket delivers; other tickets deliver the rest.
 
-- [ ] AC-38
-- [ ] AC-39
-- [ ] AC-47
-- [ ] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
+- [x] AC-38
+- [x] AC-39
+- [x] AC-47
+- [x] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
 
 Matrix rows (counted from the top of each section, header excluded): section 2: 2, 3; section 7: 1, 2, 3, 8;
 section 8: 10.
@@ -333,3 +333,31 @@ only; product and tests stay as they are. Its four remarks, decided by the maste
 
 Three remarks of low severity about messages go to T-0015: naming the log file when Basalt has ended before it is verified;
 naming the holder of a port when waiting for it takes too long; a program whose name is empty.
+
+### 2026-12-24 — final gate
+
+Released by the master after all three members of the committee had agreed. On 4a2d6d9c3bba043b55783b269f85b86bc468fb95, clean
+tree before and after, containing `main` at c6dac11, two parts at the same time. Each ran once.
+
+| Platform | Command | Exit | Result |
+|---|---|---|---|
+| Ubuntu 24.04 in WSL, Python 3.14.2 | `uv run pytest -n 4 --cov=risu --cov-report=term-missing` | 0 | 242 passed in 431.85s (0:07:11) |
+| Windows, Python 3.14.11 | `uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py` | 0 | 154 passed in 55.25s |
+
+No warnings, nothing skipped.
+
+| File | Statements | Missed | Coverage | Missed lines |
+|---|---|---|---|---|
+| `cli.py` | 259 | 8 | 97 % | 56-57, 209, 250, 287, 405, 422, 430 |
+| `deploy.py` | 164 | 10 | 94 % | 86, 114, 116, 122, 131, 147, 149, 151, 196, 344 |
+| `preflight.py` | 40 | 0 | 100 % | |
+| `terminal.py` | 53 | 0 | 100 % | |
+| `transport.py` | 87 | 2 | 98 % | 107, 167 |
+| Total | 603 | 20 | 97 % | |
+
+The coverage report table of stage 5 holds for this commit, with the tests added by the corrections. None of the missed lines
+belongs to this ticket; they are the ones listed for T-0006, further down in the files. The files in `src/risu/remote/`, where
+most of this ticket is, run on the Remote Host and have no number: the table by row stands for them. The criteria are ticked as
+verified with stand-ins for the engines; the master records the checks on real hosts.
+
+READY TO MERGE at 4a2d6d9c3bba043b55783b269f85b86bc468fb95
