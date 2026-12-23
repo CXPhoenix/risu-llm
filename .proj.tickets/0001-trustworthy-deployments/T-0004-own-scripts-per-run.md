@@ -23,8 +23,8 @@ also work when the disk of the Remote Host is full.
 
 Brackets name the part of a criterion that this ticket delivers; other tickets deliver the rest.
 
-- [ ] AC-65
-- [ ] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
+- [x] AC-65
+- [x] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
 
 Matrix rows (counted from the top of each section, header excluded): section 6: 4.
 
@@ -171,7 +171,7 @@ because it starts in another way; its two functions differ from the original onl
 | 2 | `test_own_scripts.py::test_a_deploy_runs_its_own_scripts_and_stores_none` | AC-65 (replaced); "Settled" 3, 5 | the script written to its fixed path and run from there: found during the download | Basalt and llama.cpp, which take the same way; settings files that overlapping commands share (T-0005) |
 | 3 | `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space`, Ubuntu 24.04 and 20.04 | "Settled" 2, 4 | a here-document on the way to `stop`: 20.04 failed; a file written there: both failed | that no folder is created: the folders of a Deployment exist already. `deploy`, `switch` and vLLM on Ubuntu 20.04: the stand-ins need Python 3.12 |
 | 4 | `test_v010.py::test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 engines | ticket, criterion 2 | the manager written to its fixed path: llama.cpp and vLLM failed | |
-| 5 | `test_cli.py::test_a_login_without_root_is_told_so_whatever_is_deployed` | ticket, criterion 2 | the check after the search for a Deployment | `prepare`, whose scripts check root themselves |
+| 5 | `test_cli.py::test_a_login_without_root_is_told_so_before_the_search_for_a_deployment` | ticket, criterion 2 | the check after the search for a Deployment | `prepare`, whose scripts check root themselves |
 | 6 | `test_secrets.py::test_the_token_reaches_only_the_download_step`, 3 engines | AC-49 | the line that turns echoing off moved into the group: all 3 failed | |
 | existing | `test_secrets.py` | "Settled" 7; AC-46, AC-49 | | the only process that may hold a token is now the download |
 | existing | `test_cli.py`, record of bundled scripts | AC-55 | | `.py` files included |
@@ -224,6 +224,8 @@ Known limits, not corrected:
 - B-05: a Remote Host whose shell runs in POSIX mode with Bash 5.0.
 - B-06, V-07: line numbers and process names are less telling when somebody debugs on the host.
 - P-06: as above.
+- While a command for llama.cpp or vLLM runs, it has one child process that has ended and is not yet collected. On a
+  Remote Host whose PID 1 does not collect such processes it stays; the result is not affected. Left to T-0007.
 
 Other tickets: V-03 to T-0007; V-06 and B-04 to T-0027, which ships in the same version; V-01, V-02 and V-11 to the
 next epic. The documents that still speak of an upload (D-01 to D-04) are the master's.
@@ -252,3 +254,38 @@ stand-ins for the engines. Exit 0, 7 passed in 76 s; the script is not kept.
 | `restart` on a full disk | llama.cpp, Basalt | exit 1, "No space left on device"; the same engine process still answers; `stop` then exits 0 and closes both ports |
 
 Not covered: a real host, real engines, `deploy` on Ubuntu 20.04.
+
+### 2026-12-23 — review committee
+
+The committee (three models) looked at 61cd521, all three agreed; nothing had to be corrected. The master also checked
+that the three `prepare` scripts create their folders themselves: on an Ubuntu 24.04 container without `/workspace`
+the default one creates it and begins its download.
+
+### 2026-12-23 — final gate
+
+Released by the master. On 61cd52106f2a4eda209c885ad1e88701049e3084, clean tree before and after, containing `main` at
+1dbc77e, two parts at the same time, as the user decided on 2026-12-23. Each ran once.
+
+| Platform | Command | Exit | Result |
+|---|---|---|---|
+| Ubuntu 24.04 in WSL, Python 3.14.2 | `uv run pytest -n 4 --cov=risu --cov-report=term-missing` | 0 | 221 passed in 485.99 s (0:08:05) |
+| Windows, Python 3.14.11 | `uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py` | 0 | 149 passed in 66.33 s (0:01:06) |
+
+No warnings, nothing skipped.
+
+| File | Statements | Missed | Coverage | Missed lines |
+|---|---|---|---|---|
+| `cli.py` | 174 | 11 | 94 % | 48-49, 158, 173, 208, 226-227, 302, 311-312, 317 |
+| `deploy.py` | 122 | 12 | 90 % | 63, 91, 93, 99, 108, 124, 126, 128, 169, 250-253 |
+| `preflight.py` | 40 | 0 | 100 % | |
+| `terminal.py` | 53 | 0 | 100 % | |
+| `transport.py` | 73 | 2 | 97 % | 99, 149 |
+| Total | 462 | 25 | 95 % | |
+
+The coverage report table of stage 5 holds for this commit: which test covers which criterion has not changed, and row 3
+now stops both scripts' services on a full disk. In `deploy.py` the missed lines are refusals of unusable options, the
+options for name, context and parallel without a model, and the choice of the two `prepare` scripts for llama.cpp;
+those two were checked by hand (stages 6 and 7). The files in `src/risu/remote/` run on the Remote Host and have no
+number. The criteria are ticked as verified with stand-ins for the engines and not on a real host.
+
+READY TO MERGE at 61cd52106f2a4eda209c885ad1e88701049e3084
