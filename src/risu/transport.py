@@ -34,6 +34,10 @@ class ConnectError(TransportError):
     """連不上 Remote Host，或連線中斷。"""
 
 
+class ConnectionLost(ConnectError):
+    """連線建立之後、腳本還沒結束就中斷。"""
+
+
 class AuthError(TransportError):
     """Remote Host 不接受登入憑證。"""
 
@@ -152,13 +156,15 @@ class SshTransport:
                         pump(process.stdout, "stdout"), pump(process.stderr, "stderr")
                     )
                     await process.wait()
-                except BaseException:
+                except BaseException as error:
                     # 不先中止連線，離開 create_process 會一直等到遠端指令結束。
                     connection.abort()
+                    if isinstance(error, (OSError, asyncssh.Error)):
+                        raise ConnectionLost(str(error) or type(error).__name__) from error
                     raise
                 returncode = process.returncode
         if returncode is None:
-            raise ConnectError("連線在腳本結束前中斷")
+            raise ConnectionLost("連線在腳本結束前中斷")
         return CommandResult(
             exit_status=returncode,
             stdout="".join(collected["stdout"]),

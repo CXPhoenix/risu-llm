@@ -40,6 +40,8 @@ _BASALT = _Stack(
 
 # 操作的鎖；組在每一段操作的文字裡，只放一次。
 _OPERATION = "operation.sh"
+# session 結束時跟著結束的步驟；組在 operation.sh 之後。
+_SESSION = "session.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
 _MODULES = ("limits", "nginx_audit", "supervise_vllm")
@@ -311,5 +313,9 @@ def run_prepare(
     # prepare 不分家族。安裝腳本不接受位置參數，所以執行它之前清掉；
     # 它的輸出都改到 stderr，stdout 只留給 operation.sh 回報事實。
     lines += [_REQUIRE_ROOT, "set -- prepare", remote_script(_OPERATION), "risu_family -"]
-    lines += ["set --", "exec >&2", remote_script(name)]
+    script = remote_script(name)
+    if name != "prepare_linux_server.sh":
+        # 整支腳本在 session 結束時跟著結束。
+        script = f"risu_prepare() {{\n{script}\n}}\nwhile_connected risu_prepare"
+    lines += [remote_script(_SESSION), "set --", "exec >&2", script]
     return transport.run_script("\n".join(lines), on_output=on_output)

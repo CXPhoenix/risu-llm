@@ -14,6 +14,7 @@
 | `prepare_vllm.sh` | RISU 自行撰寫；vLLM 與 transformers 的版本釘在腳本開頭 | — | — | — |
 | `preflight.sh` | RISU 自行撰寫 | — | — | — |
 | `operation.sh` | RISU 自行撰寫；一台 Remote Host 一次只執行一個操作的鎖與操作紀錄 | — | — | — |
+| `session.sh` | RISU 自行撰寫；SSH session 結束時結束進行中的步驟 | — | — | — |
 | `deploy_basalt.sh` | RISU 自行撰寫；Caddyfile 的內容取自 `deploy_student_llama.sh`；Basalt 與 Caddy 的版本與 SHA-256 釘在腳本開頭 | — | — | — |
 
 `manager.py`、`nginx_audit.py` 與 `supervise_vllm.py` 原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把 `operation.sh`、四個 `.py` 檔和腳本組成一段文字；要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：

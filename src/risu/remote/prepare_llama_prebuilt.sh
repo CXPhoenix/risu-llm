@@ -52,6 +52,8 @@ BIN="$BIN_DIR/llama-server"
 rm -f "$APP/cache/$LLAMA_FILE"
 
 # CUDA 12 的執行期函式庫：主機有就用主機的。
+# 壓縮檔還在快取裡就代表沒有解完，解出來的函式庫不沿用。
+[[ ! -e "$APP/cache/$CUDART_FILE" ]] || rm -rf "$APP/cuda"
 CUDA_DIR=''
 for dir in /usr/local/cuda/lib64 /usr/local/cuda-12*/lib64 "$APP/cuda/${CUDART_FILE%.tar.gz}"; do
   [[ -r "$dir/libcublas.so.12" && -r "$dir/libcudart.so.12" ]] && { CUDA_DIR="$dir"; break; }

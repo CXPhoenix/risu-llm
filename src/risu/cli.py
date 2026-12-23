@@ -14,6 +14,7 @@ from risu.terminal import TextCleaner, clean_text, clean_value
 from risu.transport import (
     AuthError,
     ConnectError,
+    ConnectionLost,
     HostKeyError,
     LocalSetupError,
     OutputError,
@@ -356,10 +357,14 @@ _HANDLERS = {
 
 
 def _interrupted(args: argparse.Namespace, what: str) -> None:
-    if args.command in ("preflight", "tunnel"):
-        args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
-    follow = "。" if args.command == "prepare" else f"；執行 {_command(args, 'status')} 查看。"
-    print(f"\n{what}。遠端的工作可能仍在進行{follow}", file=sys.stderr)
+    if args.command == "prepare":
+        source = " --from-source" if args.from_source else ""
+        follow = f"安裝沒有完成。請等一分鐘，再執行一次：{_command(args, 'prepare')}{source}"
+    else:
+        if args.command in ("preflight", "tunnel"):
+            args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
+        follow = f"遠端的工作可能仍在進行；執行 {_command(args, 'status')} 查看。"
+    print(f"\n{what}。{follow}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -391,7 +396,10 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
     except ConnectError as error:
-        print(f"連線失敗：無法連到遠端主機（{clean_value(str(error))}）", file=sys.stderr)
+        if args.command == "prepare" and isinstance(error, ConnectionLost):
+            _interrupted(args, f"連線中斷（{clean_value(str(error))}）")
+        else:
+            print(f"連線失敗：無法連到遠端主機（{clean_value(str(error))}）", file=sys.stderr)
     except ProtocolError as error:
         print(f"輸出格式錯誤：遠端腳本的輸出無法解讀（{clean_text(str(error))}）", file=sys.stderr)
     except KeyboardInterrupt:

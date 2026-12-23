@@ -154,7 +154,7 @@ risu_family() {
 
 case $risu_action in
     deploy|switch|restart|stop|prepare)
-        [[ $risu_action == prepare ]] || risu_relay
+        risu_relay
         # 在建立任何東西之前檢查。
         command -v flock >/dev/null || risu_cannot_lock flock
         # fd 3 是 RISU 的鎖，4 到 6 是 v0.1.0 的鎖，都持有到 Bash 結束。
