@@ -1,13 +1,14 @@
-"""`prepare` 中斷後再執行一次就能完成：真的 risu 與 sshd，下載與解壓用的指令是替身。"""
+"""`prepare` 中斷後再執行一次就能完成：真的 risu、sshd、uv 與 git，下載、套件與編譯用的指令是替身。"""
 
 import io
 import shlex
 import tarfile
 import time
 
-from deploy_host import vllm_wheels
+from deploy_host import vllm_wheels, wheel
 from probes import in_host, send_signal
 from risu_cli import command_words, risu, start_risu, ssh_options
+from test_one_operation import _assert_line_with_start_time, _date, _refused
 
 _HERE = "/opt/risu-test"
 _HELD = f"{_HERE}/held"
@@ -16,6 +17,8 @@ _CUDART = f"cudart-{_LLAMA}-bin-ubuntu-cuda-12.8-x64"
 _LIBRARIES = {"libcublas.so.12": b"cublas\n" * 100, "libcudart.so.12": b"cudart\n" * 100}
 _APP = "/workspace/risu-llama"
 _VLLM = "/workspace/risu-vllm"
+_BUILD = "/workspace/linux-server-build"
+_ENV_FILE = "/workspace/llama-cpp-env.sh"
 
 # 下載：把 -o 指定的檔案寫成和網址同名的壓縮檔。
 # 停住時只寫一部分，留下一個不理會 SIGTERM 的子程序，之後沒有任何輸出。
@@ -72,6 +75,69 @@ if [ "$1" = pip ] && [ -e {_HERE}/hold-pip ]; then
     exec sleep 600
 fi
 """
+# 從原始碼建置用的替身；git 是真的，來源指到容器裡的倉庫。
+_GITCONFIG = f'''[url "file://{_HERE}/llama.cpp"]
+    insteadOf = https://github.com/ggml-org/llama.cpp.git
+'''
+_MAKE_REPOSITORY = """
+set -e
+git init -q "$1" && cd "$1"
+for name in CMakeLists.txt ggml.c llama.cpp server.cpp; do echo "$name" > "$name"; done
+git add .
+git -c user.name=risu -c user.email=risu@example.invalid commit -qm source
+git tag b12864
+"""
+# 沒有先下載，或安裝時可以連網路，都算失敗。停住時停在安裝途中，放行後寫幾行輸出與一個記號。
+_APT_GET = f"""#!/bin/sh
+case " $* " in
+    *" update "*) exit 0 ;;
+    *" --download-only "*) : > {_HERE}/downloaded; exit 0 ;;
+esac
+[ -e {_HERE}/downloaded ] || {{ echo '安裝之前沒有下載' >&2; exit 100; }}
+case " $* " in *" --no-download "*) ;; *) echo '安裝時可以連網路' >&2; exit 100 ;; esac
+rm {_HERE}/downloaded
+if [ -e {_HERE}/hold-apt ]; then
+    : > {_HELD}
+    while [ -e {_HERE}/hold-apt ]; do sleep 0.2; done
+    for line in 1 2 3 4 5; do echo "安裝中 $line"; done
+    : > {_HERE}/installed
+fi
+"""
+# 停住時工具環境只建立了一部分。
+_PYTHON3 = f"""#!/bin/sh
+if [ "$1 $2" = "-m venv" ] && [ -e {_HERE}/hold-venv ]; then
+    mkdir -p "$3/bin" && echo 'home = /usr/bin' > "$3/pyvenv.cfg"
+    : > {_HELD}
+    exec sleep 600
+fi
+exec /usr/bin/python3 "$@"
+"""
+# 停住時只取出一部分檔案，HEAD 還沒有指到任何 commit。
+_GIT = f"""#!/bin/sh
+if [ "$3" = checkout ] && [ -e {_HERE}/hold-git ]; then
+    /usr/bin/git -C "$2" show FETCH_HEAD:ggml.c > "$2/ggml.c"
+    : > {_HELD}
+    exec sleep 600
+fi
+exec /usr/bin/git "$@"
+"""
+# 建出來的 llama-server 看得到 CUDA 裝置。
+_CMAKE = '''import os, sys
+
+
+def main():
+    words = sys.argv[1:]
+    if words == ["--version"]:
+        print("cmake version 3.31.10")
+    elif words[0] == "--build":
+        server = os.path.join(words[1], "bin", "llama-server")
+        os.makedirs(os.path.dirname(server), exist_ok=True)
+        with open(server, "w") as file:
+            file.write("#!/bin/sh\\necho 'CUDA0: Fake RTX 3090'\\n")
+        os.chmod(server, 0o755)
+    else:
+        os.makedirs(words[words.index("-B") + 1], exist_ok=True)
+'''
 # 服務這次連線的 sshd 程序，不是監聽連線的那一個。
 _SESSION_SSHD = """
 for p in /proc/[0-9]*; do
@@ -229,3 +295,68 @@ def test_an_interrupted_vllm_prepare_can_be_run_again(new_host, client_key):
     code, out, err = risu("prepare", *host, *engine)
     assert code == 0, out + err
     in_host(container, "test", "-e", f"{_VLLM}/venv/kept-by-the-test")
+
+
+def _lay_out_build(container: str) -> None:
+    for path, content in (
+        ("/usr/local/bin/nvidia-smi", "#!/bin/sh\necho 'Fake RTX 3090, 24576 MiB'\n"),
+        ("/usr/local/bin/nvcc", "#!/bin/sh\necho 'Cuda compilation tools, release 12.8, V12.8.93'\n"),
+        ("/usr/local/bin/c++", "#!/bin/sh\n"),
+        ("/usr/local/bin/apt-get", _APT_GET),
+        ("/usr/local/bin/python3", _PYTHON3),
+        ("/usr/local/bin/git", _GIT),
+        ("/etc/gitconfig", _GITCONFIG),
+        ("/etc/pip.conf", f"[global]\nno-index = true\nfind-links = {_HERE}/packages\n"),
+    ):
+        _write(container, path, content.encode())
+    name, content = wheel("cmake", "3.31.10", {"cmake/__init__.py": _CMAKE}, "cmake = cmake:main\n")
+    _write(container, f"{_HERE}/packages/{name}", content)
+    in_host(container, "sh", "-c", _MAKE_REPOSITORY, "sh", f"{_HERE}/llama.cpp")
+
+
+def _wait_until_the_session_is_gone(container: str) -> None:
+    deadline = time.monotonic() + 30
+    while in_host(container, "sh", "-c", _SESSION_SSHD):
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+
+
+def test_an_interrupted_build_from_source_can_be_run_again(one_host, ssh_image_git, client_key):
+    machine = one_host(ssh_image_git)
+    container, host = machine.container, ssh_options(machine, client_key)
+    _lay_out_build(container)
+    source = ["--from-source"]
+
+    # 安裝系統套件途中 client 被結束。
+    earliest = _date(container)
+    prepare = _start_held(container, host, "hold-apt", *source)
+    prepare.kill()
+    _wait_until_the_session_is_gone(container)
+
+    # 安裝還在做：其他指令看得到原因。
+    code, out, err = risu("status", *host)
+    assert code == 1, out + err
+    _assert_line_with_start_time(container, out, "正在安裝系統套件，要等它做完（risu prepare），開始時間 ", earliest)
+    _refused(container, host, "risu prepare 正在這台主機上安裝系統套件，要等它做完", earliest, "prepare", *source)
+
+    # 放行：安裝沒有被中斷，寫得完輸出；之後什麼都不再開始，鎖放開。
+    in_host(container, "rm", f"{_HERE}/hold-apt")
+    _assert_nothing_left(container, time.monotonic())
+    in_host(container, "test", "-e", f"{_HERE}/installed")
+    in_host(container, "test", "!", "-e", f"{_BUILD}/tools-venv")
+
+    # 再執行一次，建立工具環境途中 client 被結束。
+    _kill_held(container, host, "hold-venv", *source)
+
+    # 再執行一次，取出原始碼途中 client 被結束。
+    _kill_held(container, host, "hold-git", *source)
+
+    # 不停住，再執行一次。環境檔是改名換上的：原有的檔案不是原地改寫。
+    in_host(container, "sh", "-c", f"rm -f {_HERE}/hold-*")
+    _write(container, _ENV_FILE, b"# earlier\n")
+    earlier = in_host(container, "stat", "-c", "%i", _ENV_FILE)
+    code, out, err = risu("prepare", *host, *source)
+    assert code == 0, out + err
+    assert b"export LLAMA_SERVER_BIN=" in in_host(container, "cat", _ENV_FILE)
+    assert in_host(container, "stat", "-c", "%i", _ENV_FILE) != earlier
+    in_host(container, "test", "!", "-e", f"{_ENV_FILE}.tmp")

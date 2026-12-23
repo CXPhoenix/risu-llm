@@ -217,11 +217,15 @@ _FACT = "RISU-FACT\t"
 
 @dataclass(frozen=True)
 class Busy:
-    """Remote Host 上另一個操作正在執行；讀不出是哪一個時三個值都是 None。"""
+    """Remote Host 上另一個操作正在執行；讀不出是哪一個時前三個值都是 None。
+
+    packages 表示它正在安裝系統套件。
+    """
 
     operation: str | None = None
     family: str | None = None
     started: int | None = None
+    packages: bool = False
 
 
 @dataclass(frozen=True)
@@ -238,10 +242,14 @@ def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
     """
     before, marker, rest = line.rstrip("\r\n").partition(_FACT)
     values = rest.split("\t")
+    # 安裝系統套件時多一個值。
+    packages = len(values) == 5 and values[4] == "packages"
+    if packages:
+        values.pop()
     if marker and values == ["busy"]:
         return before, Busy()
     if marker and len(values) == 4 and values[0] == "busy" and re.fullmatch(r"[0-9]{1,10}", values[3]):
-        return before, Busy(values[1], values[2], int(values[3]))
+        return before, Busy(values[1], values[2], int(values[3]), packages)
     if marker and values in (["missing", "flock"], ["missing", "lock"]):
         return before, Missing(values[1])
     return line, None
@@ -315,7 +323,7 @@ def run_prepare(
     lines += [_REQUIRE_ROOT, "set -- prepare", remote_script(_OPERATION), "risu_family -"]
     script = remote_script(name)
     if name != "prepare_linux_server.sh":
-        # 整支腳本在 session 結束時跟著結束。
+        # 整支腳本在 session 結束時跟著結束；prepare_linux_server.sh 自己分段呼叫 while_connected。
         script = f"risu_prepare() {{\n{script}\n}}\nwhile_connected risu_prepare"
     lines += [remote_script(_SESSION), "set --", "exec >&2", script]
     return transport.run_script("\n".join(lines), on_output=on_output)

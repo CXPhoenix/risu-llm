@@ -20,9 +20,9 @@ risu_report_busy() {
 risu_report_holder() {
     local line=''
     { IFS= read -r line < "$risu_lock"; } 2>/dev/null || true
-    if [[ $line =~ ^(deploy|switch|restart|stop|prepare)\ (classic|basalt|-)\ ([0-9]{1,10})$ ]]; then
+    if [[ $line =~ ^(deploy|switch|restart|stop|prepare)\ (classic|basalt|-)\ ([0-9]{1,10})(\ packages)?$ ]]; then
         risu_running=${BASH_REMATCH[2]}
-        risu_report_busy "${BASH_REMATCH[@]:1}"
+        risu_report_busy "${BASH_REMATCH[@]:1:3}" ${BASH_REMATCH[4]:+packages}
     else
         risu_report_busy
     fi
@@ -132,6 +132,11 @@ risu_look_old() {
         risu_look basalt /workspace/basalt-llm/run/setup.lock
 }
 
+# 鎖檔寫上這次的操作與開始時間；正在安裝系統套件時 $1 是 packages。
+risu_note() {
+    { printf '%s %s %s%s\n' "$risu_action" "$risu_kind" "$risu_started" "${1:+ $1}" > "$risu_lock"; } 2>/dev/null || true
+}
+
 # 家族確定後立刻記下這次的操作，給被拒絕的指令與 status 看。
 risu_family() {
     local app=/workspace/student-llm state=config.json
@@ -145,7 +150,7 @@ risu_family() {
         deploy|switch|restart|stop|prepare)
             risu_kind=$1
             printf -v risu_started '%(%s)T' -1
-            { printf '%s %s %s\n' "$risu_action" "$1" "$risu_started" > "$risu_lock"; } 2>/dev/null || true ;;
+            risu_note ;;
         status)
             # 這個家族的首次部署還在進行、沒有設定可以回報：只說明進行中的操作。
             [[ $1 != "$risu_running" || -s $app/$state ]] || exit 0 ;;

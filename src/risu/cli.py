@@ -166,6 +166,9 @@ def _report_fact(command: str, fact: deploy.Busy | deploy.Missing) -> None:
         if fact.operation == "prepare":
             # prepare 不算一次操作。
             report, refusal = "正在安裝推論引擎（risu prepare）", "risu prepare 正在這台主機上安裝推論引擎"
+            if fact.packages:
+                report = "正在安裝系統套件，要等它做完（risu prepare）"
+                refusal = "risu prepare 正在這台主機上安裝系統套件，要等它做完"
         else:
             who = "另一個 risu 指令"
             if fact.operation is not None:
