@@ -2,7 +2,7 @@
 id: T-0008
 title: "`stop` leaves nothing behind"
 epic: 0001-trustworthy-deployments
-status: todo
+status: processing
 blocked_by: [T-0007]
 ---
 
@@ -70,3 +70,98 @@ last 3 items under "Settled in this ticket". No criterion and no dependency chan
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last 2 items
 under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — design and test plan table
+
+Decided by the master under the user's advance acceptance of 2026-12-22, after a review by a fresh challenger whose 9
+required corrections are included. The master's two additions (design items 2 and 4) came with the approval and were not
+reviewed again. The user has not reviewed this table and can overrule it.
+
+**Design.**
+
+1. `stop` works from the processes of the Remote Host, not from the saved settings, and needs no Python. Both engine
+   families use the same Bash functions, which stand beside those of T-0007 in `processes.sh`.
+2. The processes of a family are: those that a valid process record names, those that carry the mark of the family, also
+   when their parent is gone, and all descendants of these. The processes of the session in which RISU itself runs, and
+   its ancestors, are never among them, whatever they carry; every service has a session of its own.
+3. "Cannot tell" has the meaning of T-0007 and is kept apart from "none". A process that no record names and whose
+   environment is not readable is not a RISU process.
+4. A signal is sent only to a process whose id and start time are both still those that were found. The Gateway is ended
+   first, then everything else. The topmost process of a service is asked to end and looks after its children; children that
+   outlive it are asked directly. After the grace period every process that is left is ended by force, and RISU waits up to
+   10 seconds until it is gone. A Gateway that does not end does not keep the Inference Engine from being ended.
+5. Grace periods: 45 seconds for llama.cpp and vLLM, 60 for Basalt, 45 for the Gateway, defined once, in Bash. The
+   supervisor of vLLM gives its child processes the same time as the Inference Engine; `RISU_VLLM_WORKER_GRACE_SECONDS` is
+   removed. The period for the Gateway no longer follows `SHUTDOWN_GRACE_SECONDS`. A `stop` ends its services within 125
+   seconds at most; with the locks, about 45 of the 180 seconds of AC-31 are left for T-0024.
+6. Results of `stop`:
+
+   | What is left | Exit | Message |
+   |---|---|---|
+   | nothing; also when a file cannot be removed, which is then named with the reason | 0 | as before, on stdout |
+   | a process that still exists | 1 | its program and process id |
+   | a process about which RISU cannot tell | 1 | the process; the other services are ended |
+   | no saved settings and no leftover services | 1 | no Deployment; if the other family has one, its `--engine` value |
+
+   While it waits, `stop` says on stderr for what and for how long at most, and says when it ends something by force.
+7. `deploy`, `switch` and `restart` end the old services in the same way, and start nothing when one does not end. This
+   ticket claims AC-30 for `stop` only; T-0014 and T-0015 verify it for the other commands.
+8. The earlier state in the record of an operation comes from the same list. `none` still means that there are no saved
+   settings, also with leftover services.
+9. One function tells whether a family has a state: saved settings, an operation in progress, or leftover services. In
+   this ticket only `stop` asks for leftover services; T-0009 extends it to the other commands. "No Deployment" is reported
+   as `RISU-FACT`, `no-deployment`, the family, and `other` when the other family has a state.
+10. **A `stop` next to a `prepare`.** `stop` has a lock file of its own, `/workspace/risu/stop.lock`, and takes it before
+    `operation.lock` and the three locks of v0.1.0. It writes its operation, family and start time there, and into
+    `operation.lock` when it holds that too. When `prepare` holds `operation.lock`, `stop` goes on and leaves the line of
+    `prepare` as it is. An empty line means that the holder is not known yet: `stop` looks again for about 5 seconds and
+    is then refused. Any other operation still refuses `stop`, until T-0024.
+11. The other commands look at `stop.lock` before they look at the locks of v0.1.0, so that a running `stop` is named as
+    such. This look does not wait. `status` names both a `prepare` and a `stop` next to it, and otherwise one operation.
+    An operation of v0.1.0 still refuses `stop` (AC-33).
+
+**For later tickets.** T-0009 uses the list and the function of item 9; `stop` needs no readable settings. For T-0024
+`stop.lock` stays usable, but a `stop` next to another operation has to leave out the locks of v0.1.0, which that operation
+holds, and needs a request of its own that names the operation, because the lock is free again once `stop` has ended. For
+T-0025 and T-0026 the line in `stop.lock` tells whether a recorded `stop` is still in progress.
+
+**Checked.** Prototypes of items 2 to 4, 10 and 11 in throw-away containers with Bash 5.2, most of them also with 5.0 or
+4.4. The master reports from rented machines with an RTX 5090: `stop` of all three Inference Engines with a real model
+ended within 2 seconds, the memory of the GPU was free afterwards and no process was left. Open until the short check
+after the merge of T-0007: what is left when the parent process of a real Basalt is ended by force.
+
+**Table.** "All stopped" always means: engine, its child process and Gateway are gone, nothing listens on the two ports,
+and model, saved settings and key file are unchanged. The stand-ins gain one behaviour, `worker`: the engine starts a child
+process that ignores the request to end and does not carry the mark.
+
+| # | Seam | Test intent | Scope | Acceptance criterion | Boundary conditions | Expected result | Must turn it red | New containers |
+|---|---|---|---|---|---|---|---|---|
+| 1 | CLI | Services that do not end on request. Misses Nginx | llama.cpp and Basalt; the scripts and grace periods differ | AC-29; AC-30; section 1, rows 46, 47, 49; "Settled" 2, 4 | engine paused, with `worker`: Basalt by `stop`, with `status` and a second `stop` meanwhile; llama.cpp by `restart`. Then both: Gateway paused, the engine ends first and `worker` stays | `stop`: ended by force only after the grace period, all stopped, exit 0, waiting and force announced; `status` names one operation; the second `stop` is refused and told of the first and its start; run again, exit 0. `restart`: exit 0, old engine and `worker` gone, new process id | no force; only the parent ended; children listed after the request; a time limit of its own in `manager.py`; an empty line in `stop.lock` | 0 |
+| 2 | CLI | A vLLM worker that needs 23 seconds. Misses real vLLM | vLLM with the default limits | "Settled" 3 | it ends by itself | not ended before; all stopped; exit 0 | the supervisor ends it by force earlier | 0 |
+| 3 | CLI | Leftover services without `--engine` | vLLM, which has a supervisor | AC-32; AC-58; AC-62; section 1, rows 45, 48 | supervisor gone, settings and records moved away; then the same with saved settings of Basalt | alone: exit 0, all stopped, key kept; again: no Deployment, exit 1, nothing changed. With Basalt: `--engine` asked for, services still running; with it only vLLM is stopped; again: no Deployment, and `--engine basalt` named | only settings looked at; only records looked at; the list of one family taken for the other | 1 |
+| 4 | CLI | Leftover services without a system-wide Python 3 | Basalt; existing test extended | AC-32 | settings, records and `python3` moved away; the environment of the Remote Host carries the mark, so `stop` does too | exit 0 without `--engine`, all stopped, record completed with `earlier=none` | Python used; `stop` counts itself | 0 |
+| 5 | remote script | A process that still exists after force | Basalt; shared function | AC-30; "Settled" 1, 2 | the Gateway, for which the last signal is made to have no effect | exit 1 after grace period and 10 seconds, Gateway named with process id, engine ended; a normal `stop` then exits 0 | success without looking; no waiting; the engine left out | 0 |
+| 6 | remote script | A process id taken over during the wait | Basalt; shared function | AC-38 | the engine ends and another process gets its id | exit 0; that process received no signal and lives on | only the process id compared | 0 |
+| 7 | CLI | Files that cannot be removed | llama.cpp and Basalt; the files differ | "Settled" 6 | the record of the Gateway and the engine's copy of the key | all stopped, exit 0, both named | giving up at either file | 0 |
+| 8 | CLI | `stop` next to a `prepare` | llama.cpp; the lock is shared | AC-61; section 6, row 16; "Settled" 5 | a real `prepare` in progress; then a holder that is not known at first, turns out to be a `prepare` and ends during the `stop` | `key` is told of the `prepare` and its start, `status` names both, all stopped, `prepare` still runs. Then `stop` is not refused; `key` and `deploy` are told of the `stop` and its start; its record is `completed` | the line of `prepare` replaced; `stop` taken for v0.1.0; `deploy` not refused; refused at an empty line | 1 |
+| 9 | remote script | Default grace periods | existing test, both scripts | AC-30 | | 45, 60 and 45 seconds, no separate one for workers | a default changed | 0 |
+| 10 | core | The line that reports "no Deployment" | existing cases extended | AC-58 | with and without `other` | parsed | not understood | 0 |
+| 11 | CLI | v0.1.0 Deployments keep working; a full disk | existing tests | ticket, criterion 7 | | unchanged | | 0 |
+
+New: 2 test functions and 2 containers. `tests/ssh_host/` does not change; the container of rows 5 and 6 gets the Docker
+options that row 6 needs. Section 1, row 46 "engine gone" is in row 1 of T-0007, and so are the marks of the other family
+and of another namespace; a process id that belongs to another process before `stop` begins is in its row 5. Existing tests
+that change: `test_shortened_limits.py` (rows 1, 2, 7), `test_one_operation.py` (row 4; a refused `stop` may create
+`stop.lock`), `test_basalt.py` (rows 5, 6), `test_limits.py`, `test_parse.py`. A read-only `/workspace` is tried once by
+hand in stage 8.
+
+**Known limits.**
+
+- A child process of a v0.1.0 service whose parent was already gone before `stop` began is not recognised. When it listens,
+  `restart` names it.
+- A vLLM supervisor started by v0.1.0 keeps its own time for its children until the next `risu restart`.
+- When the disk is full and the line of a running `prepare` could not be written, `stop` is refused.
+- A program that an Inference Engine starts for good inherits the mark and is ended too.
+- When the environment file of the Remote Host itself carries the mark, processes of other login sessions count as RISU's.
+
+Before code is written, ticket and design are compared with `main` after the merge of T-0007.
