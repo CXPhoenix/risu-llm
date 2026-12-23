@@ -158,8 +158,8 @@ if [[ -e "$SOURCE_DIR" ]]; then
   source_changes="$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" || fail "讀不到來源的狀態：$SOURCE_DIR。請先處理上面 git 的錯誤；不需要它的話，刪除後再執行一次。"
   [[ -z "$source_changes" ]] || fail "來源已有修改：$SOURCE_DIR。請使用另一個 WORKSPACE／LLAMA_CPP_REF。"
 else
-  # 取完才改成正式的名稱；中斷只會留下 .tmp，下次重做。
-  FETCH_DIR="$SOURCE_DIR.tmp"
+  # 在 RISU 的暫存資料夾裡取，取完才移到正式的位置；中斷只會留下暫存的，下次重做。
+  FETCH_DIR="$PREP/tmp/llama.cpp-source"
   rm -rf "$FETCH_DIR"
   mkdir "$FETCH_DIR"
   git -C "$FETCH_DIR" init -q

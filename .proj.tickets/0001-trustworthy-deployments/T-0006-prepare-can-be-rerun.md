@@ -201,7 +201,7 @@ record of the scripts passed again afterwards; the first change has no test of i
 | Row | Test | Criterion | Seen red by | Not covered, and why |
 |---|---|---|---|---|
 | 1 | `test_prepare.py::test_an_interrupted_prepare_ends_and_can_be_run_again` | AC-66; AC-25 (`prepare`); section 5, rows 10 and 16; "Settled" 1 | the session never seen as ended; only SIGTERM sent; the connection not aborted; unfinished libraries kept | a network failure the host does not notice; an SSH server without `sshd` above the Bash, tried once by hand; Ubuntu 20.04 and a login shell other than Bash, tried by hand before |
-| 2 | `…::test_an_interrupted_vllm_prepare_can_be_run_again` | AC-66; deliverable | an unusable `uv` kept; an incomplete environment kept; the environment rebuilt every time | the real packages |
+| 2 | `…::test_an_interrupted_vllm_prepare_can_be_run_again` | AC-66; deliverable | an unusable `uv` kept; an incomplete environment kept; the environment rebuilt every time | the real packages, tried once by the master on a rented host |
 | 3 | `…::test_an_interrupted_build_from_source_can_be_run_again` | D1; AC-25; AC-66; deliverable; "Settled" 3, 4 | the download outside of the interruptible step; `--from-source` missing in the message; the installation in the interruptible step; the build outside of it; no output relay; an unfinished checkout kept; the environment file overwritten in place | the real `apt-get`, tried by hand before; the real compiler; an interrupted compilation, tried with `make` before; a session that ends at the very end of the download |
 | 4 | `test_v010.py`, vLLM | "Settled" 2; criterion 3 | a `prepare` that prints the key file | the other two scripts, which do not read a key either |
 | 5 | `test_cli.py::test_remote_output_that_cannot_be_written_is_not_a_connection_problem`, `…::test_own_output_that_cannot_be_written_ends_without_a_traceback` (2 cases) | "Settled" 6 | the error treated as one of the connection | stderr that cannot be written either: exit status 120 instead of 2 |
@@ -288,7 +288,12 @@ The master also ran cba7ff3 against a rented host of GPUtw (Ubuntu 22.04): the O
 download of the prebuilt llama.cpp; the lock was free within 6 seconds and no process was left; the same command then
 completed in 20 seconds and `preflight` found the installed `llama-server`.
 
-Not covered: the real packages of vLLM, a compilation with CUDA, ARM64.
+The master ran 89edcc3 with the real packages of vLLM on a rented host with an RTX 5090 (Ubuntu 22.04): `prepare --engine
+vllm`, the Operator's process ended after 3.4 GB had been installed; the lock was free within 6 seconds and no process of
+`prepare` was left; the same command then exited 0 after 324 seconds, and `deploy` with a real model, `verify` and `stop`
+exited 0.
+
+Not covered: a compilation with CUDA, ARM64.
 
 ### 2026-12-23 — review committee, round 1
 
@@ -334,3 +339,12 @@ passed.
 
 The other two models agreed to 24910fa. Two texts were added on the order of the master: the message about a source whose
 state cannot be read says what to do, and a comment says what a new pinned version of the CUDA libraries has to change.
+
+### 2026-12-23 — review committee, round 3
+
+On 417f8bb the model that had asked for changes agreed to the protection of existing source folders and named one more
+point, corrected in the commit of this entry: the source is fetched in `linux-server-build/tmp/llama.cpp-source`, inside the
+temporary folder of RISU, and then moved to its place in one step. It is no longer fetched beside the source folders, so
+nothing there is ever removed. This replaces the folder with `.tmp` of round 2. The known limits do not change.
+
+Affected tests on Windows, exit 0 each: the test of row 3 and the record of the scripts.
