@@ -34,7 +34,7 @@ export UV_CACHE_DIR="$APP/cache" UV_HTTP_TIMEOUT=300
 
 # 環境檔與可執行的 python 都在才算完成；否則兩者都移除、整個重建，下載好的 wheel 留在快取裡。
 # 釘住的版本改了之後，中斷的升級會留下環境檔與裝到一半的環境，這個判斷那時要一起改。
-[[ -e /workspace/risu-vllm-env.sh && -x "$APP/venv/bin/python" ]] || rm -rf /workspace/risu-vllm-env.sh "$APP/venv"
+[[ -e /workspace/risu-vllm-env.sh && -x "$APP/venv/bin/python" ]] || { rm -f /workspace/risu-vllm-env.sh; rm -rf "$APP/venv"; }
 [[ -x "$APP/venv/bin/python" ]] || "$UV" venv --python 3.12 "$APP/venv" >&2
 say "安裝 $VLLM_SPEC（數 GB，需要幾分鐘）…"
 "$UV" pip install --python "$APP/venv/bin/python" --only-binary :all: \

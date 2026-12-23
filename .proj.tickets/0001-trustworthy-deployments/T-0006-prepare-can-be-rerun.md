@@ -58,7 +58,7 @@ Where they differ from the spec, these apply.
 
 **這張票做什麼：** 讓 `risu prepare` 中斷後會自己收尾，再執行一次就能完成。
 
-**做完之後：** 安裝引擎途中斷線，60 秒內就會結束；重跑同一個指令即可，不必到主機上刪檔案。
+**做完之後：** 安裝引擎途中斷線，主機察覺斷線後 60 秒內就會結束；重跑同一個指令即可，不必到主機上刪檔案。
 
 **和 spec 不同、你已同意的地方：**
 
@@ -226,7 +226,7 @@ Corrected in 89edcc3:
 | Finding | Severity | Correction |
 |---|---|---|
 | P-01, P-02 | medium | Tests: `--from-source` run again with the command of the message; the download of the system packages interrupted |
-| P-03, V-07 | medium | The environment of vLLM is complete only with its environment file and a usable `python`; otherwise both are made anew, also when `/workspace` outlived its container |
+| P-03, V-07 | medium; as a security candidate information | The environment of vLLM is complete only with its environment file and a usable `python`; otherwise both are made anew, also when `/workspace` outlived its container |
 | S-01, P-05, P-07, S-03 | medium, low | This text: what the table does not cover, the known limits, and that row 5 has 3 cases that use containers |
 | S-02, P-04 | medium, low | One needless removal is gone; a refused source folder is named, with what to do |
 | V-01, V-02, B-03 | low | A source folder that was built is not removed; when its state cannot be read, `prepare` stops and names it |
@@ -286,3 +286,26 @@ download of the prebuilt llama.cpp; the lock was free within 6 seconds and no pr
 completed in 20 seconds and `preflight` found the installed `llama-server`.
 
 Not covered: the real packages of vLLM, a compilation with CUDA, ARM64.
+
+### 2026-12-23 — review committee, round 1
+
+The committee (three models) looked at f02bade: two agreed, one agreed after changes. The master ordered these
+corrections, made in the commit of this entry:
+
+- A source folder is removed only when `git` says that it has no commit yet, which means that it was not fetched
+  completely. When `git` itself fails, `prepare` stops and leaves the folder as it is, with or without a `build` folder.
+  The committee had proposed to read `.git/HEAD` instead. That was not taken: in a folder where somebody made a branch of
+  their own, that file looks like the one of an unfinished folder. The exit status of `git rev-parse` tells all these
+  cases apart: 1 for an unfinished folder, 128 when `git` fails, 0 otherwise. Tried with git 2.43 and 2.25.
+- A source folder that has the mark but no `.git` yet is refused with its name; the known limit on folders covers it.
+- The environment file of vLLM is removed as a file, the environment as a folder.
+- Tests: the source with a branch and a change of its own stays when `git` fails, with and without `build` (seen red
+  before the correction); the limit of 60 seconds is checked after the lock was taken as well.
+- Texts: the security report says which downloads are compared with a SHA-256; the explanation for the user speaks of the
+  moment at which the host notices the end of the connection; the severity of V-07 is the same in both records.
+
+Not changed, as decided by the master: the careful wording for read-only commands when output cannot be written, and a
+command that has neither stdout nor a stderr that can be written.
+
+Affected tests, exit 0 each: `test_prepare` 3 passed on Windows and on Ubuntu 24.04 in WSL; the record of the scripts 2
+passed.

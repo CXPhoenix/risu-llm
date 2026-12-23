@@ -152,8 +152,10 @@ fi
 printf 'CMake: %s (%s)\n' "$SELECTED_CMAKE_VERSION" "$CMAKE_BIN"
 
 SOURCE_DIR="$PREP/src/llama.cpp-$LLAMA_CPP_REF"
-# 沒有建置資料夾也沒有 HEAD 就是沒有取完：受管理的刪掉重抓。
-if [[ -f "$SOURCE_DIR/.classroom-owned" && ! -d "$SOURCE_DIR/build" ]] && ! git --git-dir="$SOURCE_DIR/.git" rev-parse -q --verify HEAD >/dev/null; then
+# 以 1 結束是還沒有 commit，也就是沒有取完：受管理的刪掉重抓。git 本身失敗是 128，不刪，由下面讀狀態時停下。
+source_head=0
+[[ ! -d "$SOURCE_DIR/.git" ]] || git --git-dir="$SOURCE_DIR/.git" rev-parse -q --verify HEAD >/dev/null || source_head=$?
+if [[ -f "$SOURCE_DIR/.classroom-owned" && "$source_head" == 1 ]]; then
   rm -rf "$SOURCE_DIR"
 fi
 if [[ -e "$SOURCE_DIR" ]]; then
