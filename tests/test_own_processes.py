@@ -524,14 +524,18 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
             run.kill()
             raise AssertionError(run.output())
         time.sleep(0.2)
-    (gateway,) = pids_named(name, "caddy*")
-    send_signal(name, gateway, "TERM")
-    deadline = time.monotonic() + 10
-    while GATEWAY_PORT in listening_ports(name):
-        assert time.monotonic() < deadline, run.output()
-        time.sleep(0.1)
-    foreign = start_foreign(name, 18081, status=401)
-    clear_behaviour(name, "reply-delay")
+    try:
+        (gateway,) = pids_named(name, "caddy*")
+        send_signal(name, gateway, "TERM")
+        deadline = time.monotonic() + 10
+        while GATEWAY_PORT in listening_ports(name):
+            assert time.monotonic() < deadline, run.output()
+            time.sleep(0.1)
+        foreign = start_foreign(name, 18081, status=401)
+        clear_behaviour(name, "reply-delay")
+    except BaseException:
+        run.kill()
+        raise
     _fails_before_the_foreign_hears_anything(name, run, 18081, _not_sent(18081, foreign))
     end_foreign(name, foreign)
 
@@ -541,20 +545,29 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
     assert code == 1, out + err
     assert "[ERROR] Port 18081 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
 
-    # 經 Gateway 的請求會把 Key 轉給引擎：引擎的檢查都通過之後、Gateway 轉送之前，引擎換了。
-    run_to_success("restart")
+    # 經 Gateway 的請求會把 Key 轉給引擎：引擎的檢查都通過之後、Gateway 轉送之前，引擎結束了，
+    # 它的 port 沒有人監聽，或由外來程序監聽。
     install(name, "/usr/local/bin/awk", _AWK_THAT_WAITS)
-    with _verify_held_at_the_internal_key(name, host) as run:
-        in_host(name, "touch", "/tmp/hold")
-    try:
-        deadline = time.monotonic() + 30
-        while in_host(name, "sh", "-c", "test ! -e /tmp/held || echo held") != b"held\n":
-            assert run.process.poll() is None and time.monotonic() < deadline, run.output()
-            time.sleep(0.2)
-        kill_the_engine()
-        foreign = start_foreign(name, 18080)
-        in_host(name, "rm", "/tmp/held")
-    except BaseException:
-        run.kill()
-        raise
-    _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    for replaced in (False, True):
+        run_to_success("restart")
+        with _verify_held_at_the_internal_key(name, host) as run:
+            in_host(name, "touch", "/tmp/hold")
+        try:
+            deadline = time.monotonic() + 30
+            while in_host(name, "sh", "-c", "test ! -e /tmp/held || echo held") != b"held\n":
+                assert run.process.poll() is None and time.monotonic() < deadline, run.output()
+                time.sleep(0.2)
+            kill_the_engine()
+            foreign = start_foreign(name, 18080) if replaced else None
+            in_host(name, "rm", "/tmp/held")
+            if not replaced:
+                code, out, err = run.wait(120)
+        except BaseException:
+            run.kill()
+            raise
+        if replaced:
+            _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+        else:
+            assert code == 1, out + err
+            absent = "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。"
+            assert absent in err.splitlines(), out + err
