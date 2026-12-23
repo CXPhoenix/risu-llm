@@ -152,37 +152,30 @@ def _command(args: argparse.Namespace, name: str) -> str:
     return f"risu {name} {_host_words(args)}{engine}"
 
 
-def _refuse(command: str, reason: str) -> None:
-    print(f"{reason}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
-
-
 def _report_fact(command: str, fact: deploy.Busy | deploy.Missing) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
-    if not isinstance(fact, deploy.Missing):
-        _report_busy(command, fact)
-    elif command == "status":
-        print(f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。", flush=True)
+    if isinstance(fact, deploy.Missing):
+        report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"
+        refusal = f"{_MISSING[fact.what]}，無法確保一次只有一個操作。"
     else:
-        _refuse(command, f"{_MISSING[fact.what]}，無法確保一次只有一個操作。")
-
-
-def _report_busy(command: str, busy: deploy.Busy) -> None:
-    if busy.operation is None:
-        who, when = "另一個 risu 指令", "開始時間不明"
-    else:
-        family = clean_value(_FAMILIES.get(busy.family, busy.family))
-        operation = clean_value(busy.operation)
-        who = f"RISU v0.1.0 的操作（{family}）" if operation == "v0.1.0" else f"risu {operation}（{family}）"
-        if operation == "prepare":
-            who = "risu prepare "
-        when = f"開始時間 {datetime.fromtimestamp(busy.started):%Y-%m-%d %H:%M:%S}"
+        when = "開始時間不明"
+        if fact.started is not None:
+            when = f"開始時間 {datetime.fromtimestamp(fact.started):%Y-%m-%d %H:%M:%S}"
+        if fact.operation == "prepare":
+            # prepare 不算一次操作。
+            report, refusal = "正在安裝推論引擎（risu prepare）", "risu prepare 正在這台主機上安裝推論引擎"
+        else:
+            who = "另一個 risu 指令"
+            if fact.operation is not None:
+                family = clean_value(_FAMILIES.get(fact.family, fact.family))
+                name = "RISU v0.1.0 的操作" if fact.operation == "v0.1.0" else f"risu {clean_value(fact.operation)}"
+                who = f"{name}（{family}）"
+            report, refusal = f"操作進行中：{who.removeprefix('risu ')}", f"{who}正在這台主機上執行"
+        report, refusal = f"{report}，{when}", f"{refusal}，{when}。"
     if command == "status":
-        # prepare 不算一次操作。
-        running = "正在安裝推論引擎（risu prepare）" if busy.operation == "prepare" else f"操作進行中：{who.removeprefix('risu ')}"
-        print(f"{running}，{when}", flush=True)
+        print(report, flush=True)
     else:
-        doing = "安裝推論引擎" if busy.operation == "prepare" else "執行"
-        _refuse(command, f"{who}正在這台主機上{doing}，{when}。")
+        print(f"{refusal}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
 
 
 class _Stream:

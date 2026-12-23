@@ -57,13 +57,14 @@ def _files(container: str, *left_out: str) -> str:
     return "\n".join(line for line in lines if line.split(maxsplit=1)[1] not in left_out)
 
 
-def _assert_line_with_start_time(container: str, output: str, before: str, earliest: int, after: str = "") -> None:
+def _assert_line_with_start_time(container: str, output: str, before: str, earliest: int, after: str = "") -> str:
     """output 有一行是 before、開始時間、after；時間以這台電腦的時區表示，落在容器的兩次 date 之間（容許 1 秒的捨去）。"""
     lines = "\n".join(output.splitlines())
     named = re.search(rf"^{re.escape(before)}{_TIME}{re.escape(after)}$", lines, re.MULTILINE)
     assert named, (before, output)
     started = datetime.strptime(named[1], "%Y-%m-%d %H:%M:%S").timestamp()
     assert earliest - 1 <= started <= _date(container) + 1, (named[1], earliest)
+    return named[1]
 
 
 def _refused(container: str, host: list[str], running: str, earliest: int, command: str, *options: str) -> None:
@@ -186,7 +187,7 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
 
         code, out, err = risu("status", *host)
         assert code == 0, out + err
-        _assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
+        started = _assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
         assert "模型：class-llm" in (out + err).splitlines(), out + err
         assert (_files(container), pids_named(container, "basalt")) == (files, services)
 
@@ -196,7 +197,8 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         assert code == 2 and "risu status" in err, out + err
         code, out, err = risu("status", *host)
         assert code == 0, out + err
-        _assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
+        again = _assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
+        assert again == started, (started, again)
 
         # 操作被強制結束後，服務仍在，鎖不留在服務上。
         _end_lock_holders(container, services)
