@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from importlib import resources
 
+from risu.terminal import clean_value
+
 _HEADER = "RISU-PREFLIGHT 1"
 
 
@@ -36,10 +38,10 @@ def parse_report(stdout: str) -> PreflightReport:
             continue
         fields = line.split("\t")
         if len(fields) != 4:
-            raise ProtocolError(f"檢查結果的欄位數錯誤：{line!r}")
+            raise ProtocolError(f"檢查結果的欄位數錯誤：{clean_value(line)}")
         _, check_id, status, detail = fields
         if status not in ("pass", "fail"):
-            raise ProtocolError(f"未知的檢查狀態：{status!r}")
+            raise ProtocolError(f"未知的檢查狀態：{clean_value(status)}")
         checks.append(Check(id=check_id, passed=status == "pass", detail=detail))
     if not checks:
         raise ProtocolError("輸出中沒有任何檢查結果")
@@ -48,6 +50,10 @@ def parse_report(stdout: str) -> PreflightReport:
 
 # 放在每一段送往 Remote Host 的腳本最前面。
 ENV_PRELUDE = r"""
+# 主機可能讓每個 Bash 都印出執行的指令，或匯出所有變數；先關掉，之後的 token 與設定才不會跟著出去。
+set +axv
+# token 只給模型下載步驟：主機環境裡的先收起來，要從 Hugging Face 下載模型時才再匯出。
+export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN
 # 經 SSH 進來的 shell 沒有容器啟動時設定的環境變數（PATH、LD_LIBRARY_PATH、CUDA 相關）。
 # 從 PID 1 補回這幾類，llama-server、vllm 才找得到它們的共享程式庫。
 if [[ -r /proc/1/environ ]]; then

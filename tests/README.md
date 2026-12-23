@@ -6,14 +6,15 @@
 
 ```bash
 uv sync
-uv run pytest -n 4                                          # 全部（平常的跑法）
-uv run pytest -n 4 --cov=risu --cov-report=term-missing     # 全部，含 coverage
-uv run pytest tests/test_basalt.py                          # 一個檔案
+uv run pytest tests/test_basalt.py                          # 一個檔案（開發時只跑受影響的測試）
 uv run pytest tests/test_basalt.py -k nobody                # 一個測試
-uv run pytest --cov=risu --cov-report=term-missing          # 最後的 gate：全部、循序
+uv run pytest -n 4 --cov=risu --cov-report=term-missing     # final gate：全部，含 coverage
+uv run pytest --cov=risu --cov-report=term-missing          # 循序：每批 ticket 結束後與發佈前各一次
 ```
 
-`-n` 最多 4。session 共用的主機 fixture 每個 worker 各開一份，4 個 worker 時最多 12 個容器。收尾的 gate 仍循序執行。
+`-n` 最多 4。session 共用的主機 fixture 每個 worker 各開一份，4 個 worker 時最多 12 個容器。實測過 8 個：兩次都通過，但只快約 1 分鐘，電腦也更忙，檢查秒數的測試較容易誤判。
+
+平行執行時失敗要查出原因，不可重跑到通過為止。每個測試都要能單獨執行，不依賴其他測試的順序。
 
 第一次執行需要網路：建置測試用的 image，以及從 GitHub 與 PyPI 下載 `tests/downloads.txt` 列出的檔案。
 
@@ -60,11 +61,19 @@ finally:
 | `vllm` | 只有 `/v1` 開頭的路徑要 Key；`/v1/models` 的 `root` 是模型路徑 | vLLM 0.24.0 `vllm/entrypoints/openai/models/serving.py`、`vllm/entrypoints/serve/utils/server_utils.py` |
 | `basalt` | `/health`（含 `loaded`）公開；`/props` 與 `/v1/models` 要 Key | Basalt v0.10.0 `serve/handler.py`、`serve/handler_pages.py` |
 
+讀 Key 的方式也照固定版本：
+
+| 替身 | 從哪裡讀、怎麼讀 | 依據 |
+|---|---|---|
+| `llama-server` | `--api-key-file`，只以 LF 分行；每個非空、不以 `#` 開頭的行是一把 Key，不修剪空白（CR 也算 Key 的一部分） | llama.cpp b12864 `common/arg.cpp` |
+| `vllm` | 環境變數 `VLLM_API_KEY` | vLLM 0.24.0 |
+| `basalt` | `--api-key-file`，以 `utf-8-sig` 讀，只取第一行並去掉前後空白；空白時以錯誤結束 | Basalt v0.10.0 `serve/security.py` |
+
 例：`probes.loaded_model(machine.container, "basalt", key)` 回傳服務回報的模型名稱與路徑。
 
 ## 行為檔與事件紀錄
 
-行為檔在容器的 `/opt/risu-test/behaviour/`，指令執行前設定：
+行為檔在容器的 `/opt/risu-test/behaviour/`，指令執行前設定。`set_behaviour()` 由 stdin 傳值，值可以含 Key；替身讀到的值會去掉前後空白：
 
 | 名稱 | 效果 |
 |---|---|
@@ -72,6 +81,8 @@ finally:
 | `linger` | 內容是秒數；收到 SIGTERM 後主執行緒先結束，另一個執行緒繼續監聽這麼久，程序才結束。引擎啟動前設定 |
 | `reply-delay` | 內容是秒數；帶有效 Key 的對話請求記下 `chat` 後才延遲回覆 |
 | `stream-delay` | 內容是秒數；只延遲串流的對話請求 |
+| `reply-text` | 帶有效 Key 的對話請求以 200 回覆這段文字（在 `reply-delay` 之後） |
+| `log-text` | 只有 `basalt`：記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束。引擎啟動前設定 |
 
 事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
 
@@ -96,6 +107,13 @@ if behaviour("health-error") is not None and self.path == "/health":
     return self.reply(503, {})
 ```
 
+## Key 與訊息的輔助函式
+
+- `probes.shows_no_key(output, *keys)`：`output` 裡沒有任何一把 Key 的連續 12 個字元（開頭的 `sk-risu-` 或 `sk-` 不算）；較短的 Key 看整把。
+- `probes.gateway_status()` 與 `probes.engine_status()`：帶或不帶 Key 向 Gateway 或引擎的 port 送 GET，回傳 HTTP status；Key 由 stdin 傳給容器裡的 `curl`。
+- `risu_cli.command_words()`：`risu` 訊息裡應該給出的指令。
+- 含 Key 的文字與檔案一律由 stdin 傳進容器，不放在指令參數。
+
 ## 模型下載站替身
 
 `stand_ins/hub.py` 在容器的 `127.0.0.1:8099`，`HF_ENDPOINT` 指向它。`risu-test/llama`、`risu-test/vllm`、`risu-test/basalt` 各有兩個版本（`models.OLDER`、`models.NEWER`），`main` 預設指向新版。
@@ -104,7 +122,40 @@ if behaviour("health-error") is not None and self.path == "/health":
 point_main(machine.container, models.OLDER)
 ```
 
-目前不支援 Range 請求，也沒有慢速下載模式。
+目前不支援 Range 請求。私人倉庫、拒絕訊息與慢速下載由行為檔開啟，和引擎替身的行為檔放在同一個資料夾：
+
+| 名稱 | 效果 |
+|---|---|
+| `private` | 內容是必須帶的 token 的 SHA-256；沒帶或不符的請求回 401（JSON 的 `error` 與 `X-Error-Message` 標頭） |
+| `repeat-token` | 拒絕時的錯誤訊息帶上收到的 token；接受的回應附上帶著它的警告標頭 `X-HF-Warning: token; Received token: …`，`huggingface_hub` 會把它印出來 |
+| `download-delay` | 內容是秒數；取檔案內容（GET）的請求記下事件後才延遲回覆。要小於 `huggingface_hub` 的 10 秒逾時 |
+
+行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，不記 token。第一個請求之前沒有這個檔。llama.cpp 與 vLLM 先 `look-up` 再取 `file`；Basalt 下載單一檔案，只有 `file`。
+
+## exec 紀錄與快照
+
+看容器裡的程序拿到哪些參數與環境變數。
+
+```python
+machine = new_host("--cap-add", "SYS_PTRACE")
+with recording_execs(machine, client_key) as recording:
+    risu("deploy", ...)
+    running = snapshot(machine.container)   # 現在所有的程序
+    execs = recording.finish()              # sshd 之後每一次 exec
+```
+
+`Exec` 有 `pid`、`args`、`environment` 與 `time`（容器的 monotonic clock，和事件紀錄同一個時鐘；快照裡的是 `None`）。
+
+限制：
+
+- 要用 `--cap-add SYS_PTRACE` 開容器。
+- 只跟著 sshd 的子孫；`docker exec` 啟動的程序不在紀錄裡（快照看得到）。
+- 只跟得到開始紀錄之後的程序；容器的 PID 1 要是 sshd。
+- 只記 exec：fork 之後沒有 exec 的程序不在紀錄裡，它的參數與環境變數和父程序相同。
+- ptrace 會影響時間與程序結束的方式：量時間、判斷程序怎麼結束，或看 port 屬於誰的測試不要用。
+- 參數裡的空字串不保留。
+
+`probes.files_holding(container, [秘密])` 找出內容含任一秘密的檔案，回傳路徑對應的 `(權限, uid)`；略過 `/proc` 與 `/sys`，秘密經 stdin 傳入。
 
 ## v010_deployment：既有的 v0.1.0 Deployment
 

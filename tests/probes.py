@@ -16,18 +16,28 @@ def in_host(container: str, *command: str, input: bytes | None = None) -> bytes:
 
 
 def _curl(container: str, key: str | None, *arguments: str) -> bytes:
-    """容器裡的 curl。Key 由 stdin 傳入（-H @-），不出現在任何程序的參數裡。"""
+    """容器裡的 curl，不讀 ~/.curlrc。Key 由 stdin 傳入（-H @-），不出現在任何程序的參數裡。"""
     if key is None:
-        return in_host(container, "curl", *arguments)
-    return in_host(container, "curl", "-H", "@-", *arguments, input=f"Authorization: Bearer {key}\n".encode())
+        return in_host(container, "curl", "-q", *arguments)
+    header = f"Authorization: Bearer {key}\n".encode()
+    return in_host(container, "curl", "-q", "-H", "@-", *arguments, input=header)
+
+
+def _status(container: str, port: int, path: str, key: str | None) -> str:
+    url = f"http://127.0.0.1:{port}{path}"
+    return _curl(
+        container, key, "-s", "--max-time", "20", "-o", "/dev/null", "-w", "%{http_code}", url
+    ).decode()
 
 
 def gateway_status(container: str, path: str, key: str | None = None) -> str:
     """經 Gateway 送一個 GET，回傳 HTTP status。"""
-    url = f"http://127.0.0.1:{GATEWAY_PORT}{path}"
-    return _curl(
-        container, key, "-s", "--max-time", "20", "-o", "/dev/null", "-w", "%{http_code}", url
-    ).decode()
+    return _status(container, GATEWAY_PORT, path, key)
+
+
+def engine_status(container: str, path: str, key: str | None = None) -> str:
+    """直接向引擎的 port 送一個 GET，回傳 HTTP status。"""
+    return _status(container, ENGINE_PORT, path, key)
 
 
 def get_json(container: str, port: int, path: str, key: str) -> dict:
@@ -51,12 +61,20 @@ def listening_ports(container: str) -> set[int]:
     return {int(row[1].rsplit(":", 1)[1], 16) for row in rows if row[3] == "0A"}
 
 
+def files_holding(container: str, secrets: list[str]) -> dict[str, tuple[str, str]]:
+    """容器裡內容含任一秘密的檔案：路徑對應 (權限, uid)。略過 /proc 與 /sys；秘密由 stdin 傳入。"""
+    assert all(secrets), "要找的秘密不可以是空的"
+    find = "grep -rlF -f - --exclude-dir=proc --exclude-dir=sys / | xargs -rd '\\n' stat -c '%a %u %n'"
+    output = in_host(container, "sh", "-c", find, input="\n".join(secrets).encode()).decode()
+    return {path: (mode, uid) for mode, uid, path in (line.split(" ", 2) for line in output.splitlines())}
+
+
 _BEHAVIOUR = "/opt/risu-test/behaviour"
 
 
 def set_behaviour(container: str, name: str, value: str = "") -> None:
-    """設定引擎替身的行為檔；可用的名稱見 tests/README.md。"""
-    in_host(container, "sh", "-c", 'printf %s "$1" > "$2"', "sh", value, f"{_BEHAVIOUR}/{name}")
+    """設定引擎替身或下載站替身的行為檔；可用的名稱見 tests/README.md。值由 stdin 傳入，可以含 Key。"""
+    in_host(container, "sh", "-c", 'cat > "$1"', "sh", f"{_BEHAVIOUR}/{name}", input=value.encode())
 
 
 def clear_behaviour(container: str, name: str) -> None:
@@ -64,7 +82,7 @@ def clear_behaviour(container: str, name: str) -> None:
 
 
 def events(container: str, stand_in: str) -> list[dict]:
-    """引擎替身的事件紀錄；stand_in 是 llama-server、vllm 或 basalt。"""
+    """替身的事件紀錄；stand_in 是 llama-server、vllm、basalt 或 hub。"""
     log = in_host(container, "cat", f"/opt/risu-test/log/{stand_in}.jsonl").decode()
     return [json.loads(line) for line in log.splitlines()]
 
@@ -134,3 +152,13 @@ def watching_sigterm(container: str, pid: int):
 def wait_until_gone(container: str, pid: int) -> float:
     """程序結束時的時間：/proc 裡沒有它，或狀態是 Z 且只剩一條執行緒（未回收的紀錄）。"""
     return float(in_host(container, "python3", "-c", _WAIT_PROCESS, str(pid), "gone"))
+
+
+def shows_no_key(output: str, *keys: str) -> bool:
+    """output 裡沒有任何一把 Key 的連續 12 個字元（開頭的 sk-risu- 或 sk- 不算）；較短的 Key 看整把。"""
+    for key in keys:
+        body = key.removeprefix("sk-risu-") if key.startswith("sk-risu-") else key.removeprefix("sk-")
+        runs = (body[start : start + 12] for start in range(max(1, len(body) - 11)))
+        if any(run in output for run in runs):
+            return False
+    return True

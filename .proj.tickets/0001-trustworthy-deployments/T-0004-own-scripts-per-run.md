@@ -40,6 +40,8 @@ These fill gaps of the spec.
   also on Bash 5.0 (Ubuntu 20.04).
 - The file that holds the time limits is one of the script files of a run; `stop` and `status` do not have
   to write it.
+- Whatever replaces the upload, the two Hugging Face token variables of the Remote Host leave the environment before
+  any other command runs, and only a model download gets one back (T-0003).
 
 ## 給使用者（zh-TW）
 
@@ -132,3 +134,8 @@ Not yet run with the prototype: `deploy`, `switch`, a vLLM Deployment.
 - A Remote Host whose environment already exports a variable with the name that RISU uses for its Python text is
   not supported.
 - Nothing is promised about using the management script of v0.1.0 on services that v0.2.0 started, until T-0027.
+
+### 2026-12-23 — additions after T-0003
+
+Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0003: the last
+item under "Settled in this ticket". No criterion and no dependency changed.

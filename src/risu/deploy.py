@@ -1,11 +1,12 @@
 """Deployment 的操作：把隨套件發行的部署腳本送到 Remote Host 執行。"""
 
+import re
 import shlex
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from risu.preflight import ENV_PRELUDE, remote_script
-from risu.transport import CommandResult, OutputCallback, Transport
+from risu.preflight import ENV_PRELUDE, ProtocolError, remote_script
+from risu.transport import DROP_HUB_TOKENS, CommandResult, OutputCallback, Transport
 
 ENGINES = ("llama.cpp", "vllm", "basalt")
 ACTIONS = ("deploy", "switch", "status", "verify", "restart", "stop")
@@ -75,6 +76,8 @@ def model_settings(
     for value, option in ((model_path, "--model-path"), (file, "--file")):
         if value and extension and not value.endswith(extension):
             raise ValueError(f"{engine} 的 {option} 必須是 {extension} 檔")
+    if name and re.fullmatch(r"sk-[A-Za-z0-9_-]{32,}", name.strip()):
+        raise ValueError("--name 是模型名稱，給的值看起來像 API Key")
     # v0.1.0 只支援 x86_64；參考腳本以這個變數核對 Remote Host 的架構。
     settings: dict[str, str] = {"EXPECTED_CPU_ARCH": "amd64"}
     if engine != "basalt":
@@ -89,8 +92,10 @@ def model_settings(
             settings["MODEL_FILE"] = file
         if revision:
             settings["HF_REVISION"] = revision
-        if hf_token:
-            settings["HF_TOKEN"] = hf_token
+        # 貼上的 token 常帶空白或換行；移除 CR、LF 與頭尾空白之後是空的就當作沒有給。
+        token = (hf_token or "").replace("\r", "").replace("\n", "").strip()
+        if token:
+            settings["HF_TOKEN"] = token
     if model_path or repo:
         # 腳本在缺少名稱時會改向終端機詢問，而經 SSH 執行時沒有終端機。
         settings["MODEL_NAME"] = name or "class-llm"
@@ -103,6 +108,8 @@ def model_settings(
     return settings
 
 
+_NOT_DEPLOYED = "echo '尚未完成首次部署。請先執行 risu deploy。' >&2; exit 1"
+
 # 沒有指定引擎時，由 Remote Host 上哪一種 Deployment 存在來決定。
 _DETECT = f"""
 classic={shlex.quote(_CLASSIC.state_file)}; basalt={shlex.quote(_BASALT.state_file)}
@@ -110,9 +117,21 @@ if [[ -s $classic && -s $basalt ]]; then
     echo '這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。' >&2; exit 2
 elif [[ -s $basalt ]]; then stack=basalt
 elif [[ -s $classic ]]; then stack=classic
-else echo '尚未完成首次部署。請先執行 risu deploy。' >&2; exit 1
+else {_NOT_DEPLOYED}
 fi
 """
+
+
+# 傳回 Key 檔的內容；不是一般檔案（不存在、指向不存在的 link、資料夾、FIFO）時不開啟它。
+# 回應是 header、路徑、內容；header 之前可能有 login shell 印出的文字。
+_KEY_HEADER = "RISU-KEY 1"
+_READ_KEY = f"""
+printf '{_KEY_HEADER}\\n%s\\n' "$key"
+if [[ ! -f $key ]]; then exit 3; fi
+cat -- "$key" 2>/dev/null || exit 4
+"""
+# 可用的 Key 檔內容。字元逐一列出範圍，只含 ASCII。
+_USABLE_KEY = re.compile(r"[ \t\r\n]*([A-Za-z0-9_-]+)[ \t\r\n]*")
 
 
 def run_action(
@@ -129,6 +148,9 @@ def run_action(
     lines = [ENV_PRELUDE, "set -euo pipefail"]
     for key, value in (settings or {}).items():
         lines.append(f"export {key}={shlex.quote(value)}")
+    if (settings or {}).get("MODEL_SOURCE") == "huggingface":
+        # 只有要從 Hugging Face 下載模型時，Remote Host 自己的 token 才交給部署腳本。
+        lines.append("export HF_TOKEN HUGGING_FACE_HUB_TOKEN")
     if engine:
         lines.append(f"script={shlex.quote(stacks[0].remote_script)}")
     else:
@@ -146,22 +168,48 @@ def run_action(
     )
 
 
+class KeyFileError(Exception):
+    """Key 檔讀不出可用的 API Key。訊息只有它在 Remote Host 上的路徑，不含內容。
+
+    unreadable 為 True 表示讀取失敗；False 表示檔案不存在或內容不能用。
+    """
+
+    def __init__(self, path: str, *, unreadable: bool = False) -> None:
+        super().__init__(path)
+        self.path = path
+        self.unreadable = unreadable
+
+
 def read_key(transport: Transport, engine: str | None = None) -> CommandResult:
-    """讀出 Deployment 的 API Key；它保存在 Remote Host，不在 Operator 的電腦。"""
+    """讀出 Deployment 的 API Key；它保存在 Remote Host，不在 Operator 的電腦。
+
+    成功時 stdout 只有去掉前後空白的 Key 與一個換行。Key 檔不能用或讀不到時丟出 KeyFileError。
+    """
     if engine:
-        choose = f"key={shlex.quote(_stack(engine).key_file)}"
+        stack = _stack(engine)
+        choose = (
+            f"if [[ ! -s {shlex.quote(stack.state_file)} ]]; then {_NOT_DEPLOYED}; fi\n"
+            f"key={shlex.quote(stack.key_file)}"
+        )
     else:
         choose = (
             _DETECT
             + f"if [[ $stack == basalt ]]; then key={shlex.quote(_BASALT.key_file)}; "
             + f"else key={shlex.quote(_CLASSIC.key_file)}; fi"
         )
-    script = (
-        f"{choose}\n"
-        'if [[ -s $key ]]; then cat "$key"; '
-        "else echo '尚未部署：找不到 API Key。' >&2; exit 1; fi\n"
-    )
-    return transport.run_script(script)
+    result = transport.run_script(f"{DROP_HUB_TOKENS}\n{choose}\n{_READ_KEY}")
+    if result.exit_status not in (0, 3, 4):
+        return result
+    _, header, answer = result.stdout.partition(f"{_KEY_HEADER}\n")
+    if not header:
+        raise ProtocolError("讀取 API Key 的回應中找不到 header")
+    path, _, content = answer.partition("\n")
+    if result.exit_status != 0:
+        raise KeyFileError(path, unreadable=result.exit_status == 4)
+    usable = _USABLE_KEY.fullmatch(content)
+    if usable is None:
+        raise KeyFileError(path)
+    return replace(result, stdout=usable[1] + "\n")
 
 
 def run_prepare(
