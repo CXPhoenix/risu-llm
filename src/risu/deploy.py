@@ -42,6 +42,8 @@ _BASALT = _Stack(
 _OPERATION = "operation.sh"
 # session 結束時跟著結束的步驟；組在 operation.sh 之後。
 _SESSION = "session.sh"
+# 辨認自己啟動的服務程序；組在部署腳本之前。
+_PROCESSES = "processes.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
 _MODULES = ("limits", "nginx_audit", "supervise_vllm")
@@ -50,11 +52,12 @@ _MODULES = ("limits", "nginx_audit", "supervise_vllm")
 def runnable_script(name: str) -> str:
     """部署腳本與它用到的檔案組成的一段文字；存成檔案可以用 `bash <檔案> <動作>` 執行。"""
     family = _BASALT.family if name == _BASALT.script else _CLASSIC.family
-    return "\n".join([remote_script(_OPERATION), f"risu_family {family}", _script(name)])
+    shared = [remote_script(_OPERATION), remote_script(_PROCESSES)]
+    return "\n".join([*shared, f"risu_family {family}", _script(name)])
 
 
 def _script(name: str) -> str:
-    """部署腳本與它用到的 Python；操作的鎖（operation.sh）由呼叫端組在前面。"""
+    """部署腳本與它用到的 Python；操作的鎖（operation.sh）與 processes.sh 由呼叫端組在前面。"""
     script = remote_script(name)
     if name != _CLASSIC.script:
         return script
@@ -66,6 +69,11 @@ def _script(name: str) -> str:
             f"module.SOURCE = {ascii(remote_script(module + '.py'))}",
             f"exec(compile(module.SOURCE, '{module}.py', 'exec'), module.__dict__)",
         ]
+    # processes.sh 不是 Python：manager.py 只取它的文字，交給 bash 子程序執行。
+    program += [
+        "module = sys.modules['processes'] = types.ModuleType('processes')",
+        f"module.SOURCE = {ascii(remote_script(_PROCESSES))}",
+    ]
     program.append(f"exec(compile({ascii(remote_script('manager.py'))}, 'manager.py', 'exec'))")
     variables = {"LIMITS_PY": remote_script("limits.py"), "RISU_PYTHON": "\n".join(program) + "\n"}
     # 主機可能匯出過同名的變數；先移除，整段程式才不會進到每個子程序的環境。
@@ -194,7 +202,7 @@ def run_action(
         lines.append("export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN")
     else:
         lines.append(DROP_HUB_TOKENS)
-    lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION)]
+    lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION), remote_script(_PROCESSES)]
     if engine:
         stack = _stack(engine)
         lines += [f"risu_family {stack.family}", _script(stack.script)]
@@ -235,7 +243,20 @@ class Missing:
     what: str
 
 
-def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
+@dataclass(frozen=True)
+class PortTaken:
+    """Deployment 要用的 port 被別的程式占用；主機沒有顯示是哪個程式時 pid 是 None、program 是空的。
+
+    gateway 表示這個 Deployment 自己的 Gateway 仍在執行。
+    """
+
+    port: int
+    pid: int | None
+    program: str
+    gateway: bool
+
+
+def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | None]:
     """找出一行輸出裡的事實，回傳它之前的文字（login shell 可能先印出文字）與事實。
 
     不是認得的事實時回傳整行與 None。
@@ -252,6 +273,10 @@ def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
         return before, Busy(values[1], values[2], int(values[3]), packages)
     if marker and values in (["missing", "flock"], ["missing", "lock"]):
         return before, Missing(values[1])
+    if marker and len(values) == 5 and values[0] == "port" and values[4] in ("", "gateway"):
+        port, pid = values[1], values[2]
+        if re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535 and re.fullmatch(r"[0-9]{0,10}", pid):
+            return before, PortTaken(int(port), int(pid) if pid else None, values[3], values[4] == "gateway")
     return line, None
 
 

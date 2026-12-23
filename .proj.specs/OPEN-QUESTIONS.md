@@ -142,3 +142,11 @@ behind that call, and the condition that should bring it back. Terms follow
 - **Question:** Should one command act on several Remote Hosts?
 - **Why deferred:** The primary Operator prepares one shared service for one class.
 - **Revisit when:** an Operator routinely runs more than a handful of Deployments.
+
+## Who listens behind `risu tunnel`
+
+- **Question:** Should `risu tunnel` check who listens on the port of the Remote Host before it forwards to it?
+- **Why deferred:** The check of T-0007 covers the requests that RISU sends itself. Through the tunnel the Operator's own program sends them, and
+  the port can be any port. A check would need root and the engine family for a command that only forwards.
+- **Revisit when:** requests that others send to the Deployment come into scope, or an Operator shares the Remote Host with people who may start
+  programs there.

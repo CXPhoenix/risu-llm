@@ -6,6 +6,7 @@ import subprocess
 import time
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
 from risu_cli import risu
 
@@ -19,6 +20,50 @@ def in_host(container: str, *command: str, input: bytes | None = None) -> bytes:
         ["docker", "exec", *options, container, *command],
         input=input, capture_output=True, check=True, timeout=60,
     ).stdout
+
+
+def file_hashes(container: str, *left_out: str) -> str:
+    """/workspace 底下每個檔案的雜湊；logs 資料夾裡的與 left_out 不算。"""
+    find = "find /workspace -name logs -prune -o -type f -exec sha256sum {} + | sort -k 2"
+    lines = in_host(container, "sh", "-c", find).decode().splitlines()
+    return "\n".join(line for line in lines if line.split(maxsplit=1)[1] not in left_out)
+
+
+def install(container: str, path: str, script: str) -> None:
+    """在容器裡放一支 shell 腳本指令。"""
+    write = 'cat > "$1" && chmod 755 "$1"'
+    in_host(container, "sh", "-c", write, "sh", path, input=f"#!/bin/sh\n{script}\n".encode())
+
+
+_FOREIGN = Path(__file__).parent / "stand_ins" / "foreign_server.py"
+
+
+def start_foreign(
+    container: str, port: int, *wrapper: str, user: str = "root", status: int = 200, body: str = "{}"
+) -> int:
+    """啟動不是 RISU 啟動的 HTTP server（stand_ins/foreign_server.py）占住 port，回傳它在容器裡的 PID。
+
+    wrapper 是放在 python3 之前的指令；每個請求都回 status 與 body。以 docker exec 直接啟動，不在任何 SSH session 或服務之下。
+    """
+    script, ready = "/tmp/foreign_server.py", f"/tmp/foreign-{port}.pid"
+    write = 'cat > "$1" && rm -f "$2" "$3"'
+    old = [ready, f"/tmp/foreign-{port}.jsonl"]
+    in_host(container, "sh", "-c", write, "sh", script, *old, input=_FOREIGN.read_bytes())
+    command = [*wrapper, "python3", script, str(port), str(status), body]
+    subprocess.run(["docker", "exec", "-d", "-u", user, container, *command], check=True, timeout=60)
+    wait = 'until [ -s "$1" ]; do sleep 0.1; done; cat "$1"'
+    return int(in_host(container, "sh", "-c", wait, "sh", ready))
+
+
+def foreign_received(container: str, port: int) -> list[dict]:
+    """占住 port 的外來程序收到的請求與訊號。"""
+    log = in_host(container, "sh", "-c", 'cat "$1" 2>/dev/null || true', "sh", f"/tmp/foreign-{port}.jsonl")
+    return [json.loads(line) for line in log.decode().splitlines()]
+
+
+def end_foreign(container: str, pid: int) -> None:
+    send_signal(container, pid, "KILL")
+    wait_until_gone(container, pid)
 
 
 def date(container: str) -> int:
@@ -159,6 +204,15 @@ def pids_named(container: str, name: str) -> list[int]:
     """程序名稱（comm）符合 name（可用 shell 萬用字元）的 PID。"""
     script = 'for p in /proc/[0-9]*; do case $(cat $p/comm 2>/dev/null) in $1) echo ${p#/proc/};; esac; done'
     return [int(pid) for pid in in_host(container, "sh", "-c", script, "sh", name).split()]
+
+
+def ended_children(container: str, *names: str) -> list[str]:
+    """名稱符合任一個 names（可用 shell 萬用字元）、已經結束而沒有被回收的程序（狀態 Z），每個是「PID 名稱」。"""
+    script = (
+        'for p in /proc/[0-9]*; do grep -qs "^State:.Z" $p/status && read -r name 2>/dev/null < $p/comm || continue; '
+        'for want; do case $name in $want) echo "${p#/proc/} $name"; break;; esac; done; done'
+    )
+    return in_host(container, "sh", "-c", script, "sh", *names).decode().splitlines()
 
 
 def send_signal(container: str, pid: int, name: str) -> None:

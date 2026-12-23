@@ -154,9 +154,17 @@ def _command(args: argparse.Namespace, name: str) -> str:
     return f"risu {name} {_host_words(args)}{engine}"
 
 
-def _report_fact(command: str, fact: deploy.Busy | deploy.Missing) -> None:
+def _report_fact(args: argparse.Namespace, fact: deploy.Busy | deploy.Missing | deploy.PortTaken) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
-    if isinstance(fact, deploy.Missing):
+    command = args.command
+    if isinstance(fact, deploy.PortTaken):
+        refusal = f"Port {fact.port} 被別的程式占用，這台主機沒有顯示是哪個程式。"
+        if fact.pid is not None:
+            refusal = f"Port {fact.port} 被別的程式占用：{clean_value(fact.program)}（PID {fact.pid}）。"
+        if fact.gateway:
+            refusal += f"\n這個部署的 Gateway 仍在執行，要停止它：{_command(args, 'stop')}"
+        report = refusal
+    elif isinstance(fact, deploy.Missing):
         report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"
         refusal = f"{_MISSING[fact.what]}，無法確保一次只有一個操作。"
     else:
@@ -189,10 +197,10 @@ class _Stream:
     stdout 逐行處理，腳本回報事實的行才不會原樣印出。
     """
 
-    def __init__(self, command: str) -> None:
+    def __init__(self, args: argparse.Namespace) -> None:
         self.asked_terminal = False
         self.refused = False
-        self._command = command
+        self._args = args
         self._line = ""  # stdout 還沒收到換行的部分
         self._cleaners = {"stdout": TextCleaner(), "stderr": TextCleaner()}
 
@@ -221,8 +229,8 @@ class _Stream:
         before = self._cleaners["stdout"].clean(before + "\n")
         if before.strip():
             sys.stdout.write(before)
-        self.refused = self._command != "status"
-        _report_fact(self._command, fact)
+        self.refused = self._args.command != "status"
+        _report_fact(self._args, fact)
 
     def _print(self, name: str, text: str) -> None:
         target = sys.stderr if name == "stderr" else sys.stdout
@@ -269,7 +277,7 @@ def _deploy(args: argparse.Namespace) -> int:
     if args.command == "switch" and not (args.model_path or args.repo):
         print("參數錯誤：switch 需要 --model-path，或 --repo（llama.cpp 與 basalt 另加 --file）", file=sys.stderr)
         return EXIT_UNAVAILABLE
-    with closing(_Stream(args.command)) as stream:
+    with closing(_Stream(args)) as stream:
         result = deploy.run_action(_transport(args), args.command, settings, stream, args.engine)
     if stream.refused:
         return EXIT_FAILED
@@ -290,7 +298,7 @@ def _deploy(args: argparse.Namespace) -> int:
 
 
 def _prepare(args: argparse.Namespace) -> int:
-    with closing(_Stream(args.command)) as stream:
+    with closing(_Stream(args)) as stream:
         result = deploy.run_prepare(_transport(args), stream, args.from_source, args.engine)
     if stream.refused:
         return EXIT_FAILED
@@ -302,7 +310,7 @@ def _prepare(args: argparse.Namespace) -> int:
 
 
 def _action(args: argparse.Namespace) -> int:
-    with closing(_Stream(args.command)) as stream:
+    with closing(_Stream(args)) as stream:
         result = deploy.run_action(_transport(args), args.command, None, stream, args.engine)
     if result.exit_status != 0:
         return EXIT_FAILED
@@ -327,7 +335,7 @@ def _key(args: argparse.Namespace) -> int:
         for line in result.stdout.splitlines():
             _, fact = deploy.parse_fact(line)
             if fact:
-                _report_fact(args.command, fact)
+                _report_fact(args, fact)
         return EXIT_FAILED
     sys.stdout.write(clean_text(result.stdout))
     return EXIT_OK
