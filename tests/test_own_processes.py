@@ -581,7 +581,7 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
         return sorted(pids_named(name, "vllm") + pids_named(name, "caddy*"))
 
     def files() -> str:
-        return file_hashes(name, "/workspace/risu/operation.lock")
+        return file_hashes(name, "/workspace/risu/operation.lock", "/workspace/risu/stop.lock")
 
     def leave_services_behind() -> None:
         """部署後監管程序被強制結束，保存的設定與程序紀錄移走：只剩服務程序。"""
