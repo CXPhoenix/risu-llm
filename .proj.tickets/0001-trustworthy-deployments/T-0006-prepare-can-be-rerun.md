@@ -331,3 +331,6 @@ entry. It replaces what round 1 changed about the source folder, and design item
 
 Affected tests, exit 0 each: `test_prepare` 3 passed on Windows and on Ubuntu 24.04 in WSL; the record of the scripts 2
 passed.
+
+The other two models agreed to 24910fa. Two texts were added on the order of the master: the message about a source whose
+state cannot be read says what to do, and a comment says what a new pinned version of the CUDA libraries has to change.

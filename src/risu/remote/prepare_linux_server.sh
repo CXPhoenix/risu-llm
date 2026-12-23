@@ -155,7 +155,7 @@ SOURCE_DIR="$PREP/src/llama.cpp-$LLAMA_CPP_REF"
 FETCH_DIR="$SOURCE_DIR"
 if [[ -e "$SOURCE_DIR" ]]; then
   [[ -f "$SOURCE_DIR/.classroom-owned" && -d "$SOURCE_DIR/.git" ]] || fail "來源資料夾沒有 RISU 的記號或不完整：$SOURCE_DIR。不需要它的話，刪除後再執行一次。"
-  source_changes="$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" || fail "讀不到來源的狀態：$SOURCE_DIR"
+  source_changes="$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" || fail "讀不到來源的狀態：$SOURCE_DIR。請先處理上面 git 的錯誤；不需要它的話，刪除後再執行一次。"
   [[ -z "$source_changes" ]] || fail "來源已有修改：$SOURCE_DIR。請使用另一個 WORKSPACE／LLAMA_CPP_REF。"
 else
   # 取完才改成正式的名稱；中斷只會留下 .tmp，下次重做。
