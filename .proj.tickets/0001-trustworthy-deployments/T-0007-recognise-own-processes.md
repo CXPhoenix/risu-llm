@@ -94,8 +94,8 @@ overrule it.
 **Design.**
 
 1. One Bash file, `src/risu/remote/processes.sh`, answers two questions for both engine families: is the service in this
-   process record still running, and who listens on this port. The two deployment scripts call its functions;
-   `manager.py` runs the same text as a child process. It is Bash because `status` and `stop` have to work on a Basalt
+   process record still running, and who listens on this port. The Basalt script calls its functions; `manager.py` runs the
+   same text as a child process. It is Bash because `status` and `stop` have to work on a Basalt
    host without a system-wide Python 3. It writes no file and needs no folder to exist.
 2. Every answer is yes, no, or cannot tell. "Cannot tell" means that a process exists but the Remote Host does not let
    RISU read about it, or that the table of listeners is unreadable; the command then exits 1 and keeps the process record.
@@ -106,8 +106,8 @@ overrule it.
    that change their title keep their environment readable.
 4. A process record of llama.cpp and vLLM keeps its format. That of Basalt gains the start time: one line, process id and
    start time. A record counts when the process id is readable, the process has a thread that has not ended, the start
-   time (where recorded) is the same, and the process carries the mark or has the arguments of item 5. Otherwise the
-   service is not running; that is no error and nothing is signalled.
+   time (where recorded) is the same, the process runs as root, and it carries the mark or has the arguments of item 5.
+   Otherwise the service is not running; that is no error and nothing is signalled.
 5. Processes without the mark:
 
    | Process | Recognised by |
@@ -117,15 +117,15 @@ overrule it.
    | v0.1.0: Basalt and its Gateway | process id, RISU's configuration file as an argument of its own, the program as the file name of an argument |
 
    The name that the system shows for a process is not used: `basalt serve` replaces itself with a Python program.
-6. A port passes when each of its listening sockets is held by a process of this engine family: one that carries the
-   mark or matches a record, or a descendant of such a process.
+6. A port passes when each of its listening sockets was opened by root and is held by a process of this engine family: one
+   that carries the mark or matches a record, or a descendant of such a process.
 7. When the check is made:
 
    | When | Rule |
    |---|---|
    | `deploy`, `switch`, `restart` begin (saved and requested ports), `verify` begins (saved ports) | a foreign process on either port: refused, before the record of the operation, the check of the key file and any installation. No listener is accepted here |
    | after the old services were stopped, before an Inference Engine or a Gateway is started | nobody listens on its port, RISU's own processes included. RISU waits up to 10 seconds for this, then fails and names the process |
-   | before every request of RISU to either port, with or without a key | a process of this Deployment listens; for a request to the Gateway, on both ports. While a service is getting ready, no listener means waiting on; a foreign process ends the operation at once |
+   | before every request of RISU to either port, with or without a key | a process of this Deployment listens; for a request to the Gateway, on both ports. While a service is getting ready, no listener means waiting on; a foreign process ends the operation at once. The request that asks whether the Gateway is ready also accepts that nobody listens on the engine port; every request of `verify` needs both |
 
    `stop`, `status` and `key` do not depend on who listens.
 8. **What the second row guarantees:** when `restart` or `switch` succeeds, the answers came from the Inference Engine and
@@ -135,6 +135,8 @@ overrule it.
    `gateway`, the complete `risu stop` command. During an operation the script itself writes the message, with the same facts.
 10. The API Key is not passed on when an answer redirects to another address. Each `verify` writes its result through a
     temporary file of its own. A command collects its ended child processes before it ends.
+
+Items 1, 4, 6 and 7 carry the corrections of 2026-12-24, decided by the master after the reviews of stages 6 and 7.
 
 **Checked on real hosts by the master.** Two rented machines with an RTX 5090, Ubuntu 22.04, with the product of T-0006 at
 89edcc3; Basalt v0.10.0, llama.cpp b12864 and vLLM 0.24.0, read-only except for the last point:
@@ -173,18 +175,28 @@ Row 1, changed on 2026-12-23 by the master before the test was written: on the B
 mark that belongs to no engine family, not that of the other family. A mark of any value must not be enough.
 
 New: 7 cases, 1 of them without a container, and 5 containers. `tests/ssh_host/` does not change. The stand-ins gain one
-behaviour, an engine that starts to listen when the test lets it. Row 10 shows that no name is shared; it does not run
-two `verify` at the same moment. Existing tests that change: `test_basalt.py` and `test_own_scripts.py` (format of the
+behaviour, an engine that starts to listen when the test lets it. Row 10 shows that the usual temporary
+name is not used; it does not run two `verify` at the same moment. Existing tests that change: `test_basalt.py` and `test_own_scripts.py` (format of the
 record, rows 5 to 8), `test_one_operation.py` (how a test makes a process unreadable; same assertions), `test_secrets.py`
 (row 9), and `one_host` in `conftest.py` (start command).
 
 **Known limits.**
 
-- A process that has reserved a port without listening on it is noticed when the service is started, not before.
+- The listener is checked immediately before each request; checking and connecting are two steps.
+- A port counts as taken when a process listens on it, on any address. One that is only reserved is noticed when the service
+  is started. The Gateway port is looked at when a command begins and again after the Inference Engine has loaded.
 - While an own service runs without a usable record, `status` says that it is not running, and `deploy`, `switch` and
-  `restart` fail and name the process. T-0008 lets `stop` end it.
-- A vLLM worker whose supervisor is gone is recognised by its mark only.
-- Without `find`, `awk` or `grep` on the Remote Host the check cannot be made, and the command exits 1.
+  `restart` fail and name the process. The Gateway of llama.cpp and vLLM is interrupted for a short time and comes back; that
+  of Basalt stays stopped. T-0008 lets `stop` end such a service.
+- A host that has been used with this version is not to be operated with v0.1.0 any more: its `stop` says that Basalt has
+  stopped while the services still run.
+- A vLLM worker whose supervisor is gone is recognised by its mark. Nginx is recognised by its arguments.
+- When a foreign process appears only while `verify` is running, the message does not mention `risu stop`; the next command
+  does.
+- `verify` also looks at the ports in `PUBLIC_PORT` and `PRIVATE_PORT` if the Remote Host exports them.
+- The Remote Host needs `find`, `awk` and `grep`, and has to show RISU who listens. Otherwise the command exits 1.
+- A command ended by force can leave a temporary file without any key in the folder of the Deployment.
+- `risu tunnel` forwards a port and does not check who listens on it.
 - Not tried: a host without IPv6, ARM64, Nginx.
 
 Before code is written, this design is compared with `main` after the merge of T-0006.
@@ -213,26 +225,26 @@ gate.
 | Row | Test | Criterion | Seen red by | Not covered, and why |
 |---|---|---|---|---|
 | 1 | `test_own_processes.py::test_a_foreign_process_on_a_port_is_named_and_left_alone`, Basalt and vLLM | AC-39, AC-47; "Settled" 3, 13 | no check; the check after the record of the operation; `stop` checking too; family, PID namespace or own Gateway not looked at | llama.cpp, which begins like vLLM; a table of listeners that is not readable |
-| 2 | `…::test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing`, `…::test_a_port_taken_while_basalt_gets_ready_receives_nothing` | AC-47; "Settled" 11 | the requests of the engine and of the Gateway check without a look at the listener | the engine port looked at again while the Gateway of Basalt gets ready |
+| 2 | `…::test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing`, `…::test_a_port_taken_while_basalt_gets_ready_receives_nothing` | AC-47; "Settled" 11 | the request sent, or its answer used, before the listener is looked at, for each of the two ports | the engine port looked at again while the Gateway of Basalt gets ready |
 | 3 | the Basalt test of row 2 | AC-47; "Settled" 10 | the request with the key without its check; only the Gateway port looked at | the last request, without a key: tried once, not kept |
 | 4 | `…::test_a_listener_replaced_during_a_vllm_verify_receives_nothing` | AC-47; "Settled" 10 | each of: no check in `request()`; requests to the Gateway left out; only the Gateway port looked at; the streamed request left out; no listener accepted | llama.cpp: same functions |
 | 5 | `test_basalt.py::test_an_unusable_process_record_never_reaches_another_process`; `test_own_processes.py::test_a_record_that_points_at_another_process_never_reaches_it` | AC-38; "Settled" 5 | the start time not compared; a damaged record as an error; an unreadable environment taken for "cannot tell" | `deploy` and `switch`, which read the record like `restart` |
 | 6 | the vLLM case of row 1; the Basalt test of row 5 | AC-39; "Settled" 3, 4 | vLLM started without the mark; no look at the port before a start | |
 | 7 | `test_basalt.py::test_stop_waits_until_an_engine_that_is_still_ending_has_ended` | "Settled" 6 | the main thread alone looked at | llama.cpp and vLLM: shared function |
-| 8 | the llama.cpp test of row 2; `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space` | "Settled" 9 | children not collected; the former way of waiting, on Ubuntu 20.04 | |
+| 8 | the llama.cpp test of row 2; `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space` | "Settled" 9 | children not collected; only one of the two outputs waited for, on Ubuntu 20.04 | |
 | 9 | `test_secrets.py::test_keys_reach_only_their_recipients`, 3 engines | "Settled" 3 | no mark; vLLM without `SPT_NOENV` | |
 | 10 | the test of row 4 | "Settled" 12 | one temporary name for all | two `verify` at the same moment |
 | 11 | `test_parse.py::test_a_port_that_another_program_holds_is_reported` | AC-39 | the line not understood | |
 | 12 | `test_v010.py`, 3 engines, unchanged | ticket, criterion 4; "Settled" 2, 7, 8 | parent processes not looked at (vLLM); the arguments of v0.1.0 not known (all three) | |
 
-Added by the master during stage 5: the API Key is not passed on with a redirect. The test of row 4 covers `request()` and
-`verify_stream()`, `test_basalt.py::test_a_local_model_is_verified_and_reached_through_a_tunnel_until_ctrl_c` the Basalt
-script; each was seen red. Also covered beyond the table: a process that is ending and shows no arguments still counts as
+Added by the master during stage 5: the API Key stays with the two ports when an answer redirects. Covered by the test of row
+4 for llama.cpp and vLLM and by `test_basalt.py::test_a_local_model_is_verified_and_reached_through_a_tunnel_until_ctrl_c`.
+Also covered beyond the table: a process that is ending and shows no arguments still counts as
 running, and `stop` of llama.cpp keeps everything when it cannot tell.
 
 Affected tests on 979e8f4, Windows, `-n 2` each, exit 0 each, no warnings: `test_own_processes`, `test_own_scripts`,
-`test_basalt`, `test_secrets` 22 passed; `test_one_operation`, `test_prepare`, `test_deployment` 13 passed (these two on the
-same content before the commit); `test_v010`, `test_shortened_limits`, `test_limits`, `test_parse`, `test_cli` 59 passed;
+`test_basalt`, `test_secrets` 22 passed, and `test_one_operation`, `test_prepare`, `test_deployment` 13 passed, both runs on
+the same content before the commit; `test_v010`, `test_shortened_limits`, `test_limits`, `test_parse`, `test_cli` 59 passed;
 `test_key`, `test_remote_text`, `test_remote_script`, `test_core`, `test_terminal`, `test_transport`, `test_exec_record` 147
 passed.
 
@@ -241,5 +253,10 @@ has a host of its own, so that it does not depend on row 4. Existing tests exten
 
 Tried by hand, not kept: the functions of `processes.sh` on Bash 5.0 and 4.4.
 
-Not covered by any test: a host that hides its table of listeners, or has no IPv6; ARM64; Nginx; real engines and a real host
-with this version.
+Rows 5 and 10 write a record or occupy a file name themselves, and some tests replace `find`, `awk`, `grep` or `curl` on the
+host to fix a moment: exceptions from the testing rules of the spec, which T-0026 can reduce.
+
+Not covered by any test: a host that hides its table of listeners, or has no IPv6; the vLLM supervisor with the present
+command line and without the mark; a recorded process whose start time matches while its arguments do not and its environment
+is not readable; a mark of the other real family; requested ports that differ from the saved ones; a port that becomes free
+while RISU waits for it; ARM64; Nginx; real engines and a real host with this version.

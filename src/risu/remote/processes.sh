@@ -42,11 +42,16 @@ process_has() {
   return 2
 }
 
-# marked <家族>：PROCESS_DIR 的程序屬於 root、環境帶著這個家族的標記、和本腳本在同一個 PID namespace。2 是環境讀不到。
-marked() {
+# root_process：PROCESS_DIR 的程序的 real uid 是 0。
+root_process() {
   local key='' uid=''
   while read -r key uid _; do [[ $key != Uid: ]] || break; done 2>/dev/null < "$PROCESS_DIR/status" || return 1
-  [[ $key == Uid: && $uid == 0 ]] || return 1
+  [[ $key == Uid: && $uid == 0 ]]
+}
+
+# marked <家族>：PROCESS_DIR 的程序屬於 root、環境帶著這個家族的標記、和本腳本在同一個 PID namespace。2 是環境讀不到。
+marked() {
+  root_process || return 1
   process_has environ "^RISU_SERVICE=$1\$" || return
   [[ $PROCESS_DIR/ns/pid -ef /proc/self/ns/pid ]]
 }
@@ -78,6 +83,7 @@ recorded_service() {
   read_record "$2" || return 1
   process_start "$SERVICE_PID" || return
   [[ -z $SERVICE_START || $SERVICE_START == "$PROCESS_START" ]] || return 1
+  root_process || return 1
   marked "$family" || rc=$?
   (( rc != 0 )) || return 0
   # 沒有標記或環境讀不到：看參數。v0.1.0 的 Basalt 紀錄沒有啟動時間，要求比較嚴。
@@ -115,20 +121,25 @@ own_process() {
   return 1
 }
 
-# listener <家族> <port>：誰在監聽。0：LISTENER 是 none（沒有人）、own（每個 socket 都由這個家族持有）或 foreign。
+# listening_sockets <port 的十六進位> <清單>…：監聽中的 socket，每行「inode:開啟它的使用者的 uid」。
+# 狀態 0A 是監聽中；第 8 欄是 uid，第 10 欄是 inode。
+listening_sockets() {
+  awk -v port=":$1" '$4 == "0A" && substr($2, length($2) - 4) == port { print $10 ":" $8 }' "${@:2}" 2>/dev/null
+}
+
+# listener <家族> <port>：誰在監聽。0：LISTENER 是 none（沒有人）、own（每個 socket 都由 root 開啟、由這個家族持有）或 foreign。
 # HOLDER 與 PROGRAM 是持有者（foreign 時是占用者）的 PID 與程式名稱，主機沒有顯示時是空的。
 # 2：無法判斷，HOLDER 是讀不到的程序；監聽清單本身讀不到時是空的。
 listener() {
-  local family=$1 hex inode inodes path pid rc unknown
-  local -a found name tables=(/proc/net/tcp)
+  local family=$1 hex entry inode sockets current path pid rc unknown
+  local -a found name earlier tables=(/proc/net/tcp)
   LISTENER=none HOLDER='' PROGRAM=''
   printf -v hex '%04X' "$2"
   [[ ! -e /proc/net/tcp6 ]] || tables+=(/proc/net/tcp6)
-  # 狀態 0A 是監聽中；第 10 欄是 socket 的 inode。
-  inodes=$(awk -v port=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == port { print $10 }' \
-    "${tables[@]}" 2>/dev/null) || return 2
-  [[ -z $inodes ]] || command -v find >/dev/null || return 2
-  for inode in $inodes; do
+  sockets=$(listening_sockets "$hex" "${tables[@]}") || return 2
+  [[ -z $sockets ]] || command -v find >/dev/null || return 2
+  for entry in $sockets; do
+    inode=${entry%:*} earlier=("$LISTENER" "$HOLDER" "$PROGRAM")
     LISTENER=foreign HOLDER='' unknown=''
     mapfile -t found < <(find /proc/[0-9]*/fd -maxdepth 1 -lname "socket:\[$inode\]" 2>/dev/null)
     # 主執行緒已經結束的程序，只有 task 底下看得到它開著的檔案；一個持有者都沒找到時才找那裡。
@@ -136,8 +147,9 @@ listener() {
       find /proc/[0-9]*/task/[0-9]*/fd -maxdepth 1 -lname "socket:\[$inode\]" 2>/dev/null)
     for path in ${found[@]+"${found[@]}"}; do
       pid=${path#/proc/} pid=${pid%%/*}
-      rc=0
-      own_process "$family" "$pid" || rc=$?
+      rc=1
+      # 不是 root 開啟的 socket 不必問持有者是誰。
+      [[ ${entry#*:} != 0 ]] || { rc=0; own_process "$family" "$pid" || rc=$?; }
       (( rc != 0 )) || { LISTENER=own HOLDER=$pid unknown=''; break; }
       (( rc != 2 )) || unknown=$pid
       HOLDER=$pid
@@ -146,6 +158,12 @@ listener() {
     [[ -z $HOLDER ]] || { mapfile -t name < "/proc/$HOLDER/comm"; } 2>/dev/null || true
     PROGRAM=${name[*]-} PROGRAM=${PROGRAM//$'\t'/ }
     [[ $LISTENER == foreign ]] || continue
+    # 服務可能在查的途中結束：socket 已經不在清單裡，就當成沒有它。
+    current=$(listening_sockets "$hex" "${tables[@]}") || return 2
+    if [[ $'\n'$current$'\n' != *$'\n'"$entry"$'\n'* ]]; then
+      LISTENER=${earlier[0]} HOLDER=${earlier[1]} PROGRAM=${earlier[2]}
+      continue
+    fi
     [[ -z $unknown ]] || return 2
     return 0
   done

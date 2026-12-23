@@ -343,9 +343,10 @@ printf '%s\t%s\t%s\n' "$LISTENER" "$HOLDER" "$PROGRAM"
 '''
 
 
-def require_listeners(port):
+def require_listeners(port, engine_may_be_absent=False):
     """送往 port 的請求之前：由這個部署的服務監聽才回傳。Gateway 會轉給引擎，送往它時兩個 port 都查。
 
+    engine_may_be_absent：送往 Gateway 時，引擎的 port 沒有人監聽也可以；只給等服務就緒的請求用。
     沒有人監聽丟 ConnectionError，其他情形丟 RuntimeError。
     """
     for checked in (BACKEND, GATEWAY) if port == GATEWAY else (port,):
@@ -354,7 +355,7 @@ def require_listeners(port):
                                 timeout=60, env=clean_env())
         found = re.fullmatch(r'(own|none|foreign|unknown)\t([0-9]*)\t([^\n]*)\n', result.stdout)
         state, holder, program = found.groups() if found and not result.returncode else ('', '', '')
-        if state == 'own':
+        if state == 'own' or (state == 'none' and engine_may_be_absent and checked != port):
             continue
         if state == 'none':
             raise ConnectionError(f'Port {checked} 沒有這個部署的服務在監聽，沒有送出請求。')
@@ -445,7 +446,7 @@ def stop(kind):
     (APP / f'run/{kind}.json').unlink(missing_ok=True)
 
 
-def request(port, route, key=None, payload=None, timeout=10):
+def request(port, route, key=None, payload=None, timeout=10, engine_may_be_absent=False):
     headers = {'Accept': 'application/json'}
     data = None
     if payload is not None:
@@ -454,7 +455,7 @@ def request(port, route, key=None, payload=None, timeout=10):
     req = Request(f'http://127.0.0.1:{port}{route}', headers=headers, data=data)
     if key:
         req.add_unredirected_header('Authorization', 'Bearer ' + key)  # 被轉址時不帶著 Key
-    require_listeners(port)
+    require_listeners(port, engine_may_be_absent)
     try:
         with HTTP.open(req, timeout=timeout) as result:
             return result.status, result.read(1048576)
@@ -462,7 +463,7 @@ def request(port, route, key=None, payload=None, timeout=10):
         return exc.code, exc.read(8192)
 
 
-def wait_for(kind, port, route, wanted, key=None):
+def wait_for(kind, port, route, wanted):
     started = time.monotonic()
     timeout_seconds = limits.limit('RISU_LOAD_LIMIT_SECONDS') if is_engine(kind) else 20
     deadline = started + timeout_seconds
@@ -487,7 +488,7 @@ def wait_for(kind, port, route, wanted, key=None):
             save_failure('process_exited')
             raise RuntimeError(f'{kind} 已退出。請查看 {log_path}；本次檢查記錄：{report_path}。')
         try:
-            last_status, _ = request(port, route, key, timeout=3)
+            last_status, _ = request(port, route, timeout=3, engine_may_be_absent=True)
             last_error = None
             if last_status == wanted:
                 return

@@ -559,7 +559,9 @@ for i in $(seq 1 40); do
   # 每次檢查前先等 0.5 秒。
   sleep 0.5
   code=000
-  ! own_listeners "$PRIVATE" "$PORT" \
+  # 引擎的 port 只多容許沒有人監聽：這個請求不帶 Key，引擎是否還在由 verify 查。
+  own_listeners "$PRIVATE" || true
+  ! own_listeners "$PORT" \
     || code="$(loopback_curl -sS --max-time 3 -o /dev/null -w '%{http_code}' \
       "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)"
   [[ "$code" == 401 ]] && break

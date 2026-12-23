@@ -214,10 +214,19 @@ while True:
     read = 'cat "/proc/$1/environ" >/dev/null 2>&1 || echo unreadable'
     assert in_host(name, "sh", "-c", read, "sh", str(hidden)) == b"unreadable\n"
 
+    # student 的程序，參數和 RISU 的 Basalt 完全相符；收到 SIGTERM 會記下來，不結束。
+    students = int(in_host(name, "sh", "-c", """
+        setpriv --reuid=student --regid=student --clear-groups \\
+            bash -c 'trap "echo TERM >> /tmp/student.log" TERM; while :; do sleep 0.2; done' \\
+            basalt /workspace/basalt-llm/basalt_config.json >/dev/null 2>&1 &
+        echo $!
+    """))
+
     def assert_untouched(context) -> None:
-        """兩個無關的程序都沒有收到訊號，而且還在執行。"""
-        check = 'cat /tmp/other.log 2>/dev/null; kill -0 "$1" && kill -0 "$2" && echo alive'
-        state = in_host(name, "sh", "-c", check, "sh", str(other), str(hidden))
+        """三個無關的程序都沒有收到訊號，而且還在執行。"""
+        check = ('cat /tmp/other.log /tmp/student.log 2>/dev/null; '
+                 'kill -0 "$1" && kill -0 "$2" && kill -0 "$3" && echo alive')
+        state = in_host(name, "sh", "-c", check, "sh", str(other), str(hidden), str(students))
         assert state == b"alive\n", (context, state)
 
     # 每一項是在 pidfile 的位置放東西的指令與它從 stdin 讀的內容；FIFO 沒有寫入端。
@@ -228,6 +237,8 @@ while True:
         (write, f"{other} 1\n"),
         # v0.1.0 的格式只有 PID。
         (write, f"{hidden}\n"),
+        # 參數完全相符，但程序不是 root 的。
+        (write, f"{students}\n"),
     ]
     for make, content in records:
         record = (make, content)

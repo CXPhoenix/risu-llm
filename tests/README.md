@@ -79,7 +79,7 @@ finally:
 
 ## 占住 port 的外來程序
 
-`probes.start_foreign(container, port, *wrapper, user="root")` 在容器裡啟動不是 RISU 啟動的 HTTP server（`stand_ins/foreign_server.py`），回傳它的 PID；`wrapper` 放在 `python3` 之前（例如 `env`、`unshare`），`status` 與 `body` 是每個請求的回應（預設 200 與 `{}`）。`user="student"` 時，容器的 root 看不到它開著的檔案。`foreign_received()` 讀它收到的請求與 SIGTERM，`end_foreign()` 結束它。
+`probes.start_foreign(container, port, *wrapper, user="root")` 在容器裡啟動不是 RISU 啟動的 HTTP server（`stand_ins/foreign_server.py`），回傳它的 PID；`wrapper` 放在 `python3` 之前（例如 `env`、`unshare`），`status` 與 `body` 是每個請求的回應（預設 200 與 `{}`）。`user="student"` 時，容器的 root 看不到它開著的檔案。`wrapper` 用 `env` 給 `SOCKET_OWNER=student` 時，監聽的 socket 以 `student` 的身分開啟，程序仍以 root 執行。`foreign_received()` 讀它收到的請求與 SIGTERM，`end_foreign()` 結束它。
 
 ## 行為檔與事件紀錄
 
