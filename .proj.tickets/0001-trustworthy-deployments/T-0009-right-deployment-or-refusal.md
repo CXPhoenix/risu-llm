@@ -141,3 +141,23 @@ exits 1.
 - Until T-0011, a Basalt download that did not reach the hub or a failed `switch` can leave a commit on record that does not
   belong to the file.
 - A path that starts with `-` or `@`, or in `cmd.exe` holds `%`, may have to be adapted in a suggested command.
+
+### 2026-12-23 — design aligned with T-0007 and T-0008
+
+Asked for by the master once the plans of T-0007 and T-0008 were approved. Neither is merged yet. The entry above stays valid
+except for the following; scope, criteria, the rows of the table and the number of containers do not change.
+
+- **Design item 3.** Whether processes of a family run is answered by the list of T-0008 (`find_services`), for refusal 5 as well as
+  for leftover services. T-0008 asks for leftover services only in `stop`; this ticket asks for every command, and only where
+  a family has no settings. "Has settings" means that something is at their place, readable or not.
+- **When it cannot be told** whether a process belongs to a family, by the rules of T-0007 and T-0008, a command that needs the
+  answer exits 1 and names the process. It says neither that there is no Deployment nor that nothing runs.
+- **Design item 6.** That `stop` reads no settings is delivered by T-0008; row 2 confirms it for unreadable ones. The `deploy`
+  without saved settings ends the engine with the function of T-0008.
+- **Design item 7.** T-0008 introduces `no-deployment <family>` with `other` for `stop`. This ticket uses it for the other commands
+  and adds `leftover`.
+- **Refusal 6** (T-0007) comes before the check of the key file and before the record, and creates no folder itself. If services
+  of the other family hold the port, refusal 5 names them first.
+- **"Unchanged"** also leaves out the lock file of `stop` (T-0008). Row 9 adds the comparison of folders to the test of T-0007.
+- **Existing test.** The one that runs `status` and `stop` without free disk space has stand-ins of both families running at once.
+  Its `restart` moves behind the end of the other family's services; its assertions stay.
