@@ -165,3 +165,50 @@ hand in stage 8.
 - When the environment file of the Remote Host itself carries the mark, processes of other login sessions count as RISU's.
 
 Before code is written, ticket and design are compared with `main` after the merge of T-0007.
+
+### 2026-12-24 — compared with `main` after the merge of T-0007
+
+Compared with `main` at 4ddf04a, which is part of this branch since 6b0d9d6. Proposed to the master; code waits for the
+answer. Goal, criteria, scope, the 11 rows and the 2 new containers have not changed.
+
+**Already done by T-0007:** `stop` does not look at the ports, so a foreign process on a port does not hold it back.
+
+**Added to the design.**
+
+- Item 7: before `deploy`, `switch` or `restart` starts an Inference Engine or a Gateway, no process of the same kind and
+  family is left, whether or not a record names it and whether or not it listens. This also holds for a `deploy` with equal
+  settings. With it, design item 8 of T-0007 holds without a condition.
+- Item 4: a process whose state is not readable while RISU waits counts as "cannot tell", never as ended.
+- Item 2 uses `recorded_service`, `marked` and `process_start` as they are now. A process that a record names has to run as
+  root; a descendant of a service counts under any user, for example a worker of Nginx. `process_start` also gives the
+  session; its callers do not change. `own_process` and `listener` are not used for the list, because they answer another
+  question: who holds a port.
+
+**Changed in the table, without a new container.**
+
+- Row 1 also covers an Inference Engine that no record names. Basalt, before it listens: in the existing test of an
+  interrupted `restart` in `test_one_operation.py`, the record is removed and `restart` run again. vLLM, whose supervisor is
+  gone: in `test_own_processes.py`, by a `deploy` with equal settings. Expected: exit 0, the earlier process gone, one engine
+  running. Must turn it red: only recorded services ended before a start; the port alone looked at.
+- Row 6 needs one Docker option, `--cap-add SYS_ADMIN`, which a test of T-0007 already uses. Tried: the other process gets
+  the chosen id with it, and does not without it.
+- Three assertions of T-0007 (its row 6) are replaced, because a service without a usable record no longer makes `restart`
+  fail: the engine and the Gateway of Basalt in `test_basalt.py`, and vLLM in `test_own_processes.py`. That a port has to be
+  free before a start stays covered by row 2 of T-0007, with a foreign process.
+
+**Known limits of T-0007.**
+
+| Limit | After this ticket |
+|---|---|
+| An own service without a usable record makes `deploy`, `switch` and `restart` fail | gone: it is ended first. `status` still says that it is not running, until T-0012 and T-0013 |
+| A vLLM worker of v0.1.0 whose supervisor is gone has no mark and counts as another program | stays |
+| A Basalt record of v0.1.0 holds a process id only, and its PID namespace is not compared | stays |
+| The others | stay; they do not concern `stop` |
+
+**Text to change when this ticket is complete:** in T-0007 the condition in design item 8, the third known limit and the
+expected result of row 6; the comments that name T-0008 in `test_limits.py` and `test_shortened_limits.py`.
+
+**On real hosts, reported by the master** (RTX 5090, Basalt v0.10.0, llama.cpp b12864, vLLM): when the parent process of
+Basalt is ended by force, its child ends by itself within 3 seconds and frees the memory of the GPU; the Gateway stays and
+carries the mark. Every service process of the three Inference Engines, among them 5 of vLLM, carries the mark and runs as
+root in one PID namespace. The open point under "Checked" is settled, and nothing has to be added for it.
