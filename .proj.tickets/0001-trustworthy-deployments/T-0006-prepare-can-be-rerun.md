@@ -210,5 +210,5 @@ record of the scripts passed again afterwards; the first change has no test of i
 | existing | `test_v010.py`, 3 engines | criterion 3 | | |
 
 New: 3 container tests in `test_prepare.py` and 3 cases in `test_cli.py`; 3 existing tests extended (`test_one_operation.py`,
-`test_v010.py`, `test_parse.py`, which reads the longer line). No existing assertion was changed. 5 more containers than
+`test_v010.py`, `test_parse.py`, which reads the longer line). No existing assertion was changed. 4 more containers than
 before, 1 more image (`risu-prepare-git`).
