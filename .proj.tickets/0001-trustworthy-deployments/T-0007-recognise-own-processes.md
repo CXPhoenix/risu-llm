@@ -130,7 +130,9 @@ overrule it.
 
    `stop`, `status` and `key` do not depend on who listens.
 8. **What the second row guarantees:** when `restart` or `switch` succeeds, the answers came from the Inference Engine and
-   the Gateway that this operation started.
+   the Gateway that this operation started. Until T-0008 there is one condition: no Inference Engine of the same family runs
+   without a usable record and without listening yet, because a look at the port does not show it. T-0008 ends such a process
+   before the start.
 9. A refusal before any change is reported as `RISU-FACT`, `port`, then the port, the process id, the program, and
    `gateway` when the Deployment's own Gateway is running; unknown values are empty. The CLI writes the message and, with
    `gateway`, the complete `risu stop` command. During an operation the script itself writes the message, with the same facts.
@@ -191,7 +193,10 @@ record, rows 5 to 8), `test_one_operation.py` (how a test makes a process unread
   of Basalt stays stopped. T-0008 lets `stop` end such a service.
 - A host that has been used with this version is not to be operated with v0.1.0 any more: its `stop` says that Basalt has
   stopped while the services still run.
-- A vLLM worker whose supervisor is gone is recognised by its mark. Nginx is recognised by its arguments.
+- A vLLM worker whose supervisor is gone is recognised by its mark. One that v0.1.0 started has no mark and then counts as
+  another program: the command is refused. Nginx is recognised by its arguments.
+- The record of a Basalt service that v0.1.0 started holds a process id only. It is recognised by process id, owner, program
+  and the path of the configuration file; its PID namespace is not compared.
 - When a foreign process appears only while `verify` is running, the message does not mention `risu stop`; the next command
   does.
 - `verify` also looks at the ports in `PUBLIC_PORT` and `PRIVATE_PORT` if the Remote Host exports them.
@@ -313,3 +318,18 @@ all six runs passed. The script is not kept.
 
 Not covered: real engines and a real host with this version, ARM64, a Linux or macOS computer for the Operator outside the
 test suite.
+
+### 2026-12-24 — review committee, round 1
+
+The committee (three models) looked at 099ef38: two members agreed, one agreed after changes. The changes concern this text
+only; product and tests stay as they are. Its four remarks, decided by the master under the user's advance acceptance of
+2026-12-22:
+
+- A restored Gateway gets its configuration from the saved settings again: T-0016.
+- A process of the same family without a usable record is ended before a start: T-0008. Until then it is the condition in design
+  item 8.
+- A refused command creates no folder and changes no permission: T-0009.
+- A record with a process id only: a known limit, for Deployments of v0.1.0.
+
+Three remarks of low severity about messages go to T-0015: naming the log file when Basalt has ended before it is verified;
+naming the holder of a port when waiting for it takes too long; a program whose name is empty.
