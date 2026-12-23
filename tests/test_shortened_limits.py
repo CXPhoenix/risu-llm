@@ -78,6 +78,13 @@ _KEPT = {
 }
 
 
+# stop 會刪除的 Gateway 程序紀錄與引擎讀的 Key 副本。
+_NOT_REMOVABLE = {
+    "llama.cpp": ["/workspace/student-llm/run/caddy.json", "/workspace/student-llm/secrets/engine-api-key.txt"],
+    "basalt": ["/workspace/basalt-llm/run/caddy.pid", "/workspace/basalt-llm/secrets/engine-api-key.txt"],
+}
+
+
 def _while_paused(container: str, host: list[str], pid: int, command: str, meanwhile=lambda: None):
     """暫停 pid 後執行 risu command，它收到 SIGTERM 之後呼叫 meanwhile。
 
@@ -166,6 +173,17 @@ def _unwilling_services_are_ended(container: str, host: list[str], engine: str, 
     _assert_all_stopped(container, stand_in)
     assert kept() == files
 
+    # 刪不掉的程序紀錄與 Key 副本：服務照樣停止，逐一說明。
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    for path in _NOT_REMOVABLE[engine]:
+        in_host(container, "sh", "-c", 'rm -f "$1" && mkdir "$1" && : > "$1/content"', "sh", path)
+    code, out, err = risu("stop", *host)
+    assert code == 0, out + err
+    _assert_all_stopped(container, stand_in)
+    assert all(path in err for path in _NOT_REMOVABLE[engine]), err
+    assert kept() == files
+
 
 @_BOTH_SCRIPTS
 def test_shortened_reply_limit_and_grace_periods_are_obeyed(new_host, client_key, engine, stand_in, model):
@@ -187,25 +205,27 @@ def test_shortened_reply_limit_and_grace_periods_are_obeyed(new_host, client_key
     _unwilling_services_are_ended(container, host, engine, stand_in)
 
 
-def test_stop_kills_a_stuck_vllm_worker_after_the_worker_grace(new_host, client_key):
-    # supervisor 的寬限時間在服務啟動時固定，所以要在 deploy 之前設定；引擎寬限要比它長。
-    machine = new_host(environment={"RISU_VLLM_WORKER_GRACE_SECONDS": "4", "RISU_ENGINE_GRACE_SECONDS": "25"})
+def test_stop_gives_a_vllm_worker_the_engine_grace_period(new_host, client_key):
+    machine = new_host()
     container, host = machine.container, ssh_options(machine, client_key)
+    # 工作程序收到要求後 23 秒才自己結束；預設的引擎寬限是 45 秒。
+    set_behaviour(container, "linger", "23")
     code, out, err = risu("deploy", *host, "--engine", "vllm", "--model-path", "/models/local-transformers")
     assert code == 0, out + err
 
     (worker,) = pids_named(container, "vllm")
-    send_signal(container, worker, "STOP")
-    with watching_sigterm(container, worker) as sigterm_time:
-        run = start_risu("stop", *host)
-        try:
-            asked = sigterm_time()
-            elapsed = wait_until_gone(container, worker) - asked
-            code, out, err = run.wait(60)
-        finally:
-            run.kill()
-            send_signal(container, worker, "CONT")
+    read_parent = "sed -n 's/^PPid:[[:space:]]*//p' /proc/$1/status"
+    supervisor = in_host(container, "sh", "-c", read_parent, "sh", str(worker)).decode().strip()
+    since = clock(container)
+    with ThreadPoolExecutor(1) as watcher:
+        gone = watcher.submit(wait_until_gone, container, worker)
+        code, out, err = start_risu("stop", *host).wait(90)
+        ended = gone.result()
 
-    assert 4 - _SIGNAL_EARLY <= elapsed < 4 + _WORKER_LATE, elapsed
+    (ending,) = [e["time"] for e in events(container, "vllm") if e["event"] == "ending" and e["time"] > since]
+    assert ended - ending >= 23, ended - ending
     assert code == 0, out + err
-    assert not {ENGINE_PORT, GATEWAY_PORT} & set(listening_ports(container))
+    assert "強制結束" not in err, err
+    assert pids_named(container, "vllm") == pids_named(container, "caddy*") == []
+    assert in_host(container, "sh", "-c", 'test -e "/proc/$1" || echo gone', "sh", supervisor) == b"gone\n"
+    assert not {ENGINE_PORT, GATEWAY_PORT} & listening_ports(container)

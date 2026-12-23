@@ -568,3 +568,70 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
             assert code == 1, out + err
             absent = "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。"
             assert absent in err.splitlines(), out + err
+
+
+def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, client_key):
+    machine = new_host()
+    name, host = machine.container, ssh_options(machine, client_key)
+    key_file = "/workspace/student-llm/secrets/api-key.txt"
+    basalt_settings = "/workspace/basalt-llm/risu.env"
+    none_deployed = "尚未完成首次部署。請先執行 risu deploy。"
+
+    def services() -> list[int]:
+        return sorted(pids_named(name, "vllm") + pids_named(name, "caddy*"))
+
+    def files() -> str:
+        return file_hashes(name, "/workspace/risu/operation.lock")
+
+    def leave_services_behind() -> None:
+        """部署後監管程序被強制結束，保存的設定與程序紀錄移走：只剩服務程序。"""
+        code, out, err = risu("deploy", *host, "--engine", "vllm", "--model-path", "/models/local-transformers")
+        assert code == 0, out + err
+        _kill(name, _supervisor(name))
+        move = "cd /workspace/student-llm && mkdir -p /root/away && mv -f config.json run/*.json /root/away/"
+        in_host(name, "sh", "-c", move)
+        assert len(services()) == 2
+
+    def all_stopped() -> None:
+        assert services() == []
+        assert not {18080, GATEWAY_PORT} & listening_ports(name)
+
+    leave_services_behind()
+    key = in_host(name, "cat", key_file)
+    code, out, err = risu("stop", *host)
+    assert code == 0, out + err
+    all_stopped()
+    assert in_host(name, "cat", key_file) == key
+
+    before = files()
+    code, out, err = risu("stop", *host)
+    assert code == 1, out + err
+    assert none_deployed in err.splitlines(), out + err
+    assert files() == before
+
+    # 另一個家族有保存的設定（v0.1.0 的格式）。
+    leave_services_behind()
+    saved = "BASALT_HOME=/opt/basalt\\nMODEL=/models/local.basalt\\nNAME=class-llm\\nCTX=4096\\nPORT=18091\\nPRIVATE=18090\\n"
+    lay_out = 'mkdir -p "${1%/*}" && printf "$2" > "$1"'
+    in_host(name, "sh", "-c", lay_out, "sh", basalt_settings, saved)
+    other_settings, running = in_host(name, "cat", basalt_settings), services()
+    code, out, err = risu("stop", *host)
+    assert code == 1, out + err
+    assert "--engine" in err, out + err
+    assert services() == running
+
+    code, out, err = risu("stop", *host, "--engine", "vllm")
+    assert code == 0, out + err
+    all_stopped()
+    assert in_host(name, "cat", key_file) == key
+    assert in_host(name, "cat", basalt_settings) == other_settings
+
+    before = files()
+    code, out, err = risu("stop", *host, "--engine", "vllm")
+    assert code == 1, out + err
+    assert err.splitlines() == [
+        "llama.cpp／vLLM 尚未完成首次部署。",
+        "這台主機有另一個家族的部署，要操作它請加 --engine basalt。",
+        "這次的 stop 沒有執行，主機上沒有任何變更。",
+    ], out + err
+    assert files() == before

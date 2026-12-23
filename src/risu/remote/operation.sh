@@ -137,6 +137,27 @@ risu_note() {
     { printf '%s %s %s%s\n' "$risu_action" "$risu_kind" "$risu_started" "${1:+ $1}" > "$risu_lock"; } 2>/dev/null || true
 }
 
+# risu_has_state <家族>：有保存的設定、進行中的操作屬於它，或（只有 stop）有它的服務程序時回傳 0；
+# 無法判斷有沒有程序也算有。list_services 在 processes.sh，只有 stop 會走到。
+risu_has_state() {
+    local state=/workspace/student-llm/config.json
+    [[ $1 != basalt ]] || state=/workspace/basalt-llm/risu.env
+    [[ ! -s $state && $risu_running != "$1" ]] || return 0
+    [[ $risu_action == stop ]] || return 1
+    local -a MEMBERS=() UNKNOWN=()
+    list_services "$1"
+    (( ${#MEMBERS[@]} + ${#UNKNOWN[@]} ))
+}
+
+# stop 指定的家族沒有狀態：回報事實後結束；另一個家族有狀態時多一個值。
+risu_report_no_deployment() {
+    local other=basalt extra=''
+    [[ $1 != basalt ]] || other=classic
+    ! risu_has_state "$other" || extra=$'\tother'
+    printf 'RISU-FACT\tno-deployment\t%s%s\n' "$1" "$extra"
+    exit 1
+}
+
 # 家族確定後立刻記下這次的操作，給被拒絕的指令與 status 看。
 risu_family() {
     local app=/workspace/student-llm state=config.json

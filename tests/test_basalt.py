@@ -6,14 +6,16 @@
 
 import re
 import socket
+import subprocess
 import time
 import urllib.error
 import urllib.request
 
 from probes import (
     ENGINE_PORT, clear_behaviour, clock, end_foreign, events, foreign_received, in_host, listening_ports, loaded_model,
-    pids_named, send_signal, set_behaviour, shows_no_key, start_foreign,
+    pids_named, send_signal, set_behaviour, shows_no_key, start_foreign, wait_until_gone,
 )
+from risu.deploy import runnable_script
 from risu_cli import risu, start_risu, ssh_options
 
 
@@ -186,8 +188,154 @@ def test_stop_waits_until_an_engine_that_is_still_ending_has_ended(new_host, cli
 _ENGINE_PIDFILE = "/workspace/basalt-llm/run/basalt.pid"
 
 
+_GATEWAY_PIDFILE = "/workspace/basalt-llm/run/caddy.pid"
+
+
+def _start_stop_script(container: str, before: str = "", engine_grace: int = 3) -> subprocess.Popen:
+    """在容器裡直接執行部署腳本的 stop；before 是放在腳本前面的 Bash。兩個寬限時間都是短的。"""
+    graces = ["-e", f"RISU_ENGINE_GRACE_SECONDS={engine_grace}", "-e", "RISU_GATEWAY_GRACE_SECONDS=3"]
+    run = subprocess.Popen(
+        ["docker", "exec", "-i", *graces, container, "bash", "-s", "stop"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    run.stdin.write((before + runnable_script("deploy_basalt.sh")).encode())
+    run.stdin.close()
+    run.stdin = None
+    return run
+
+
+def _stop_script(container: str, before: str) -> tuple[int, str]:
+    run = _start_stop_script(container, before)
+    try:
+        _, err = run.communicate(timeout=90)
+    finally:
+        run.kill()
+    return run.returncode, err.decode()
+
+
+def _assert_nothing_left_after_stop(container: str, host: list[str]) -> None:
+    code, out, err = risu("stop", *host)
+    assert code == 0, out + err
+    assert pids_named(container, "basalt") == pids_named(container, "caddy*") == []
+
+
+def _a_gateway_that_outlives_force_is_reported(container: str, host: list[str]) -> None:
+    (gateway,) = pids_named(container, "caddy*")
+    send_signal(container, gateway, "STOP")
+    # 對這個 Gateway 的 SIGKILL 沒有作用；其他訊號照常。
+    deaf = f'kill() {{ [[ "$1 ${{2-}}" == "-KILL {gateway}" ]] || builtin kill "$@"; }}\n'
+    since = clock(container)
+    code, err = _stop_script(container, deaf)
+    elapsed = clock(container) - since
+
+    assert code == 1, err
+    # 寬限 3 秒，強制結束之後再等 10 秒。
+    assert 3 + 10 <= elapsed < 3 + 10 + 10, elapsed
+    named = f"caddy-2.11.9（PID {gateway}）"
+    assert any(line.startswith("[ERROR] ") and named in line for line in err.splitlines()), err
+    assert pids_named(container, "basalt") == []
+    assert pids_named(container, "caddy*") == [gateway]
+    in_host(container, "test", "-s", _ENGINE_PIDFILE, "-a", "-s", _GATEWAY_PIDFILE)
+
+    send_signal(container, gateway, "CONT")
+    _assert_nothing_left_after_stop(container, host)
+
+
+# 收到訊號時記下來、不結束的程序。
+_UNRELATED = """
+import signal, time
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(number, lambda got, _: open("/tmp/taken.log", "a").write(f"{got}\\n"))
+open("/tmp/taken.ready", "w").close()
+while True:
+    time.sleep(0.2)
+"""
+
+# 等舊程序被回收，再以它的 PID 啟動 _UNRELATED：clone3（x86_64 的系統呼叫 435）的 set_tid，需要 CAP_SYS_ADMIN。
+_TAKE_PID = """
+import ctypes, os, signal, sys, time
+pid = int(sys.argv[1])
+while os.path.exists(f"/proc/{pid}"):
+    time.sleep(0.05)
+
+class CloneArgs(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "flags", "pidfd", "child_tid", "parent_tid", "exit_signal", "stack", "stack_size", "tls",
+        "set_tid", "set_tid_size", "cgroup")]
+
+wanted = ctypes.c_int(pid)
+args = CloneArgs(exit_signal=signal.SIGCHLD, set_tid=ctypes.addressof(wanted), set_tid_size=1)
+libc = ctypes.CDLL(None, use_errno=True)
+child = libc.syscall(435, ctypes.byref(args), ctypes.c_size_t(ctypes.sizeof(args)))
+if child == 0:
+    os.setsid()
+    # 不留住腳本的輸出與鎖。
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+    os.closerange(3, 1024)
+    os.execv("/usr/bin/python3", ["python3", "-c", sys.argv[2]])
+assert child == pid, os.strerror(ctypes.get_errno())
+while not os.path.exists("/tmp/taken.ready"):
+    time.sleep(0.05)
+"""
+
+
+def _a_reused_process_id_gets_no_signal(container: str, host: list[str]) -> None:
+    (engine,) = pids_named(container, "basalt")
+    in_host(container, "sh", "-c", "cat > /tmp/take_pid.py", input=_TAKE_PID.encode())
+    # 第一次等待時引擎結束，一個無關的程序拿到它的 PID。
+    swap = f"""sleep() {{
+  if [[ ! -e /tmp/taken.ready ]]; then
+    builtin kill -KILL {engine}
+    python3 /tmp/take_pid.py {engine} '{_UNRELATED}' >&2
+  fi
+  command sleep "$@"
+}}
+"""
+    code, err = _stop_script(container, swap)
+
+    assert code == 0, err
+    state = in_host(container, "sh", "-c", 'cat /tmp/taken.log 2>/dev/null; kill -0 "$1" 2>/dev/null && echo alive || true', "sh", str(engine))
+    assert state == b"alive\n", (state, err)
+    assert b"taken.ready" in in_host(container, "cat", f"/proc/{engine}/cmdline")
+    assert pids_named(container, "caddy*") == []
+    send_signal(container, engine, "KILL")
+    wait_until_gone(container, engine)
+
+
+def _an_engine_whose_state_cannot_be_read_is_reported(container: str, host: list[str]) -> None:
+    (engine,) = pids_named(container, "basalt")
+    send_signal(container, engine, "STOP")
+    # 寬限長一點，讓下面的遮蔽在強制結束之前完成。
+    run = _start_stop_script(container, engine_grace=10)
+    try:
+        seen = []
+        for line in run.stderr:
+            seen.append(line)
+            if line.startswith("正在停止引擎".encode()):
+                break
+        # stat 讀起來是空的：程序還在，狀態讀不到。
+        in_host(container, "mount", "--bind", "/dev/null", f"/proc/{engine}/stat")
+        try:
+            _, rest = run.communicate(timeout=90)
+        finally:
+            in_host(container, "umount", f"/proc/{engine}/stat")
+    finally:
+        run.kill()
+    err = b"".join([*seen, rest]).decode()
+
+    assert run.returncode == 1, err
+    assert [line for line in err.splitlines() if "讀不到程序" in line] == [
+        f"[ERROR] 讀不到程序 {engine} 的狀態；服務可能仍在執行，紀錄已保留。"
+    ], err
+    assert pids_named(container, "basalt") == [engine]
+    in_host(container, "test", "-s", _ENGINE_PIDFILE)
+    _assert_nothing_left_after_stop(container, host)
+
+
 def test_an_unusable_process_record_never_reaches_another_process(new_host, client_key):
-    machine = new_host(environment={"RISU_ENGINE_GRACE_SECONDS": "3"})
+    machine = new_host("--cap-add", "SYS_ADMIN", environment={"RISU_ENGINE_GRACE_SECONDS": "3"})
     name, host = machine.container, ssh_options(machine, client_key)
     code, out, err = risu("deploy", *host, "--engine", "basalt", "--model-path", "/models/local.basalt")
     assert code == 0, out + err
@@ -285,3 +433,10 @@ while True:
     assert code == 0, out + err
     (new_gateway,) = pids_named(name, "caddy*")
     assert new_gateway != gateway
+
+    # 停不下來、或看不清楚的程序：stop 不說成功。
+    _a_gateway_that_outlives_force_is_reported(name, host)
+    for check in (_a_reused_process_id_gets_no_signal, _an_engine_whose_state_cannot_be_read_is_reported):
+        code, out, err = risu("restart", *host)
+        assert code == 0, out + err
+        check(name, host)

@@ -520,6 +520,27 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
         "stop", "running", "completed",
     ), record
 
+    # 保存的設定與程序紀錄不見、也沒有系統 python3：殘留的服務照樣停得掉。
+    # 主機的環境檔帶著家族標記，stop 自己的程序也帶著它，不算在服務裡。
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    away = """cd /workspace/basalt-llm && mv risu.env run/*.pid /root/ && mv "$1" /root/python3.away &&
+        echo RISU_SERVICE=basalt >> /etc/environment"""
+    back = """mv /root/risu.env /workspace/basalt-llm/ && mv /root/python3.away "$1" &&
+        sed -i '/^RISU_SERVICE=basalt$/d' /etc/environment"""
+    in_host(container, "sh", "-c", away, "sh", python)
+    try:
+        code, out, err = risu("stop", *host)
+    finally:
+        in_host(container, "sh", "-c", back, "sh", python)
+    assert code == 0, out + err
+    assert services() == ([], [])
+    assert not {ENGINE_PORT, GATEWAY_PORT} & listening_ports(container)
+    record = _record(container, "basalt-stop")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
+        "stop", "none", "completed",
+    ), record
+
     # 執行操作的 Bash 被 SIGTERM 結束：紀錄沒有結果。
     restart = _start_held(container, "basalt", "/workspace/basalt-llm/run/basalt.pid", host, "restart")
     try:

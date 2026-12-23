@@ -198,9 +198,8 @@ v0.1.0 的部署用 `tests/v010.py`：`v010.held_deploy(container, engine, setti
 | `RISU_REPLY_LIMIT_SECONDS` | 驗證時等回覆 | 300 | 300 |
 | `RISU_ENGINE_GRACE_SECONDS` | 停止引擎的寬限 | 45 | 60 |
 | `RISU_GATEWAY_GRACE_SECONDS` | 停止 Gateway 的寬限 | 45 | 45 |
-| `RISU_VLLM_WORKER_GRACE_SECONDS` | vLLM 工作程序的寬限 | 20 | 無 |
 
-classic 是 `deploy_student_llama.sh`（llama.cpp 與 vLLM）。兩個停止寬限的預設值定義在 `processes.sh`；其他限制 classic 定義在 `limits.py`，Basalt 定義在 `deploy_basalt.sh`。vLLM 工作程序的寬限在服務啟動時固定，要在 `deploy` 或 `restart` 之前設定，而且引擎寬限要比它長。
+classic 是 `deploy_student_llama.sh`（llama.cpp 與 vLLM）。兩個停止寬限的預設值定義在 `processes.sh`；其他限制 classic 定義在 `limits.py`，Basalt 定義在 `deploy_basalt.sh`。vLLM 監管程序給子程序的時間等於引擎的停止寬限，在服務啟動時固定，要在 `deploy` 或 `restart` 之前設定。
 
 測試用 `new_host(environment={...})` 縮短限制。兩支腳本都有 `limits` 動作，印出依環境變數與預設值算出的秒數；它只讀環境變數，不需要 Deployment，也不寫任何檔案，CLI 不提供：
 

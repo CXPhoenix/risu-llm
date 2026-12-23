@@ -114,7 +114,10 @@ PLATFORM=linux-x64; SHA="$BASALT_SHA256_AMD64"
 command -v curl >/dev/null || fail '找不到 curl，請先安裝。'
 load_key
 
-if [[ "$ACTION" != deploy && ! -s "$SAVED" ]]; then
+# stop 不要求保存的設定：有殘留的服務也要能停止。
+if [[ "$ACTION" == stop ]]; then
+  risu_has_state basalt || risu_report_no_deployment basalt
+elif [[ "$ACTION" != deploy && ! -s "$SAVED" ]]; then
   fail '尚未完成首次部署。請先執行 risu deploy。'
 fi
 # status 與 stop 在磁碟滿時也要能用：不建立資料夾。

@@ -542,8 +542,14 @@ def start_backend(conf):
             env = clean_env()
             env['PATH'] = str(Path(conf['binary']).parent) + os.pathsep + env.get('PATH', os.defpath)
             env.update(VLLM_API_KEY=vllm_backend_key(), HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
+            # 監管程序給子程序的時間等於引擎的停止寬限；它只定義在 processes.sh。
+            grace = subprocess.run(['bash', '-p', '-c', processes.SOURCE + 'grace_period classic engine'],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                   env=clean_env())
+            if grace.returncode or not grace.stdout:
+                raise RuntimeError(f'讀不到引擎的停止寬限：{grace.stderr.strip()}')
             cmd = [sys.executable, '-I', '-c', supervise_vllm.SOURCE,
-                   str(limits.limit('RISU_VLLM_WORKER_GRACE_SECONDS')),
+                   grace.stdout,
                    conf['binary'], 'serve', conf['path'], '--served-model-name', conf['name'],
                    '--host', '127.0.0.1', '--port', str(BACKEND), '--load-format', 'safetensors',
                    '--max-model-len', str(conf['context']), '--max-num-seqs', str(conf['parallel'])]
