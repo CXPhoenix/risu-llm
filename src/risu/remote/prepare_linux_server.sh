@@ -155,6 +155,5 @@ grep -qi CUDA "$PREP/logs/devices.txt" || fail '建置完成但未偵測到 CUDA
 } > "$WORKSPACE/llama-cpp-env.sh"
 git -C "$SOURCE_DIR" rev-parse HEAD > "$PREP/logs/llama-cpp-commit.txt"
 printf '\n準備完成。模型、Key 與 API 尚未部署。\n'
-printf '下一步：source %q\n' "$WORKSPACE/llama-cpp-env.sh"
-printf '接著執行 deploy_student_llama.sh 或 deploy_classroom.sh。\n'
+printf '下一步：在自己的電腦執行 risu deploy。\n'
 printf '既有教室腳本固定使用 /workspace；WORKSPACE 改動僅影響這個建置工具的位置。\n'

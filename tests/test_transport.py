@@ -102,3 +102,12 @@ def test_connection_lost_while_the_script_runs_is_a_connect_error(host_a, client
 
     with pytest.raises(ConnectError):
         transport.run_script("kill -KILL $PPID\nsleep 5\n")
+
+
+def test_a_script_without_its_end_runs_nothing(host_a, client_key):
+    transport = ssh_to(host_a, client_key)
+
+    result = transport.run_script("touch /tmp/risu-first-command\nif true; then\n")
+
+    assert result.exit_status != 0
+    assert transport.run_script("test -e /tmp/risu-first-command; echo $?\n").stdout == "1\n"

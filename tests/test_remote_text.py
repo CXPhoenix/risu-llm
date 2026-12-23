@@ -74,24 +74,17 @@ _SERVER_TEXT = "\x1b[31m伺服器\r\n維護中\x1b[0m"
 
 
 class _Refusing(asyncssh.SSHServer):
-    """登入時以 disconnect 給的原因碼斷線；沒有原因碼時不需認證就讓人登入。"""
+    """登入時以 disconnect 給的原因碼斷線。"""
 
-    def __init__(self, disconnect: int | None) -> None:
+    def __init__(self, disconnect: int) -> None:
         self._disconnect = disconnect
 
     def connection_made(self, connection) -> None:
         self._connection = connection
 
     def begin_auth(self, username: str) -> bool:
-        if self._disconnect is not None:
-            self._connection.disconnect(self._disconnect, _SERVER_TEXT)
+        self._connection.disconnect(self._disconnect, _SERVER_TEXT)
         return False
-
-
-async def _fail_every_command(process) -> None:
-    await process.stdin.read()  # 先收完上傳的內容，指令才以失敗結束
-    process.stderr.write(_SERVER_TEXT + "\n")
-    process.exit(1)
 
 
 @pytest.fixture
@@ -103,13 +96,13 @@ def ssh_server(tmp_path):
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     servers = []
 
-    async def listen(disconnect: int | None):
+    async def listen(disconnect: int):
         return await asyncssh.listen(
             "127.0.0.1", 0, server_host_keys=[host_key],
-            server_factory=lambda: _Refusing(disconnect), process_factory=_fail_every_command,
+            server_factory=lambda: _Refusing(disconnect),
         )
 
-    def start(disconnect: int | None = None):
+    def start(disconnect: int):
         servers.append(asyncio.run_coroutine_threadsafe(listen(disconnect), loop).result(10))
         port = servers[-1].get_port()
         known_hosts = tmp_path / "known_hosts"
@@ -152,14 +145,4 @@ def test_a_disconnect_shows_the_text_of_the_server_clean(ssh_server, client_key,
 
     assert code == 2
     _assert_on_one_line(err, label)
-    _assert_harmless(out, err)
-
-
-def test_a_failed_upload_shows_the_text_of_the_server_clean(ssh_server, client_key):
-    server = ssh_server()
-
-    code, out, err = risu("status", *ssh_options(server, client_key))
-
-    assert code == 2
-    _assert_on_one_line(err, "無法把部署腳本寫到遠端主機")
     _assert_harmless(out, err)

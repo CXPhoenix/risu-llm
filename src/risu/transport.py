@@ -1,16 +1,12 @@
 """Transport：RISU 連到 Remote Host 執行腳本的方式，預設為 SSH。"""
 
 import asyncio
-import shlex
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from os import PathLike
 from typing import Protocol
 
 import asyncssh
-
-# 不下載模型的指令一開始就丟掉 Remote Host 環境裡的 Hugging Face token。
-DROP_HUB_TOKENS = "unset HF_TOKEN HUGGING_FACE_HUB_TOKEN"
 
 
 @dataclass(frozen=True)
@@ -26,11 +22,7 @@ OutputCallback = Callable[[str, str], None]
 
 class Transport(Protocol):
     def run_script(
-        self,
-        script: str,
-        *,
-        files: Mapping[str, str] | None = None,
-        on_output: OutputCallback | None = None,
+        self, script: str, *, on_output: OutputCallback | None = None
     ) -> CommandResult: ...
 
 
@@ -52,10 +44,6 @@ class HostKeyError(TransportError):
 
 class LocalSetupError(TransportError):
     """Operator 這一端的 SSH 設定無法使用，例如私鑰有密碼保護或設定檔有誤。"""
-
-
-class UploadError(TransportError):
-    """無法把腳本寫到 Remote Host。"""
 
 
 class SshTransport:
@@ -81,18 +69,13 @@ class SshTransport:
             self._options["known_hosts"] = str(known_hosts)
 
     def run_script(
-        self,
-        script: str,
-        *,
-        files: Mapping[str, str] | None = None,
-        on_output: OutputCallback | None = None,
+        self, script: str, *, on_output: OutputCallback | None = None
     ) -> CommandResult:
-        """把 script 經 stdin 交給 Remote Host 的 `bash -s` 執行。
+        """把 script 經 stdin 交給 Remote Host 的 `bash -s` 執行，不在 Remote Host 上存成檔案。
 
-        files 是「遠端絕對路徑 → 內容」，會在執行 script 之前寫到 Remote Host（權限 700）。
         on_output 讓呼叫端在腳本執行期間即時收到輸出。
         """
-        return self._guard(self._run_script(script, files or {}, on_output))
+        return self._guard(self._run_script(script, on_output))
 
     def forward_local_port(
         self, local_port: int, remote_port: int, on_ready: Callable[[int], None]
@@ -138,29 +121,14 @@ class SshTransport:
             **self._options,
         )
 
-    async def _run_script(
-        self, script: str, files: Mapping[str, str], on_output: OutputCallback | None
-    ) -> CommandResult:
+    async def _run_script(self, script: str, on_output: OutputCallback | None) -> CommandResult:
         async with self._connect() as connection:
-            for path, content in files.items():
-                quoted = shlex.quote(path)
-                # 目錄必須是 root 自己的真實目錄；先移除暫存檔名，避免順著預先放好的 symlink 寫出去。
-                upload = (
-                    f"{DROP_HUB_TOKENS}; umask 077 && d=\"$(dirname {quoted})\" && mkdir -p \"$d\" && "
-                    f"[ ! -L \"$d\" ] && [ -O \"$d\" ] && chmod 700 \"$d\" && "
-                    f"rm -f {quoted}.tmp && cat > {quoted}.tmp && "
-                    f"chmod 700 {quoted}.tmp && mv -f {quoted}.tmp {quoted}"
-                )
-                uploaded = await connection.run(
-                    upload, input=content, check=False, request_pty=False
-                )
-                if uploaded.returncode != 0:
-                    detail = str(uploaded.stderr).strip() or f"exit {uploaded.returncode}"
-                    raise UploadError(f"{path}：{detail}")
             async with connection.create_process(
                 "bash -s", encoding="utf-8", errors="replace", request_pty=False
             ) as process:
-                process.stdin.write(script)
+                # 整段放進一個群組：Bash 解析完才執行，不完整的腳本什麼都不做。
+                # 主機可能讓每個 Bash 都印出讀到的內容；關掉它的那一行要在群組之前，群組才不會在解析時被印出來。
+                process.stdin.write(f"set +axv\n{{\n{script}\n}} </dev/null\n")
                 process.stdin.write_eof()
                 collected: dict[str, list[str]] = {"stdout": [], "stderr": []}
 

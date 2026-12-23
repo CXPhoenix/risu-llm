@@ -73,7 +73,7 @@ def test_deploy_passes_the_model_path_to_the_remote_script(fresh_host_b, client_
     )
 
     # 假的 llama-server 沒有任何參數說明，部署腳本在檢查它時停下：
-    # 這證明腳本已上傳、設定已送達，而且它的失敗會成為 exit 1。
+    # 這證明腳本與設定都已送達，而且它的失敗會成為 exit 1。
     assert code == 1
     assert "llama.cpp 缺少參數" in out + err
     assert "deploy 沒有完成" in err
@@ -95,6 +95,18 @@ def test_key_before_any_deployment_exits_1(host_a, client_key):
     assert code == 1
     assert out == ""
     assert "尚未完成首次部署" in err
+
+
+def test_a_login_without_root_is_told_so_before_the_search_for_a_deployment(host_a, client_key):
+    options = ssh_options(host_a, client_key)
+    options[0] = "student@127.0.0.1"
+
+    # 主機上沒有 Deployment；訊息仍先說明要用 root。
+    for command in ("status", "key"):
+        code, out, err = risu(command, *options)
+
+        assert code == 1, out + err
+        assert "root" in err and "尚未完成首次部署" not in out + err, out + err
 
 
 def test_preflight_for_basalt_checks_its_own_requirements(host_b, client_key):
@@ -153,6 +165,10 @@ def test_vllm_deploy_reaches_the_script_which_reports_vllm_missing(fresh_host_b,
 # 第三方腳本取得當下的雜湊（LF 行尾）。寫死在這裡，紀錄的兩欄一起改也會被發現。
 _AS_OBTAINED = {
     "deploy_student_llama.sh": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
+    # 原本內嵌在上面那支腳本裡，所以記同一個雜湊。
+    "manager.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
+    "nginx_audit.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
+    "supervise_vllm.py": "49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd",
     "prepare_linux_server.sh": "6fb8820e382949316f2b0fde9d549d8c7f5244ea56c49a5c170ed6809a6c98b8",
 }
 
@@ -168,7 +184,7 @@ def _record_rows() -> list[list[str]]:
 
 
 def test_the_record_lists_exactly_the_shipped_remote_scripts():
-    shipped = {path.name for path in files("risu").joinpath("remote").iterdir() if path.name.endswith(".sh")}
+    shipped = {path.name for path in files("risu").joinpath("remote").iterdir() if path.name.endswith((".sh", ".py"))}
 
     assert {name for name, *_ in _record_rows()} == shipped
 

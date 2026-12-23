@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 import pytest
 
 from exec_record import recording_execs, snapshot
-from probes import clear_behaviour, clock, events, files_holding, in_host, set_behaviour
+from probes import clear_behaviour, clock, events, files_holding, in_host, set_behaviour, wait_for_download
 from risu.transport import SshTransport
 from risu_cli import risu, start_risu, ssh_options
 from stand_ins import models
@@ -50,21 +50,6 @@ def _wait_for_chat(container: str, stand_in: str, since: float) -> None:
             return
         time.sleep(0.2)
     raise AssertionError("驗證請求沒有到達引擎")
-
-
-def _wait_for_download(container: str, since: float, command) -> None:
-    """等到下載站收到取檔案內容的請求。"""
-    deadline = time.monotonic() + 90
-    while time.monotonic() < deadline:
-        asked = [
-            e for e in events(container, "hub")
-            if e["event"] == "file" and e["method"] == "GET" and e["time"] > since
-        ]
-        if asked:
-            return
-        assert command.process.poll() is None, command.output()
-        time.sleep(0.2)
-    raise AssertionError("下載的請求沒有到達下載站")
 
 
 def _verify_with_a_held_reply(container: str, stand_in: str, host: list[str]):
@@ -126,7 +111,7 @@ _ENGINES = [
     pytest.param(
         "vllm", "vllm", "/models/local-transformers",
         # supervisor 與它啟動的 vllm serve 是兩個程序。
-        [("python3", "supervise-vllm"), ("engines/vllm", "serve"), ("caddy-2.11.9", "run")],
+        [("python3", "def supervise_vllm("), ("engines/vllm", "serve"), ("caddy-2.11.9", "run")],
         [],
         [_CLASSIC_KEY_FILE, _CLASSIC_GATEWAY_FILE, _VLLM_KEY_FILE],
         id="vllm",
@@ -194,30 +179,16 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-# 可以有 token 的程序：RISU 自己把它交給下載步驟的腳本，以及下載的程序。完整的參數與動作都要相符。
-_CLASSIC_HOLDERS = [
-    ("bash", "/workspace/risu/deploy_student_llama.sh"),
-    ("/usr/bin/env", "bash", "/workspace/student-llm/service.sh"),
-    ("bash", "/workspace/student-llm/service.sh"),
-    ("/workspace/student-llm/hf-venv/bin/python", "/workspace/student-llm/manager.py"),
-]
+# 可以有 token 的只有下載的程序。完整的參數與動作都要相符。
+_CLASSIC_DOWNLOADER = ("/workspace/student-llm/hf-venv/bin/python", "/dev/stdin")
 
 
 def _is_download(engine: str, args: tuple[str, ...]) -> bool:
     if len(args) < 3:
         return False
     if engine != "basalt":
-        return args[:-1] == _CLASSIC_HOLDERS[-1] and args[-1] in ("deploy", "switch")
+        return args[:-1] == _CLASSIC_DOWNLOADER and args[-1] in ("deploy", "switch")
     return args[0].rpartition("/")[2].startswith("python") and args[1].endswith("/hf") and args[2] == "download"
-
-
-def _may_hold_the_token(engine: str, args: tuple[str, ...]) -> bool:
-    if _is_download(engine, args):
-        return True
-    wrappers = (
-        [("bash", "/workspace/risu/deploy_basalt.sh")] if engine == "basalt" else _CLASSIC_HOLDERS[:-1]
-    )
-    return args[-1] in ("deploy", "switch") and args[:-1] in wrappers
 
 
 def _holding(processes, token: str):
@@ -237,7 +208,7 @@ _DOWNLOADS = [
     pytest.param(
         "vllm", "risu-test/vllm", None,
         [*_CLASSIC_INSTALLS, ("engines/vllm", "--help")],
-        [("python3", "supervise-vllm"), ("engines/vllm", "serve"), ("caddy-2.11.9", "run")],
+        [("python3", "def supervise_vllm("), ("engines/vllm", "serve"), ("caddy-2.11.9", "run")],
         id="vllm",
     ),
     pytest.param(
@@ -253,7 +224,8 @@ _DOWNLOADS = [
 def test_the_token_reaches_only_the_download_step(
     new_host, client_key, engine, repo, file, checks, services
 ):
-    machine = new_host("--cap-add", "SYS_PTRACE")
+    # 主機的 shell 會印出它讀到的每一行；Operator 的 token 仍不出現在輸出裡。
+    machine = new_host("--cap-add", "SYS_PTRACE", environment={"SHELLOPTS": "verbose"})
     name, host = machine.container, ssh_options(machine, client_key)
     set_behaviour(name, "private", _digest(_TOKEN))
     # 下載站在它的回應裡帶上收到的 token。
@@ -279,7 +251,7 @@ def test_the_token_reaches_only_the_download_step(
         set_behaviour(name, "download-delay", "5")
         deploy = start_risu("deploy", *host, *source, env=env)
         try:
-            _wait_for_download(name, since, deploy)
+            wait_for_download(name, since, deploy)
             during = snapshot(name)
             clear_behaviour(name, "download-delay")
             code, out, err = deploy.wait()
@@ -297,7 +269,7 @@ def test_the_token_reaches_only_the_download_step(
     processes = execs + during + running
     tokens = [_TOKEN, _BLANK_INSIDE, _UNKNOWN]
     unexpected = {
-        p.args for token in tokens for p in _holding(processes, token) if not _may_hold_the_token(engine, p.args)
+        p.args for token in tokens for p in _holding(processes, token) if not _is_download(engine, p.args)
     }
     assert not unexpected, unexpected
 
@@ -318,15 +290,12 @@ def test_the_token_reaches_only_the_download_step(
 
 
 _HOST_TOKEN, _HOST_HUB_TOKEN = "hf_madeup_host", "hf_madeup_hub"
-_DROP_TOKENS = "unset HF_TOKEN HUGGING_FACE_HUB_TOKEN"
 _BY_ENGINE = {case.values[0]: case.values[1:] for case in _DOWNLOADS}
 
 
 def _started_before_risu_has_control(args: tuple[str, ...]) -> bool:
-    """主機為 RISU 開的登入 shell、收腳本的 shell，以及一開始就收掉 token 的上傳指令。"""
-    if args in (("bash", "-s"), ("bash", "-c", "bash -s")):
-        return True
-    return args[:2] == ("bash", "-c") and len(args) == 3 and args[2].startswith(_DROP_TOKENS)
+    """主機為 RISU 開的登入 shell 與收腳本的 shell。"""
+    return args in (("bash", "-s"), ("bash", "-c", "bash -s"))
 
 
 _ONLY_HUB = {"HUGGING_FACE_HUB_TOKEN": _HOST_HUB_TOKEN}
@@ -414,7 +383,7 @@ def test_the_hosts_own_token_reaches_only_the_download_step(new_host, client_key
         p.args
         for token in tokens
         for p in _holding(processes, token)
-        if not _may_hold_the_token(engine, p.args) and not _started_before_risu_has_control(p.args)
+        if not _is_download(engine, p.args) and not _started_before_risu_has_control(p.args)
     }
     assert not unexpected, unexpected
 
@@ -436,7 +405,6 @@ def test_the_hosts_own_token_reaches_only_the_download_step(new_host, client_key
         assert _seen(execs, *check), check
     for service in services:
         assert _seen(running, *service), service
-    assert _seen(execs, "bash", _DROP_TOKENS), "沒有看到上傳指令"
     if engine == "llama.cpp":
         assert _seen(execs, "uv", "pip", "install", "vllm=="), [p.args for p in execs]
 

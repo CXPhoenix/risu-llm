@@ -15,7 +15,6 @@ from risu.transport import (
     HostKeyError,
     LocalSetupError,
     SshTransport,
-    UploadError,
 )
 
 EXIT_OK = 0
@@ -303,12 +302,6 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"本機 SSH 設定無法使用：{clean_value(str(error))}\n"
             "若私鑰有密碼保護，請先用 ssh-add 加入 ssh-agent，並拿掉 --identity。",
-            file=sys.stderr,
-        )
-    except UploadError as error:
-        print(
-            f"無法把部署腳本寫到遠端主機（{clean_value(str(error))}）\n"
-            "請確認以 root 登入，而且 /workspace 可以寫入。",
             file=sys.stderr,
         )
     except ConnectError as error:

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 from contextlib import contextmanager
 
 ENGINE_PORT, GATEWAY_PORT = 18080, 18081
@@ -85,6 +86,21 @@ def events(container: str, stand_in: str) -> list[dict]:
     """替身的事件紀錄；stand_in 是 llama-server、vllm、basalt 或 hub。"""
     log = in_host(container, "cat", f"/opt/risu-test/log/{stand_in}.jsonl").decode()
     return [json.loads(line) for line in log.splitlines()]
+
+
+def wait_for_download(container: str, since: float, command) -> None:
+    """等到下載站收到取檔案內容的請求。"""
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        asked = [
+            e for e in events(container, "hub")
+            if e["event"] == "file" and e["method"] == "GET" and e["time"] > since
+        ]
+        if asked:
+            return
+        assert command.process.poll() is None, command.output()
+        time.sleep(0.2)
+    raise AssertionError("下載的請求沒有到達下載站")
 
 
 def clock(container: str) -> float:

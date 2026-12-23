@@ -71,6 +71,16 @@ def ssh_image() -> str:
 
 
 @pytest.fixture(scope="session")
+def ssh_image_2004() -> str:
+    """同一個 Dockerfile 換成 Ubuntu 20.04（Bash 5.0、Python 3.8）的 image。"""
+    dockerfile = (_CONTEXT / "Dockerfile").read_bytes()
+    assert b"ubuntu:24.04" in dockerfile
+    tag = f"{_IMAGE}-2004"
+    docker("build", "-t", tag, "-", input=dockerfile.replace(b"ubuntu:24.04", b"ubuntu:20.04"))
+    return tag
+
+
+@pytest.fixture(scope="session")
 def client_key(tmp_path_factory) -> Path:
     return _new_key(tmp_path_factory.mktemp("keys") / "client")
 
@@ -150,6 +160,22 @@ def fresh_host_b(ssh_image, client_key, tmp_path_factory):
         yield _ssh_host(name, tmp_path_factory.mktemp("b"))
     finally:
         _remove([name])
+
+
+@pytest.fixture
+def one_host(client_key, tmp_path_factory):
+    """以指定的 image 與 docker run 選項開一個只給一個測試用的主機，測試結束時移除。"""
+    started: list[str] = []
+
+    def start(image: str, *docker_options: str) -> SshHost:
+        name = f"risu-test-own-{uuid.uuid4().hex[:8]}"
+        started.append(name)
+        _start_container(name, image, client_key, *docker_options)
+        return _ssh_host(name, tmp_path_factory.mktemp("own"))
+
+    yield start
+
+    _remove(started)
 
 
 @pytest.fixture(scope="session")

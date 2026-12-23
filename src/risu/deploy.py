@@ -5,8 +5,8 @@ import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from risu.preflight import ENV_PRELUDE, ProtocolError, remote_script
-from risu.transport import DROP_HUB_TOKENS, CommandResult, OutputCallback, Transport
+from risu.preflight import DROP_HUB_TOKENS, ENV_PRELUDE, ProtocolError, remote_script
+from risu.transport import CommandResult, OutputCallback, Transport
 
 ENGINES = ("llama.cpp", "vllm", "basalt")
 ACTIONS = ("deploy", "switch", "status", "verify", "restart", "stop")
@@ -14,10 +14,9 @@ ACTIONS = ("deploy", "switch", "status", "verify", "restart", "stop")
 
 @dataclass(frozen=True)
 class _Stack:
-    """一種部署方式：隨套件發行的腳本、它在 Remote Host 上的位置與它保存狀態的地方。"""
+    """一種部署方式：隨套件發行的腳本與它在 Remote Host 上保存狀態的地方。"""
 
     script: str
-    remote_script: str
     state_file: str
     key_file: str
 
@@ -25,16 +24,38 @@ class _Stack:
 # llama.cpp 與 vLLM 共用參考網站的腳本；Basalt 用 RISU 自己的腳本。三者的 Gateway 都是 Caddy。
 _CLASSIC = _Stack(
     script="deploy_student_llama.sh",
-    remote_script="/workspace/risu/deploy_student_llama.sh",
     state_file="/workspace/student-llm/config.json",
     key_file="/workspace/student-llm/secrets/api-key.txt",
 )
 _BASALT = _Stack(
     script="deploy_basalt.sh",
-    remote_script="/workspace/risu/deploy_basalt.sh",
     state_file="/workspace/basalt-llm/risu.env",
     key_file="/workspace/basalt-llm/secrets/api-key.txt",
 )
+
+
+# manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
+_MODULES = ("limits", "nginx_audit", "supervise_vllm")
+
+
+def runnable_script(name: str) -> str:
+    """部署腳本與它用到的 Python 組成的一段文字；存成檔案可以用 `bash <檔案> <動作>` 執行。"""
+    script = remote_script(name)
+    if name != _CLASSIC.script:
+        return script
+    # Python 3.8 讀不了 stdin 裡很長的非 ASCII 行，所以各檔內容用 ascii() 寫成字串。
+    program = ["import sys, types"]
+    for module in _MODULES:
+        program += [
+            f"module = sys.modules[{module!r}] = types.ModuleType({module!r})",
+            f"module.SOURCE = {ascii(remote_script(module + '.py'))}",
+            f"exec(compile(module.SOURCE, '{module}.py', 'exec'), module.__dict__)",
+        ]
+    program.append(f"exec(compile({ascii(remote_script('manager.py'))}, 'manager.py', 'exec'))")
+    variables = {"LIMITS_PY": remote_script("limits.py"), "RISU_PYTHON": "\n".join(program) + "\n"}
+    # 主機可能匯出過同名的變數；先移除，整段程式才不會進到每個子程序的環境。
+    lines = [f"unset {' '.join(variables)}", *(f"{key}={shlex.quote(value)}" for key, value in variables.items())]
+    return "\n".join([*lines, script])
 
 
 def _stack(engine: str) -> _Stack:
@@ -108,6 +129,8 @@ def model_settings(
     return settings
 
 
+# 不是 root 時讀不到 /workspace，不能據此判斷主機上有沒有 Deployment。
+_REQUIRE_ROOT = "[[ $EUID -eq 0 ]] || { echo '請以 root 登入 Remote Host。' >&2; exit 1; }"
 _NOT_DEPLOYED = "echo '尚未完成首次部署。請先執行 risu deploy。' >&2; exit 1"
 
 # 沒有指定引擎時，由 Remote Host 上哪一種 Deployment 存在來決定。
@@ -144,28 +167,27 @@ def run_action(
     """在 Remote Host 上以指定動作執行部署腳本。engine 為 None 時自動判斷。"""
     if action not in ACTIONS:
         raise ValueError(f"不支援的動作：{action}")
-    stacks = (_stack(engine),) if engine else (_CLASSIC, _BASALT)
     lines = [ENV_PRELUDE, "set -euo pipefail"]
     for key, value in (settings or {}).items():
         lines.append(f"export {key}={shlex.quote(value)}")
     if (settings or {}).get("MODEL_SOURCE") == "huggingface":
-        # 只有要從 Hugging Face 下載模型時，Remote Host 自己的 token 才交給部署腳本。
-        lines.append("export HF_TOKEN HUGGING_FACE_HUB_TOKEN")
-    if engine:
-        lines.append(f"script={shlex.quote(stacks[0].remote_script)}")
+        # 要從 Hugging Face 下載模型時，token 是腳本的 shell 變數；腳本只把它交給下載的程序。
+        lines.append("export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN")
     else:
-        lines.append(_DETECT)
-        lines.append(
-            f"if [[ $stack == basalt ]]; then script={shlex.quote(_BASALT.remote_script)}; "
-            f"else script={shlex.quote(_CLASSIC.remote_script)}; fi"
-        )
-    # stdin 接 /dev/null：腳本的子程序不該讀到這段包裝腳本的剩餘內容。
-    lines.append(f'exec bash "$script" {action} </dev/null')
-    return transport.run_script(
-        "\n".join(lines) + "\n",
-        files={stack.remote_script: remote_script(stack.script) for stack in stacks},
-        on_output=on_output,
-    )
+        lines.append(DROP_HUB_TOKENS)
+    lines += [_REQUIRE_ROOT, f"set -- {action}"]
+    if engine:
+        lines.append(runnable_script(_stack(engine).script))
+    else:
+        lines += [
+            _DETECT,
+            "if [[ $stack == basalt ]]; then",
+            runnable_script(_BASALT.script),
+            "else",
+            runnable_script(_CLASSIC.script),
+            "fi",
+        ]
+    return transport.run_script("\n".join(lines) + "\n", on_output=on_output)
 
 
 class KeyFileError(Exception):
@@ -197,7 +219,7 @@ def read_key(transport: Transport, engine: str | None = None) -> CommandResult:
             + f"if [[ $stack == basalt ]]; then key={shlex.quote(_BASALT.key_file)}; "
             + f"else key={shlex.quote(_CLASSIC.key_file)}; fi"
         )
-    result = transport.run_script(f"{DROP_HUB_TOKENS}\n{choose}\n{_READ_KEY}")
+    result = transport.run_script(f"{DROP_HUB_TOKENS}\n{_REQUIRE_ROOT}\n{choose}\n{_READ_KEY}")
     if result.exit_status not in (0, 3, 4):
         return result
     _, header, answer = result.stdout.partition(f"{_KEY_HEADER}\n")
@@ -229,10 +251,6 @@ def run_prepare(
         name = "prepare_linux_server.sh" if from_source else "prepare_llama_prebuilt.sh"
     else:
         raise ValueError("prepare 只用於 llama.cpp 與 vllm；basalt 由 deploy 自行安裝")
-    path = f"/workspace/risu/{name}"
-    script = (
-        ENV_PRELUDE
-        + "set -euo pipefail\nexport EXPECTED_CPU_ARCH=amd64\n"
-        + f"exec bash {shlex.quote(path)} </dev/null\n"
-    )
-    return transport.run_script(script, files={path: remote_script(name)}, on_output=on_output)
+    lines = [ENV_PRELUDE, "set -euo pipefail", "export EXPECTED_CPU_ARCH=amd64", DROP_HUB_TOKENS]
+    script = "\n".join([*lines, remote_script(name)])
+    return transport.run_script(script, on_output=on_output)
