@@ -202,6 +202,8 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
         assert in_host(container, "stat", "-f", "-c", "%f %d", "/tmp", "/workspace") == b"0 0\n0 0\n"
         code, out, err = risu("stop", *host, "--engine", engine)
         assert code == 0, out + err
+        # 鎖檔建不了時，系統給的原因一起顯示。
+        assert "No space left on device" in err, out + err
         for pid in services.values():
             wait_until_gone(container, pid)
 

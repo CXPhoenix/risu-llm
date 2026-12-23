@@ -190,6 +190,14 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         assert "模型：class-llm" in (out + err).splitlines(), out + err
         assert (_files(container), pids_named(container, "basalt")) == (files, services)
 
+        # 按一次 Ctrl+C 指令就結束；主機上的操作照常進行。
+        restart.interrupt()
+        code, out, err = restart.wait(20)
+        assert code == 2 and "risu status" in err, out + err
+        code, out, err = risu("status", *host)
+        assert code == 0, out + err
+        _assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
+
         # 操作被強制結束後，服務仍在，鎖不留在服務上。
         _end_lock_holders(container, services)
         assert pids_named(container, "basalt") == services
@@ -465,7 +473,7 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     machine = new_host()
     container, host = machine.container, ssh_options(machine, client_key)
     # 收到 SIGTERM 的引擎多留幾秒，Operator 的程序在這期間被結束。
-    set_behaviour(container, "linger", "4")
+    set_behaviour(container, "linger", "8")
     code, out, err = risu("deploy", *host, "--engine", "basalt", "--model-path", "/models/local.basalt")
     assert code == 0, out + err
 
@@ -486,6 +494,8 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     # 連線確實在操作途中斷掉：紀錄還沒有結果。
     record = _record(container, "basalt-change")
     assert (record.get("operation"), "outcome" in record) == ("restart", False), record
+    lock = in_host(container, "cat", "/workspace/risu/operation.lock").decode()
+    assert lock.startswith(f"restart basalt {record['started']}"), lock
     clear_behaviour(container, "linger")
 
     deadline = time.monotonic() + 90
