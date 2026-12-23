@@ -2,7 +2,7 @@
 id: T-0009
 title: "The right Deployment, or a clear refusal"
 epic: 0001-trustworthy-deployments
-status: todo
+status: processing
 blocked_by: [T-0007]
 ---
 
@@ -63,3 +63,81 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last item
 under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-23 — design and test plan table
+
+Decided by the master under the user's advance acceptance of 2026-12-22, after a review by a fresh challenger. The user has
+not reviewed this table and can overrule it. No code is written until T-0008 is merged, this plan has been compared with
+`main` as it is then, and the master has judged the result.
+
+**Design.**
+
+1. One Bash function in a new file, `src/risu/remote/settings.sh`, makes refusals 2 to 5 of AC-67 for both engine families:
+   `--engine` needed, unreadable settings, no Deployment, services of the other family. It runs after the lock is taken
+   (refusal 1, T-0005) and before the deployment script. Refusal 6 (T-0007) follows, then those of T-0010.
+2. Only after the refusals does an operation write its record, take the v0.1.0 lock of a family that it had not taken yet,
+   create folders, install or download. The line in the lock file that names the running operation is written as soon as
+   the family is known. The lock file of RISU itself may appear.
+3. A family has a state when something is at the place of its saved settings, readable or not, when its operation is in
+   progress, or when it has leftover services. T-0025 adds the unfinished operation. T-0008 writes this function; this
+   ticket extends it. Whether a RISU process of a family runs is answered by T-0007.
+4. During an operation, `status` names the operation first and then, if both families have a state, asks for `--engine`.
+5. Settings are unreadable when they are not a regular file or lack what every version of RISU wrote: for llama.cpp and vLLM a
+   JSON object with name and path, for Basalt its six values. An empty file is unreadable. Missing newer facts are not
+   damage. Where the Remote Host cannot run the check, RISU does not call the settings unreadable.
+6. `stop` needs no readable settings. A `deploy` without saved settings stops a running engine of its family before it
+   starts the requested model. That is the part of AC-41 which the message of AC-68 relies on; the rest belongs to T-0014.
+7. Scripts report facts in the format of T-0005: `engine-needed`, `unreadable <family>`, `no-deployment <family>` with
+   `other` and `leftover` where they apply, and `other-running <family>`. The CLI writes messages and commands.
+8. One function of the CLI builds every command that a message suggests, by the rules of AC-64. On Windows, paths are given with
+   forward slashes, so that ordinary ones need no quotes. Where a command has single quotes there, the next line says to
+   replace them with double quotes in `cmd.exe`. T-0010 adds the options of `switch` and the rule for values from the Remote Host.
+9. Nothing on the way of a Basalt command needs a system-wide Python 3.
+
+**Saved facts.**
+
+| Fact | llama.cpp and vLLM | Basalt |
+|---|---|---|
+| Source, repository, file | present | new: `SOURCE`, `REPO`, `FILE` |
+| Requested revision, commit | present | new: `REVISION`, `COMMIT` |
+| Path as requested, and after following links | present | `MODEL` present; new: `LOCATION` |
+| Size and modification time in seconds | new: `model_files`, per file | new: `SIZE`, `MTIME` |
+| Executable | present | present |
+
+- Size and time are taken immediately before the engine is started. A `deploy` that starts no engine keeps the saved ones.
+- For a vLLM directory they cover its configuration, tokenizer and weight files at the top level.
+- The rule for **intact**: every recorded file exists with the recorded size and time, and the executable exists; further
+  files do not matter; without recorded values, existing is enough. T-0010, the first to use it, writes the comparison.
+- The Basalt commit is read after a download from Hugging Face, from what the hub library notes next to the file. `restart` and a
+  `deploy` without a download keep the saved one. An empty value means unknown.
+- A v0.1.0 Basalt record gets source, repository and file from its path, as settled above; revision and commit stay unknown.
+
+**Table.** "Unchanged" means the files and folders below `/workspace` (without `logs` and RISU's lock file) and the service
+processes.
+
+| # | Seam | Test intent | Scope | Acceptance criterion | Expected result | Must turn it red | New containers |
+|---|---|---|---|---|---|---|---|
+| 1 | CLI | One family runs while the other is asked for; both have settings; leftover services | both families in turn | AC-40, AC-58, AC-62, AC-64, AC-67 | without a Deployment: named, with the `--engine` that reaches the other family; `deploy` and `restart` next to running services of the other family: refused, and the printed `risu stop` works as printed; everything unchanged; without `--engine` five commands ask for it, with it they act on that family only; leftover services: `risu stop` named | the other family not looked at; refusals 4 and 5 exchanged; a folder or record before a refusal | 1 |
+| 2 | CLI | Settings that cannot be read | both families, read in two ways | AC-68, AC-67; "Settled" 3 | five commands exit 1, name the file and the way forward, unchanged; `status` exits 1 and says so; `stop` ends the services; `--engine` is asked for first; after moving the file away, a `deploy` of another model serves that model; a host that cannot check does not call them unreadable | an empty file taken for no Deployment; `stop` depending on the settings; refusals 2 and 3 or 3 and 5 exchanged; a running engine kept | 1 |
+| 3 | CLI, in `test_cli.py` | An empty host; suggested commands can be pasted | the command that `key` suggests, built by the same function | AC-58, AC-64 | no Deployment, unchanged; an ordinary path without quotes works in `cmd.exe`, PowerShell and sh; a path with spaces and Chinese characters in PowerShell and sh, and in `cmd.exe` as the added line says; a path with a quotation mark: words, no command | backslashes kept; other quoting rules | 1 |
+| 4 | CLI | A first `deploy` in progress, the other family has settings | existing test | AC-62, AC-67 | `status` names the operation, then asks for `--engine`, exit 1; `key` names the operation | only settings count as a state; refusals 1 and 2 exchanged | 0 |
+| 5 | file on the host | The new facts | existing first `deploy`, 3 engines | "Settled" 1 | they match the files on the host | a fact missing; the requested name instead of the commit | 0 |
+| 6 | file on the host | A `deploy` that loads nothing | llama.cpp, container of row 2 | "Settled" 1 | size and time stay those of loading; `stop` and `switch` to the same path renew them | taken at every save | 0 |
+| 7 | file on the host | A v0.1.0 record | Basalt, container of row 2 | "Settled" 2 | after `restart`: repository and file for a path of that form, commit unknown; any other path is a local model | always local; always downloaded | 0 |
+| 8 | CLI | No system-wide Python 3 | Basalt, existing test | design item 9 | `status`, `key` and `restart` work and size and time are recorded | Python in the shared part | 0 |
+| 9 | CLI | A first `deploy` that meets a foreign process | test of T-0007 | AC-67 | no folder and no record | a folder before the refusal | 0 |
+| 10 | CLI | v0.1.0 Deployments keep working | existing test, 3 engines | ticket, last criterion | unchanged | | 0 |
+
+New: 3 cases and 3 containers. `tests/ssh_host/` does not change. Row 4 guards behaviour that already exists. Rows 5 to 8 read the
+settings themselves, an exception from the testing rules of the spec as in T-0005, until T-0010 and T-0012 show them.
+
+**Interim, until T-0012 and T-0013:** `status` with leftover services only says that there is no Deployment, names `risu stop` and
+exits 1.
+
+**Known limits.**
+
+- A v0.1.0 Basalt model that the Operator put into RISU's own download folder counts as downloaded; T-0027 tests this.
+- Settings that are complete but were edited to other values are not unreadable.
+- Until T-0011, a Basalt download that did not reach the hub or a failed `switch` can leave a commit on record that does not
+  belong to the file.
+- A path that starts with `-` or `@`, or in `cmd.exe` holds `%`, may have to be adapted in a suggested command.
