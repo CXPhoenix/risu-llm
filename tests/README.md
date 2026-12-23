@@ -223,7 +223,7 @@ uv run python -c "import hashlib,pathlib; print(hashlib.sha256(pathlib.Path('src
 <64 個十六進位字元>  https://files.pythonhosted.org/packages/.../example-1.0-py3-none-any.whl
 ```
 
-`prepare` 安裝的大型套件用當場做的小 wheel 代替：`deploy_host.wheel()` 做一個，`deploy_host.vllm_wheels()` 是 `prepare --engine vllm` 要的三個。
+`prepare` 安裝的大型套件用當場做的小 wheel 代替：`deploy_host.small_wheel()` 做一個，`deploy_host.vllm_wheels()` 是 `prepare --engine vllm` 要的三個。
 
 ## 已知限制
 
@@ -231,4 +231,3 @@ uv run python -c "import hashlib,pathlib; print(hashlib.sha256(pathlib.Path('src
 - 替身沒有真正引擎那樣的工作程序。
 - 測試只涵蓋 x86_64。
 - coverage 不計被 kill 的程序。
-- `interrupt()` 只在 Windows 上跑過。

@@ -79,7 +79,7 @@ def fetch_downloads(folder: Path) -> dict[str, bytes]:
         return {url.rsplit("/", 1)[1]: data for (_, url), data in zip(wanted, contents)}
 
 
-def wheel(name: str, version: str, modules: dict[str, str], scripts: str = "") -> tuple[str, bytes]:
+def small_wheel(name: str, version: str, modules: dict[str, str], scripts: str = "") -> tuple[str, bytes]:
     """很小的 py3-none-any wheel：回傳檔名與內容。scripts 是 console_scripts 的內容。"""
     info = f"{name}-{version}.dist-info"
     files = {
@@ -104,9 +104,9 @@ def vllm_wheels() -> dict[str, bytes]:
         "vllm/cli.py": "from vllm.version import VERSION\n\n\ndef main():\n    print(VERSION)\n",
     }
     return dict([
-        wheel("vllm", "0.24.0", vllm, "vllm = vllm.cli:main\n"),
-        wheel("transformers", "5.10.1", {"transformers/__init__.py": ""}),
-        wheel("setuptools", "80.0.0", {"setuptools/__init__.py": ""}),
+        small_wheel("vllm", "0.24.0", vllm, "vllm = vllm.cli:main\n"),
+        small_wheel("transformers", "5.10.1", {"transformers/__init__.py": ""}),
+        small_wheel("setuptools", "80.0.0", {"setuptools/__init__.py": ""}),
     ])
 
 

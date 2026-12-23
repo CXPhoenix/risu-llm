@@ -9,7 +9,7 @@ risu_running=''   # status 看到的進行中操作屬於哪個家族
 risu_unlocked=''  # 鎖不能用而指令照常進行
 risu_record_file=''  # 這次操作的紀錄；空的表示結束時不寫
 
-# 回報另一個操作正在執行：操作、家族、開始時間；讀不出是哪一個時不帶值。
+# 回報另一個操作正在執行：操作、家族、開始時間，安裝系統套件時再加 packages；讀不出是哪一個時不帶值。
 risu_report_busy() {
     printf 'RISU-FACT\tbusy'
     (( $# == 0 )) || printf '\t%s' "$@"

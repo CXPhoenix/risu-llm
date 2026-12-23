@@ -5,10 +5,9 @@ import shlex
 import tarfile
 import time
 
-from deploy_host import vllm_wheels, wheel
-from probes import in_host, send_signal
+from deploy_host import small_wheel, vllm_wheels
+from probes import assert_line_with_start_time, date, in_host, refused, send_signal
 from risu_cli import command_words, risu, start_risu, ssh_options
-from test_one_operation import _assert_line_with_start_time, _date, _refused
 
 _HERE = "/opt/risu-test"
 _HELD = f"{_HERE}/held"
@@ -91,8 +90,11 @@ git tag b12864
 _APT_GET = f"""#!/bin/sh
 case " $* " in
     *" update "*) exit 0 ;;
-    *" --download-only "*) : > {_HERE}/downloaded; exit 0 ;;
+    *" --download-only "*)
+        if [ -e {_HERE}/hold-download ]; then : > {_HELD}; exec sleep 600; fi
+        : > {_HERE}/downloaded; exit 0 ;;
 esac
+: > {_HERE}/install-started
 [ -e {_HERE}/downloaded ] || {{ echo '安裝之前沒有下載' >&2; exit 100; }}
 case " $* " in *" --no-download "*) ;; *) echo '安裝時可以連網路' >&2; exit 100 ;; esac
 rm {_HERE}/downloaded
@@ -214,17 +216,20 @@ def _kill_held(container: str, host: list[str], hold: str, *options: str) -> Non
     _assert_nothing_left(container, ended)
 
 
-def _assert_asked_to_run_again(machine, client_key, result: tuple[int, str, str], reason: str) -> None:
-    """exit 2，說明原因，請 Operator 等一分鐘再執行同一個指令；不說成連不到主機。"""
+def _assert_asked_to_run_again(
+    machine, client_key, result: tuple[int, str, str], reason: str, *options: str
+) -> list[str]:
+    """exit 2，說明原因，請 Operator 等一分鐘再執行同一個指令；不說成連不到主機。回傳訊息裡指令的字詞。"""
     code, out, err = result
     assert code == 2, out + err
-    asked = "安裝沒有完成。請等一分鐘，再執行一次："
+    asked = "安裝可能沒有完成。請等一分鐘，再執行一次："
     hints = [line.split(asked, 1)[1] for line in err.splitlines() if asked in line]
     assert len(hints) == 1, err
     program, *words = shlex.split(hints[0])
-    again = command_words(machine, client_key, "prepare", "--engine", "llama.cpp")
+    again = command_words(machine, client_key, "prepare", *options)
     assert (program, words) == ("risu", again), hints[0]
     assert reason in err and "無法連到" not in err, err
+    return words
 
 
 def test_an_interrupted_prepare_ends_and_can_be_run_again(fresh_host_b, client_key):
@@ -236,7 +241,9 @@ def test_an_interrupted_prepare_ends_and_can_be_run_again(fresh_host_b, client_k
     try:
         ended = time.monotonic()
         prepare.interrupt()
-        _assert_asked_to_run_again(fresh_host_b, client_key, prepare.wait(20), "已中斷")
+        _assert_asked_to_run_again(
+            fresh_host_b, client_key, prepare.wait(20), "已中斷", "--engine", "llama.cpp"
+        )
     finally:
         prepare.kill()
     _assert_nothing_left(container, ended)
@@ -247,7 +254,9 @@ def test_an_interrupted_prepare_ends_and_can_be_run_again(fresh_host_b, client_k
         (sshd,) = in_host(container, "sh", "-c", _SESSION_SSHD).split()
         ended = time.monotonic()
         send_signal(container, int(sshd), "KILL")
-        _assert_asked_to_run_again(fresh_host_b, client_key, prepare.wait(20), "連線中斷")
+        _assert_asked_to_run_again(
+            fresh_host_b, client_key, prepare.wait(20), "連線中斷", "--engine", "llama.cpp"
+        )
     finally:
         prepare.kill()
     _assert_nothing_left(container, ended)
@@ -278,10 +287,10 @@ def test_an_interrupted_vllm_prepare_can_be_run_again(new_host, client_key):
     for name, content in vllm_wheels().items():
         _write(container, f"{_HERE}/packages/{name}", content)
 
-    # 安裝 uv 途中 client 被結束。
+    # 安裝 uv 途中 Operator 端的程序被結束。
     _kill_held(container, host, "hold-uv", *engine)
 
-    # 再執行一次，套件裝完、vllm 少一個模組時 client 又被結束。
+    # 再執行一次，套件裝完、vllm 少一個模組時 Operator 端的程序又被結束。
     _kill_held(container, host, "hold-pip", *engine)
 
     # 不停住，再執行一次。
@@ -296,6 +305,14 @@ def test_an_interrupted_vllm_prepare_can_be_run_again(new_host, client_key):
     assert code == 0, out + err
     in_host(container, "test", "-e", f"{_VLLM}/venv/kept-by-the-test")
 
+    # 完成後 venv 被刪掉，重建途中 Operator 端的程序被結束：再執行一次仍能完成。
+    in_host(container, "rm", "-rf", f"{_VLLM}/venv")
+    _kill_held(container, host, "hold-pip", *engine)
+    in_host(container, "sh", "-c", f"rm -f {_HERE}/hold-*")
+    code, out, err = risu("prepare", *host, *engine)
+    assert code == 0, out + err
+    assert in_host(container, f"{_VLLM}/venv/bin/vllm", "--version") == b"0.24.0\n"
+
 
 def _lay_out_build(container: str) -> None:
     for path, content in (
@@ -309,7 +326,7 @@ def _lay_out_build(container: str) -> None:
         ("/etc/pip.conf", f"[global]\nno-index = true\nfind-links = {_HERE}/packages\n"),
     ):
         _write(container, path, content.encode())
-    name, content = wheel("cmake", "3.31.10", {"cmake/__init__.py": _CMAKE}, "cmake = cmake:main\n")
+    name, content = small_wheel("cmake", "3.31.10", {"cmake/__init__.py": _CMAKE}, "cmake = cmake:main\n")
     _write(container, f"{_HERE}/packages/{name}", content)
     in_host(container, "sh", "-c", _MAKE_REPOSITORY, "sh", f"{_HERE}/llama.cpp")
 
@@ -327,8 +344,12 @@ def test_an_interrupted_build_from_source_can_be_run_again(one_host, ssh_image_g
     _lay_out_build(container)
     source = ["--from-source"]
 
-    # 安裝系統套件途中 client 被結束。
-    earliest = _date(container)
+    # 下載系統套件途中 Operator 端的程序被結束：沒有開始安裝。
+    _kill_held(container, host, "hold-download", *source)
+    in_host(container, "test", "!", "-e", f"{_HERE}/install-started")
+
+    # 安裝系統套件途中 Operator 端的程序被結束。
+    earliest = date(container)
     prepare = _start_held(container, host, "hold-apt", *source)
     prepare.kill()
     _wait_until_the_session_is_gone(container)
@@ -336,8 +357,8 @@ def test_an_interrupted_build_from_source_can_be_run_again(one_host, ssh_image_g
     # 安裝還在做：其他指令看得到原因。
     code, out, err = risu("status", *host)
     assert code == 1, out + err
-    _assert_line_with_start_time(container, out, "正在安裝系統套件，要等它做完（risu prepare），開始時間 ", earliest)
-    _refused(container, host, "risu prepare 正在這台主機上安裝系統套件，要等它做完", earliest, "prepare", *source)
+    assert_line_with_start_time(container, out, "正在安裝系統套件，要等它做完（risu prepare），開始時間 ", earliest)
+    refused(container, host, "risu prepare 正在這台主機上安裝系統套件，要等它做完", earliest, "prepare", *source)
 
     # 放行：安裝沒有被中斷，寫得完輸出；之後什麼都不再開始，鎖放開。
     in_host(container, "rm", f"{_HERE}/hold-apt")
@@ -345,18 +366,40 @@ def test_an_interrupted_build_from_source_can_be_run_again(one_host, ssh_image_g
     in_host(container, "test", "-e", f"{_HERE}/installed")
     in_host(container, "test", "!", "-e", f"{_BUILD}/tools-venv")
 
-    # 再執行一次，建立工具環境途中 client 被結束。
+    # 再執行一次，建立工具環境途中 Operator 端的程序被結束。
     _kill_held(container, host, "hold-venv", *source)
 
-    # 再執行一次，取出原始碼途中 client 被結束。
-    _kill_held(container, host, "hold-git", *source)
+    # 再執行一次，取出原始碼途中按 Ctrl+C。
+    prepare = _start_held(container, host, "hold-git", *source)
+    try:
+        ended = time.monotonic()
+        prepare.interrupt()
+        again = _assert_asked_to_run_again(
+            machine, client_key, prepare.wait(20), "已中斷", "--engine", "llama.cpp", *source
+        )
+    finally:
+        prepare.kill()
+    _assert_nothing_left(container, ended)
 
-    # 不停住，再執行一次。環境檔是改名換上的：原有的檔案不是原地改寫。
+    # 不停住，執行訊息給的指令。環境檔是改名換上的：原有的檔案不是原地改寫。
     in_host(container, "sh", "-c", f"rm -f {_HERE}/hold-*")
     _write(container, _ENV_FILE, b"# earlier\n")
     earlier = in_host(container, "stat", "-c", "%i", _ENV_FILE)
-    code, out, err = risu("prepare", *host, *source)
+    code, out, err = risu(*again)
     assert code == 0, out + err
-    assert b"export LLAMA_SERVER_BIN=" in in_host(container, "cat", _ENV_FILE)
     assert in_host(container, "stat", "-c", "%i", _ENV_FILE) != earlier
     in_host(container, "test", "!", "-e", f"{_ENV_FILE}.tmp")
+    code, out, err = risu("preflight", *host)
+    assert code == 0, out + err
+    server = f"{_BUILD}/src/llama.cpp-b12864/build/bin/llama-server"
+    assert f"[通過] llama-server（llama-server）：{server}" in out.splitlines(), out
+
+    # 讀不到原始碼的狀態時停下：建好的 llama-server 留著，建置不往下做。
+    source_dir = f"{_BUILD}/src/llama.cpp-b12864"
+    built = in_host(container, "stat", "-c", "%i", _ENV_FILE)
+    _write(container, "/root/.gitconfig", b"[broken\n")
+    code, out, err = risu("prepare", *host, *source)
+    assert code == 1, out + err
+    in_host(container, "test", "-x", f"{source_dir}/build/bin/llama-server")
+    assert in_host(container, "stat", "-c", "%i", _ENV_FILE) == built
+    assert f"讀不到來源的狀態：{source_dir}" in err, err

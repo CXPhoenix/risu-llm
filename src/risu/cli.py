@@ -362,7 +362,7 @@ _HANDLERS = {
 def _interrupted(args: argparse.Namespace, what: str) -> None:
     if args.command == "prepare":
         source = " --from-source" if args.from_source else ""
-        follow = f"安裝沒有完成。請等一分鐘，再執行一次：{_command(args, 'prepare')}{source}"
+        follow = f"安裝可能沒有完成。請等一分鐘，再執行一次：{_command(args, 'prepare')}{source}"
     else:
         if args.command in ("preflight", "tunnel"):
             args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
@@ -378,7 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         code = _HANDLERS[args.command](args)
         # 在這裡寫出緩衝區的輸出，寫不出去時由下面處理。
-        sys.stdout.flush()
+        # 用 print：啟動時沒有 stdout 的指令照常結束。
+        print(end="", flush=True)
         return code
     except HostKeyError as error:
         print(
@@ -407,7 +408,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"輸出格式錯誤：遠端腳本的輸出無法解讀（{clean_text(str(error))}）", file=sys.stderr)
     except KeyboardInterrupt:
         _interrupted(args, "已中斷")
-    except (OutputError, OSError):
+    except (OutputError, OSError) as error:
+        # 帶檔名的 OSError 不是寫輸出時發生的。
+        if getattr(error, "filename", None):
+            raise
         # 留在緩衝區的輸出改丟棄，Python 結束時的 flush 才不會再失敗。
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         _interrupted(args, "無法寫出輸出，指令已中斷")

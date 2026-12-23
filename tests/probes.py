@@ -1,11 +1,16 @@
 """在部署用容器裡查看實際狀態：port、Gateway 的回應與引擎載入的模型。"""
 
 import json
+import re
 import subprocess
 import time
 from contextlib import contextmanager
+from datetime import datetime
+
+from risu_cli import risu
 
 ENGINE_PORT, GATEWAY_PORT = 18080, 18081
+_TIME = r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"
 
 
 def in_host(container: str, *command: str, input: bytes | None = None) -> bytes:
@@ -14,6 +19,43 @@ def in_host(container: str, *command: str, input: bytes | None = None) -> bytes:
         ["docker", "exec", *options, container, *command],
         input=input, capture_output=True, check=True, timeout=60,
     ).stdout
+
+
+def date(container: str) -> int:
+    return int(in_host(container, "date", "+%s"))
+
+
+def assert_line_with_start_time(container: str, output: str, before: str, earliest: int, after: str = "") -> str:
+    """output 有一行是 before、開始時間、after；時間以這台電腦的時區表示，落在容器的兩次 date 之間（容許 1 秒的捨去）。
+
+    回傳那個開始時間的文字。
+    """
+    lines = "\n".join(output.splitlines())
+    named = re.search(rf"^{re.escape(before)}{_TIME}{re.escape(after)}$", lines, re.MULTILINE)
+    assert named, (before, output)
+    started = datetime.strptime(named[1], "%Y-%m-%d %H:%M:%S").timestamp()
+    assert earliest - 1 <= started <= date(container) + 1, (named[1], earliest)
+    return named[1]
+
+
+def refused(container: str, host: list[str], running: str, earliest: int, command: str, *options: str) -> None:
+    """command 因為另一個指令正在執行而被拒絕；running 是訊息裡開始時間之前、說明誰在做什麼的部分。"""
+    code, out, err = risu(command, *host, *options)
+
+    assert (code, out) == (1, ""), (command, out, err)
+    assert_line_with_start_time(container, err, f"{running}，開始時間 ", earliest, "。")
+    assert f"這次的 {command} 沒有執行，主機上沒有任何變更。" in err.splitlines(), (command, err)
+    # 被拒絕的指令沒有開始做事，不另外說它沒有完成。
+    assert "沒有完成" not in err, (command, err)
+
+
+def hold_lock(container: str, path: str) -> None:
+    """在容器裡持有 path 的鎖 300 秒；回來時鎖已經被持有。"""
+    subprocess.run(["docker", "exec", "-d", container, "flock", path, "sleep", "300"], check=True, timeout=60)
+    deadline = time.monotonic() + 30
+    while not in_host(container, "sh", "-c", 'flock -n "$1" true || echo held', "sh", path):
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
 
 
 def _curl(container: str, key: str | None, *arguments: str) -> bytes:

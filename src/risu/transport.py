@@ -51,7 +51,7 @@ class LocalSetupError(TransportError):
 
 
 class OutputError(Exception):
-    """收到的輸出在 Operator 這一端寫不出去；和連線無關。"""
+    """輸出（包括收到的遠端輸出）在 Operator 這一端寫不出去；和連線無關。"""
 
 
 class SshTransport:

@@ -3,12 +3,11 @@
 import hashlib
 import shlex
 import subprocess
-import time
 from importlib.resources import files
 
 import pytest
 
-from probes import in_host
+from probes import hold_lock, in_host
 from risu_cli import command_words, risu, risu_without_a_reader, ssh_options
 
 
@@ -180,11 +179,7 @@ def test_remote_output_that_cannot_be_written_is_not_a_connection_problem(fresh_
     container, lock = fresh_host_b.container, "/workspace/risu/operation.lock"
     # 有人持有操作的鎖時，status 在腳本執行途中把這件事寫到 stdout。
     in_host(container, "mkdir", "-p", "/workspace/risu")
-    subprocess.run(["docker", "exec", "-d", container, "flock", lock, "sleep", "300"], check=True, timeout=60)
-    deadline = time.monotonic() + 30
-    while not in_host(container, "sh", "-c", 'flock -n "$1" true || echo held', "sh", lock):
-        assert time.monotonic() < deadline
-        time.sleep(0.2)
+    hold_lock(container, lock)
 
     code, err = risu_without_a_reader("status", *ssh_options(fresh_host_b, client_key))
 

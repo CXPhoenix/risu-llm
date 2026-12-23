@@ -152,14 +152,14 @@ fi
 printf 'CMake: %s (%s)\n' "$SELECTED_CMAKE_VERSION" "$CMAKE_BIN"
 
 SOURCE_DIR="$PREP/src/llama.cpp-$LLAMA_CPP_REF"
-# 沒有 HEAD 就是沒有取完：受管理的刪掉重抓；剛建立、還是空的資料夾也一樣。
-if [[ -f "$SOURCE_DIR/.classroom-owned" ]] && ! git --git-dir="$SOURCE_DIR/.git" rev-parse -q --verify HEAD >/dev/null; then
+# 沒有建置資料夾也沒有 HEAD 就是沒有取完：受管理的刪掉重抓。
+if [[ -f "$SOURCE_DIR/.classroom-owned" && ! -d "$SOURCE_DIR/build" ]] && ! git --git-dir="$SOURCE_DIR/.git" rev-parse -q --verify HEAD >/dev/null; then
   rm -rf "$SOURCE_DIR"
 fi
-rmdir "$SOURCE_DIR" 2>/dev/null || true
 if [[ -e "$SOURCE_DIR" ]]; then
-  [[ -f "$SOURCE_DIR/.classroom-owned" && -d "$SOURCE_DIR/.git" ]] || fail '目標來源目錄不是本腳本建立；不覆寫。'
-  [[ -z "$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" ]] || fail '來源已有修改，請使用另一個 WORKSPACE／LLAMA_CPP_REF。'
+  [[ -f "$SOURCE_DIR/.classroom-owned" && -d "$SOURCE_DIR/.git" ]] || fail "來源資料夾沒有 RISU 的記號或不完整：$SOURCE_DIR。不需要它的話，刪除後再執行一次。"
+  source_changes="$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" || fail "讀不到來源的狀態：$SOURCE_DIR"
+  [[ -z "$source_changes" ]] || fail "來源已有修改：$SOURCE_DIR。請使用另一個 WORKSPACE／LLAMA_CPP_REF。"
 else
   mkdir "$SOURCE_DIR"
   touch "$SOURCE_DIR/.classroom-owned"
