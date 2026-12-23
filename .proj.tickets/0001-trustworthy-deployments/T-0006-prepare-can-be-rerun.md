@@ -23,9 +23,9 @@ cleaning.
 
 Brackets name the part of a criterion that this ticket delivers; other tickets deliver the rest.
 
-- [ ] AC-66
-- [ ] AC-25 (`prepare`)
-- [ ] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
+- [x] AC-66
+- [x] AC-25 (`prepare`)
+- [x] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
 
 Matrix rows (counted from the top of each section, header excluded): section 5: 10, 16.
 
@@ -243,19 +243,21 @@ others, which are matters of taste, false positives, accepted design, or states 
 
 - A network failure that the Remote Host does not notice does not end `prepare`; AC-66 speaks of the session there.
 - The end of a session is not noticed when a program outside the container brought it in, when the SSH server is not
-  OpenSSH and the process that started the Bash does not end with the session, or, in a short moment at the start, when the login shell
-  stays between `sshd` and Bash. `prepare` then runs to its end and releases the lock; a rerun is only refused until
+  OpenSSH and the process that started the Bash does not end with the session, or, in a short moment at the start, when
+  the login shell stays between `sshd` and Bash. `prepare` then runs to its end and releases the lock; a rerun is only refused until
   then. The `ubuntu-base` image of GPUtw is not such a host.
 - When only the main Bash is killed, the current step still finishes and holds the lock. A program that leaves its process
   group during a build keeps the lock until it ends.
 - A `prepare` that is interrupted on a host where llama.cpp was already installed (the prebuilt version while it is
   unpacked, `--from-source` while it compiles again) can leave `llama-server` unusable. Running services go on; `restart`,
   `switch` and `deploy` are refused before they stop a service; the same `prepare` again repairs it.
-- After a restart of the Remote Host during a compilation: delete `/workspace/linux-server-build/src` and run `prepare`
-  again. During the installation of system packages: do what `apt-get` says.
+- After a restart of the Remote Host during a compilation: delete the folder of that version,
+  `/workspace/linux-server-build/src/llama.cpp-b12864`, and run `prepare` again; keep changes of your own elsewhere first.
+  During the installation of system packages: do what `apt-get` says.
 - When `git` was ended by force while it brought an existing source folder up to date, it names a file ending in `.lock`:
   delete that file and run `prepare` again. A source folder that v0.1.0 left in the middle of the checkout is not
-  completed, as before: delete `/workspace/linux-server-build/src`.
+  completed, as before: delete that folder, `/workspace/linux-server-build/src/llama.cpp-b12864`, after keeping changes of
+  your own elsewhere.
 - A source or tool folder without the mark of RISU is refused with its name; delete it when it is not needed. An
   interruption at the moment at which the tool folder is made or removed can lead there.
 - `prepare` keeps complete downloads only; it does not continue a partly downloaded file.
@@ -291,7 +293,7 @@ completed in 20 seconds and `preflight` found the installed `llama-server`.
 The master ran 89edcc3 with the real packages of vLLM on a rented host with an RTX 5090 (Ubuntu 22.04): `prepare --engine
 vllm`, the Operator's process ended after 3.4 GB had been installed; the lock was free within 6 seconds and no process of
 `prepare` was left; the same command then exited 0 after 324 seconds, and `deploy` with a real model, `verify` and `stop`
-exited 0.
+exited 0. This was done on 89edcc3 and not repeated on later commits; the automated tests use stand-ins for these packages.
 
 Not covered: a compilation with CUDA, ARM64.
 
@@ -353,3 +355,36 @@ A second model agreed to 417f8bb in this round and asked for two things, include
 `prepare --from-source` again on a complete, unchanged source folder, the way a rerun takes after an interrupted
 compilation (seen red with the source folder moved into itself), and the known limit on SSH servers other than OpenSSH
 names the process that started the Bash.
+
+The third model agreed to 417f8bb as well. The model that had asked for changes looked at 7ec914f last and confirmed that its
+objection is settled. All three agree.
+
+### 2026-12-23 — final gate
+
+Released by the master. On 7ec914f7633e824e00809be04da5509cdf447deb, clean tree before and after, containing `main` at
+4fe583c, two parts at the same time. Each ran once.
+
+| Platform | Command | Exit | Result |
+|---|---|---|---|
+| Ubuntu 24.04 in WSL, Python 3.14.2 | `uv run pytest -n 4 --cov=risu --cov-report=term-missing` | 0 | 235 passed in 372.67s (0:06:12) |
+| Windows, Python 3.14.11 | `uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py` | 0 | 153 passed in 56.31s |
+
+No warnings, nothing skipped.
+
+| File | Statements | Missed | Coverage | Missed lines |
+|---|---|---|---|---|
+| `cli.py` | 251 | 8 | 97 % | 56-57, 201, 242, 279, 397, 414, 422 |
+| `deploy.py` | 155 | 10 | 94 % | 78, 106, 108, 114, 123, 139, 141, 143, 188, 319 |
+| `preflight.py` | 40 | 0 | 100 % | |
+| `terminal.py` | 53 | 0 | 100 % | |
+| `transport.py` | 87 | 2 | 98 % | 107, 167 |
+| Total | 586 | 20 | 97 % | |
+
+The coverage report table of stage 5 holds for this commit, with the tests added by the corrections and the committee. Of
+the missed lines two belong to this ticket: an error with a file name that is raised again (`cli.py` 414), tried once by hand,
+and a script that ends without an exit status (`transport.py` 167), which was there before and now has the error of a lost
+connection. The others are refusals of unusable options, messages about a wrong local setup or an incomplete answer. The
+files in `src/risu/remote/` run on the Remote Host and have no number. The criteria are ticked as verified with stand-ins for
+the engines and their packages; the checks on rented hosts are listed under stage 8, each with the commit it was done on.
+
+READY TO MERGE at 7ec914f7633e824e00809be04da5509cdf447deb
