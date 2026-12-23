@@ -181,3 +181,74 @@ now searches first, and then fails as it should.
 
 Not covered by any test: the Nginx path (only the import of its module was tried by hand), what the `prepare` scripts
 install, ARM64, real engines.
+
+### 2026-12-23 — stages 6 and 7, dispositions
+
+Reviewed: 47b64b0 against 1dbc77e, by five fresh read-only contexts: Standards (S), Spec (P), old against new
+behaviour (B), security candidates (V) and an independent check of the candidates. Nothing high; no defect that this
+change brought in and that had to be corrected before a merge. Decided by the master under the user's advance
+acceptance of 2026-12-22. Security report: [security-T-0004.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0004.md).
+
+Corrected in d7c3318:
+
+| Finding | Severity | Correction |
+|---|---|---|
+| P-01 | medium | Row 3 uses up space and inodes again before each `stop`, so both scripts stop their services on a full disk |
+| S-02, P-02 | medium | Three messages name `risu prepare` and `risu deploy` |
+| S-01, P-08 | medium | `limits.py` is recorded as written by RISU, which it is. This replaces the part of design item 7 that says all four Python files record the hash of the original script; the other three do |
+| V-05, S-12 | low | A variable that the Remote Host exports under a name RISU uses is removed first. The first known limit under "design and test plan table" no longer applies |
+| S-04, V-08 | low | `ENV_PRELUDE` turns off printing and automatic export after it has read the host's environment files; before that the first line of the Transport does it |
+| S-10 | low | The last hint of `prepare --from-source` is one step, on the Operator's computer |
+| S-05 to S-09, S-11, S-13, S-21, P-10 | low | A leftover variable, comments, a test name, a test condition without effect, statements in `SOURCES.md` |
+
+Corrections to earlier entries of these Comments:
+
+- P-05: the download is the only process that RISU starts with a token. The login shell and `bash -s`, which the
+  Remote Host starts, still have the host's own token in their first environment (P-06). Only root can read it, and
+  their child processes do not get it.
+- S-14: the Transport sends one line and the group around the script, and has no other shell commands.
+- P-03: a failing output must not end the work. That is not built here; T-0006 and T-0021 to T-0024 have to see to it.
+- P-04: checked once by hand, not kept as a test. After `restart` by this version on a v0.1.0 Deployment of llama.cpp
+  and of vLLM, the management script of v0.1.0 ran `status`, `stop` and `status` with exit 0 each and recognised the
+  services.
+
+Known limits, not corrected:
+
+- B-03, P-12: when the disk is full or `/workspace` cannot be written, `deploy`, `switch`, `restart` and `prepare`
+  exit 1 with the message of the system, in English. A running service is not touched (stage 8). Noted for T-0010.
+- B-02: `status` and `stop` of llama.cpp and vLLM need the folder `run` of the Deployment.
+- B-01: Basalt counts as ended if its process has not replaced the starting shell one second after the start. T-0007
+  changes how processes are recognised.
+- V-04: the text of a `deploy` with a token reaches the account that the Operator names before RISU can say that it
+  is not root.
+- B-05: a Remote Host whose shell runs in POSIX mode with Bash 5.0.
+- B-06, V-07: line numbers and process names are less telling when somebody debugs on the host.
+- P-06: as above.
+
+Other tickets: V-03 to T-0007; V-06 and B-04 to T-0027, which ships in the same version; V-01, V-02 and V-11 to the
+next epic. The documents that still speak of an upload (D-01 to D-04) are the master's.
+
+Not changed: S-03, S-15 to S-20, S-22, S-23, P-07, P-09, P-11, V-09, V-10, B-07, B-08, N-1. They are matters of taste,
+false positives, states that nobody reaches, or settled by the checks below.
+
+Run because the reviewers asked: the composed classic script does `status` and `stop` with exit 0 on Python 3.10, 3.13
+and 3.14; the full text of all three `prepare` scripts parses on Ubuntu 20.04, 22.04 and 24.04; `prepare` with and
+without `--from-source` on an empty Ubuntu 20.04 stops at the script's own first check.
+
+After the corrections, on the tree of d7c3318: a file written by the `stop` of Basalt turned row 3 red on both Ubuntu
+versions, and the first line of the Transport moved into the group turned row 6 red for all 3 engines. Then the
+affected tests of stage 5 again with `-n 4`: 66 passed in 95 s and 30 passed in 218 s. The master decided that no
+separate re-review follows; the committee sees the whole difference.
+
+### 2026-12-23 — stage 8, end to end
+
+On d7c3318: the wheel built from it, installed in an environment of its own, against local sshd containers with
+stand-ins for the engines. Exit 0, 7 passed in 76 s; the script is not kept.
+
+| Check | Engines | Seen |
+|---|---|---|
+| `preflight`, `deploy`, `status`, `verify`, `key`, `switch`, `restart`, `stop`, `status` | all 3 | exit 0 each; with the key 200, without it 401; both ports closed after `stop`; no script file of RISU in `/workspace`, `/tmp` or `/root` |
+| `restart` of this version while v0.1.0 puts its scripts at the fixed paths and starts a `deploy` | vLLM, Basalt | `restart` and `verify` exit 0; the lock refused the `deploy` of v0.1.0 |
+| `restart` on a full disk | llama.cpp, Basalt | exit 1, "No space left on device"; the same engine process still answers; `stop` then exits 0 and closes both ports |
+
+Not covered: a real host, real engines, `deploy` on Ubuntu 20.04.
