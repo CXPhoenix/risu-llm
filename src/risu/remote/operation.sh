@@ -52,8 +52,8 @@ risu_relay() {
     exec > >(tee -p /dev/null); risu_out=$!
     exec 2> >(tee -p /dev/null >&2); risu_err=$!
     trap risu_end EXIT
-    # 被訊號結束不算結束：此時 EXIT trap 看到的 $? 是 0，所以放棄紀錄。
-    trap 'risu_record_file=""; exit 143' TERM HUP INT
+    # 被訊號結束不算結束：沒有這個 trap，EXIT trap 看到的 $? 是 0；有了它是 143，risu_end 不記錄。
+    trap 'exit 143' TERM HUP INT
 }
 
 # 記下這次操作的開始：<之前的服務狀態：none、running、partly、stopped、unknown>。
@@ -61,8 +61,8 @@ risu_relay() {
 risu_record() {
     local file=/workspace/risu/$risu_kind-change
     [[ $risu_action != stop ]] || file=/workspace/risu/$risu_kind-stop
-    if { (umask 077 && printf 'operation=%s\nstarted=%s\nearlier=%s\n' "$risu_action" "$risu_started" "$1" > "$file.tmp") &&
-        mv -f "$file.tmp" "$file"; } 2>/dev/null; then
+    if (umask 077 && printf 'operation=%s\nstarted=%s\nearlier=%s\n' "$risu_action" "$risu_started" "$1" > "$file.tmp") &&
+        mv -f "$file.tmp" "$file"; then
         risu_record_file=$file
     elif [[ $risu_action != stop ]]; then
         echo "寫不了操作紀錄：$file" >&2
@@ -80,6 +80,7 @@ risu_end() {
         { printf 'ended=%(%s)T\noutcome=%s\n' -1 "$outcome" >> "$risu_record_file"; } 2>/dev/null || true
     fi
     exec 3>&- 4>&- 5>&- 6>&- >&- 2>&-
+    # Bash 5.0 以前只等得到最後一個；輸出不會遺失。
     wait "$risu_out" "$risu_err" || true
     exit "$rc"
 }
@@ -87,8 +88,8 @@ risu_end() {
 # 以 >> 把鎖檔開在 <fd>，不清掉內容、不改修改時間。
 # 建不了的鎖檔也沒有人能持有，所以 stop 略過它，其他操作停下。
 risu_open() {
-    if (umask 077 && : >> "$2") 2>/dev/null; then
-        eval "exec $1>> \"\$2\""
+    if (umask 077 && : >> "$2") && eval "exec $1>> \"\$2\""; then
+        return 0
     elif [[ $risu_action == stop ]]; then
         return 1
     else
@@ -164,9 +165,10 @@ esac
 case $risu_action in
     deploy|switch|restart|stop|prepare)
         # fd 3 是 RISU 的鎖，4 到 6 是 v0.1.0 的鎖，都持有到 Bash 結束。
-        (umask 077 && mkdir -p /workspace/risu) 2>/dev/null || true
+        (umask 077 && mkdir -p /workspace/risu) || true
         if risu_open 3 "$risu_lock"; then
-            risu_flock 3 || { risu_busy; exit 1; }
+            # 取得之後清掉上一個操作那一行，寫上自己的之前不會被當成上一個。
+            if risu_flock 3; then { : > "$risu_lock"; } 2>/dev/null || true; else risu_busy; exit 1; fi
         fi
         if [[ $risu_action == prepare ]]; then
             # prepare 不持有 v0.1.0 的鎖，只看一眼。

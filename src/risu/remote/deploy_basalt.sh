@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # RISU：在 Remote Host 上部署 Basalt（https://github.com/jesdga95/basalt）。
 # 用法：deploy_basalt.sh [deploy|switch|status|verify|restart|stop]
+# 除了 limits，要由 runnable_script() 和 operation.sh 組在一起執行，不能單獨執行。
 # 設定一律由環境變數傳入；留白代表沿用已保存的設定。
 #   MODEL_SOURCE=local        LOCAL_MODEL_PATH=/abs/model.basalt
 #   MODEL_SOURCE=huggingface  MODEL_REPO=owner/repo  MODEL_FILE=name.basalt  [HF_REVISION=main]
@@ -208,6 +209,7 @@ show_log() { tail -c "+$(($2 + 1))" "$1" | tail -n "$3" | hide_keys >&2 || true;
 record_start() {
   local word
   word=$(
+    exec 2>/dev/null
     [[ -s "$SAVED" ]] || { echo none; exit; }
     up=0
     ! running_pid "$PIDFILE" basalt || up=$((up + 1))
@@ -506,6 +508,7 @@ log_size="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
 say "啟動 basalt serve（loopback port $PRIVATE，模型 $NAME）…"
 # 背景子 shell 以 exec 換成 basalt，$! 才是 basalt 自己的 PID；輸出全部導向記錄檔，
 # 否則留著的子 shell 會握住 SSH 的輸出管線，讓 Operator 端永遠等不到結束。
+# 啟動服務時關閉的 fd 3 到 6 是操作的鎖，意義見 operation.sh。
 (
   cd "$HOME_DIR" || exit 1
   export PATH="$(dirname "$UV"):$PATH"

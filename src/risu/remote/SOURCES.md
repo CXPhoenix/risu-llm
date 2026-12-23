@@ -4,8 +4,8 @@
 
 | 檔案 | 來源 | 取得日期 | SHA-256 取得時（LF 行尾） | SHA-256 隨套件發行（LF 行尾） |
 |---|---|---|---|---|
-| `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `59b751538e430f82aafb6de606e976c2b5e3645b13885adf75e523bbf1366541` |
-| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `91e0c8ea0a436ea59866c48c759f5831e1ca37a313f454ea1dca90a8ead3d9bb` |
+| `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `7a65c93321c9919a1afd69f4b7f5ab55206b645e27c4a1d76c965ee05d8867be` |
+| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `4c7bda70473f7fe8ec7694236b0cd521edd26221638cab77d1ecebc2558d142d` |
 | `limits.py` | RISU 自行撰寫；時間限制的名稱與預設值 | — | — | — |
 | `nginx_audit.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `b2b33fbfdb9732b361d1c9e82d700e8cc3bae413ac4aca60fa69c90256a7fa8a` |
 | `supervise_vllm.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `afb98b59c019f1e1fdaee8a232cc5f217c52b466386cb01b67226706a7eab69c` |
@@ -16,7 +16,7 @@
 | `operation.sh` | RISU 自行撰寫；一台 Remote Host 一次只執行一個操作的鎖與操作紀錄 | — | — | — |
 | `deploy_basalt.sh` | RISU 自行撰寫；Caddyfile 的內容取自 `deploy_student_llama.sh`；Basalt 與 Caddy 的版本與 SHA-256 釘在腳本開頭 | — | — | — |
 
-`manager.py`、`nginx_audit.py` 與 `supervise_vllm.py` 原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把四個 `.py` 檔和腳本組成一段文字；要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：
+`manager.py`、`nginx_audit.py` 與 `supervise_vllm.py` 原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把 `operation.sh`、四個 `.py` 檔和腳本組成一段文字；要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：
 
 ```bash
 uv run python -c "import pathlib; from risu.deploy import runnable_script; pathlib.Path('deploy.sh').write_bytes(runnable_script('deploy_student_llama.sh').encode())"

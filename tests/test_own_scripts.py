@@ -188,7 +188,10 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
     code, out, err = risu("restart", *host, "--engine", "basalt")
     assert code == 1, out + err
     assert "寫不了操作紀錄：/workspace/risu/basalt-change" in err.splitlines(), out + err
+    # 系統給的原因一起顯示。
+    assert "No space left on device" in err, out + err
     code, out, err = risu("status", *host, "--engine", "basalt")
+    assert code == 0, out + err
     for kind, pid in pids["basalt"].items():
         assert f"{kind}: running PID {pid}" in out.splitlines(), out + err
     in_host(container, "rm", "/workspace/risu/operation.lock")

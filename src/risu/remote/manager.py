@@ -310,9 +310,11 @@ def proc_identity(pid):
 
 def owned(kind):
     path = APP / f'run/{kind}.json'
-    if not path.exists():
+    try:
+        text = path.read_text()
+    except FileNotFoundError:  # 沒有紀錄；也可能同時進行的 stop 剛移除它。
         return None
-    data = json.loads(path.read_text())
+    data = json.loads(text)
     current = proc_identity(data['pid'])
     if current is None:
         return None

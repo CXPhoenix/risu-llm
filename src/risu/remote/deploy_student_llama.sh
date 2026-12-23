@@ -55,6 +55,7 @@ case "$ACTION" in
   key|rotate-key|add-students) [[ $# -eq 2 ]] || { echo 'key/rotate-key 需代號；add-students 需人數（教師版）。' >&2; exit 2; } ;;
   *) echo '用法：[deploy|switch|restart|status|stop|verify]；教師另有 key/rotate-key ID、add-students N。' >&2; exit 2 ;;
 esac
+# 本腳本由 runnable_script() 和 operation.sh 組在一起執行，不能單獨執行。
 # RISU 在本腳本之前放了兩個不匯出的變數：LIMITS_PY 是 limits.py，RISU_PYTHON 是 manager.py 與它的模組。
 # 可由 RISU_*_SECONDS 指定的時間限制（秒）只有 limits.py 這一份定義。
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。

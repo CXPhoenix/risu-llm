@@ -391,7 +391,9 @@ def main(argv: list[str] | None = None) -> int:
     except ProtocolError as error:
         print(f"輸出格式錯誤：遠端腳本的輸出無法解讀（{clean_text(str(error))}）", file=sys.stderr)
     except KeyboardInterrupt:
-        follow = "。" if args.command == "prepare" else f"；執行 risu status {_host_words(args)} 查看。"
+        if args.command in ("preflight", "tunnel"):
+            args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
+        follow = "。" if args.command == "prepare" else f"；執行 {_command(args, 'status')} 查看。"
         print(f"\n已中斷。遠端的工作可能仍在進行{follow}", file=sys.stderr)
     return EXIT_UNAVAILABLE
 

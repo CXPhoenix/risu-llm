@@ -1,6 +1,7 @@
 """一台 Remote Host 同一時間只執行一個操作：真的 risu、sshd 與 Caddy，引擎是替身。"""
 
 import re
+import subprocess
 import time
 from datetime import datetime
 
@@ -98,6 +99,7 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         refused("verify")
         refused("key")
         refused("stop")
+        refused("prepare")
 
         code, out, err = risu("status", *host)
         assert code == 0, out + err
@@ -306,6 +308,18 @@ def test_an_operation_of_v010_in_progress_keeps_operations_out(new_host, client_
                 refused("restart")
             assert (_files(container, lock), pids_named(container, stand_in)) == (files, services)
 
+    # v0.1.0 只有 manager.lock 被持有時一樣擋下。
+    manager_lock = "/workspace/student-llm/run/manager.lock"
+    earliest = _date(container)
+    in_host(container, "touch", manager_lock)
+    subprocess.run(["docker", "exec", "-d", container, "flock", manager_lock, "sleep", "300"], check=True, timeout=60)
+    deadline = time.monotonic() + 30
+    while not in_host(container, "sh", "-c", 'flock -n "$1" true || echo held', "sh", manager_lock):
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+    for command in ("stop", "key"):
+        _refused(container, host, f"RISU v0.1.0 的操作（{_CLASSIC_LABEL}）正在這台主機上執行", earliest, command)
+
 
 _NO_FLOCK = "缺少 flock（套件 util-linux）"
 
@@ -345,7 +359,7 @@ def test_a_host_without_flock_only_reports_and_stops(new_host, client_key):
     assert not listening_ports(container) & {ENGINE_PORT, GATEWAY_PORT}
 
 
-def test_llama_cpp_verify_stop_and_an_ended_restart(new_host, client_key):
+def test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome(new_host, client_key):
     machine = new_host()
     container, host = machine.container, ssh_options(machine, client_key)
     code, out, err = risu("deploy", *host, "--model-path", "/models/local.gguf")
@@ -354,6 +368,24 @@ def test_llama_cpp_verify_stop_and_an_ended_restart(new_host, client_key):
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
         "deploy", "none", "completed",
     ), record
+
+    # 剛取得鎖、還沒記下自己是哪個操作時，不會被說成上一個操作。
+    # v0.1.0 的鎖檔換成 FIFO，restart 就停在開啟它的地方。
+    old_lock = "/workspace/student-llm/run/setup.lock"
+    in_host(container, "sh", "-c", 'mv "$1" /root/setup.lock.away && mkfifo "$1"', "sh", old_lock)
+    restart = start_risu("restart", *host)
+    try:
+        deadline = time.monotonic() + 60
+        while not in_host(container, "sh", "-c", "flock -n /workspace/risu/operation.lock true || echo held"):
+            assert restart.process.poll() is None and time.monotonic() < deadline, restart.output()
+            time.sleep(0.2)
+        code, out, err = risu("key", *host)
+        assert (code, out) == (1, ""), (out, err)
+        assert "另一個 risu 指令正在這台主機上執行，開始時間不明。" in err.splitlines(), err
+    finally:
+        restart.kill()
+    _end_lock_holders(container, [])
+    in_host(container, "mv", "/root/setup.lock.away", old_lock)
 
     # 等回覆中的 verify 不擋住變更。
     set_behaviour(container, "reply-delay", "60")
@@ -451,6 +483,9 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
             time.sleep(0.2)
     finally:
         restart.kill()
+    # 連線確實在操作途中斷掉：紀錄還沒有結果。
+    record = _record(container, "basalt-change")
+    assert (record.get("operation"), "outcome" in record) == ("restart", False), record
     clear_behaviour(container, "linger")
 
     deadline = time.monotonic() + 90
@@ -467,9 +502,24 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
         "restart", "running", "completed",
     ), record
-    lock = in_host(container, "cat", "/workspace/risu/operation.lock").decode()
-    assert lock == f"restart basalt {record['started']}\n", (lock, record)
     assert earliest <= int(record["started"]) <= int(record["ended"]) <= _date(container), record
+
+    # 沒有做成的操作記為 failed。
+    code, out, err = risu("switch", *host, "--engine", "basalt", "--model-path", "/models/missing.basalt")
+    assert code == 1, out + err
+    record = _record(container, "basalt-change")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
+        "switch", "running", "failed",
+    ), record
+
+    # 讀不到服務程序的狀態時，紀錄寫 unknown，同一個錯誤只說一次。用讀 cmdline 時失敗的 grep 造出這個情形。
+    _install(container, "/usr/local/bin/grep", 'case "$*" in */cmdline*) exit 2 ;; esac\nexec /usr/bin/grep "$@"')
+    code, out, err = risu("stop", *host)
+    in_host(container, "rm", "/usr/local/bin/grep")
+    assert code == 1, out + err
+    assert len([line for line in err.splitlines() if "讀不到程序" in line]) == 1, err
+    record = _record(container, "basalt-stop")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == ("stop", "unknown", "failed"), record
 
     # 主機沒有系統 python3 時，stop 照常完成並留下紀錄。
     python = in_host(container, "sh", "-c", 'command -v python3').decode().strip()

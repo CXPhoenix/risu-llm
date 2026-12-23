@@ -103,8 +103,13 @@ whose 8 required corrections are included. The user has not reviewed this table 
    `stopped`, `partly`, `running`, `unknown`), and at the end `ended` and `outcome` (`completed`, `failed`). The start is
    written to a temporary file and renamed, before anything is installed or downloaded; the end is appended in one write.
    Other tickets append lines of their own in between.
-6. **Unfinished** is a `-change` without `outcome` while nobody holds the lock and no later `stop` was completed. An
-   operation ended by a signal gets no `outcome`. T-0025 has to carry over `earlier` before it replaces such a record.
+6. **Unfinished** is judged per engine family from both records, `-change` and `-stop`: a record without `outcome` that
+   is not the operation in progress and whose settings are not saved yet. In progress means that somebody holds the lock
+   and that the line in the lock file has the operation, family and start time of the record; a lock held by `prepare` or
+   by the other family says nothing about it. Only a later operation of the same family clears it: a completed `stop`, or
+   a `deploy`, `switch` or `restart` that had touched a service and has an outcome. One that failed before it touched a
+   service does not. An operation ended by a signal gets no `outcome`. T-0025 has to carry over `earlier` before it
+   replaces such a record.
 7. The output of an operation passes through `tee -p /dev/null`, which reads on when the connection is gone. `prepare`
    gets this in T-0006, together with noticing the end of its session.
 8. A script reports a fact as a line on stdout: `RISU-FACT`, name and values, separated by tabs. Now: `busy <operation>
@@ -142,27 +147,14 @@ testing rules of the spec until T-0026 shows it through `status`.
 
 **Known limits.**
 
-- The start time shown for an operation of v0.1.0 moves when another command of v0.1.0 is refused meanwhile. A `status`
-  or `verify` of v0.1.0 also holds its lock and counts as an operation.
-- A first `deploy` of v0.1.0 is not held off by an operation of the other family while its folder does not exist. The
-  `stop` of v0.1.0 for Basalt takes no lock and is not held off.
-- A SIGTERM to the outer Bash alone does not end the step in progress; the operation then stays without an outcome.
+- An operation holds off every v0.1.0 command that takes one of the v0.1.0 lock files present when the operation starts.
+- The start time shown for an operation of v0.1.0 is the time at which its lock file was last opened by v0.1.0.
+- When the outer Bash is asked to end, it ends after the step in progress; the operation then has no outcome.
 - During an operation `status` and refused commands take about 1 second longer.
 
-### 2026-12-23 — paused before a restart of the computer (stage 5, row 1 in progress)
+### 2026-12-23 — agreed for T-0006
 
-Work in progress; the tests do not pass yet.
-
-- Row 1, green (1 passed in 37.49 s): the refusals of the 7 commands, `status`, `preflight` and `tunnel` during a first
-  `deploy`. Red (1 failed): the `deploy` of v0.1.0 during that `deploy`, because the locks of v0.1.0 are not taken yet.
-- Row 2: no test yet. Rows 3 to 12: not started. The red proofs of row 1 are still to be made.
-- Not run since the change: every other test. The hashes in `SOURCES.md` and the row for `operation.sh` are missing, so
-  the check of the bundled scripts in `test_cli.py` is expected to fail.
-
-First step afterwards: in the test of row 1 clear `never-listen` before v0.1.0 is run, see it red once more, then let
-`operation.sh` take the three locks of v0.1.0.
-
-To be kept in mind, agreed with the master for T-0006, without a larger scope:
+Agreed with the master during stage 5, without a larger scope:
 
 - The function that passes the output through can be called on its own before the lock is taken, and the end (release the
   lock, close the output, wait for `tee`) also serves `prepare`. This ticket does not give it to `prepare`.
@@ -179,20 +171,20 @@ The one full run with coverage numbers is the final gate.
 
 | Row | Test | Criterion | Seen red by | Not covered, and why |
 |---|---|---|---|---|
-| 1 | `test_one_operation.py::test_a_first_deploy_in_progress_keeps_other_operations_out` | AC-33, AC-34; "Settled" 2, 6, 7, 10 | RISU's lock not taken; the locks of v0.1.0 not taken | vLLM, which takes the same way as llama.cpp |
+| 1 | `test_one_operation.py::test_a_first_deploy_in_progress_keeps_other_operations_out` | AC-33, AC-34; "Settled" 2, 6, 7, 10 | RISU's lock not taken; the locks of v0.1.0 not taken | an operation in its other phases (installation, download, return); vLLM, which takes the same way as llama.cpp |
 | 2 | `…::test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended` | AC-33, AC-34 | services started with the lock | |
 | 3 | `…::test_a_prepare_in_progress_keeps_operations_out` | AC-33; "Settled" 5 | `prepare` takes no lock | what `prepare` installs; `prepare_vllm.sh`, which is sent in the same way |
-| 4 | `…::test_an_operation_of_v010_in_progress_keeps_operations_out`, both families | AC-33 (last part); "Settled" 8 | the locks of v0.1.0 not looked at | an operation of v0.1.0 on an existing Deployment |
+| 4 | `…::test_an_operation_of_v010_in_progress_keeps_operations_out`, both families | AC-33 (last part); "Settled" 8 | the locks of v0.1.0 not looked at; `manager.lock` left out | the lock file of RISU may appear; an operation of v0.1.0 on an existing Deployment |
 | 5 | `…::test_a_host_without_flock_only_reports_and_stops`; llama.cpp in the test of row 6 | AC-33 (cannot enforce); "Settled" 4 | going on without the lock; a check of its own in the classic script | a file system without locks: tried once by hand, not kept |
-| 6 | `…::test_llama_cpp_verify_stop_and_an_ended_restart` | section 6, row 3 | `verify` keeps the lock | `status` and `key`, which look in the same way |
+| 6 | `…::test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome` | section 6, row 3 | `verify` keeps the lock | `status` and `key`, which look in the same way |
 | 7 | `…::test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded` | "Settled" 3 | output not passed through | llama.cpp and vLLM: shared code |
-| 8 | the tests of rows 6 and 7 | "Settled" 1, 12 | recording with Python; an ended Bash and an ended Python recorded as an outcome | `outcome=failed`, `earlier=partly` and `unknown` |
+| 8 | the tests of rows 6 and 7 | "Settled" 1, 12 | recording with Python; an ended Bash and an ended Python recorded as an outcome | `earlier=partly`, which needs a Deployment with one service gone |
 | 9 | `test_own_scripts.py::test_status_and_stop_work_without_free_disk_space`, 2 cases | "Settled" 11 | a failed record ends `stop`; a failed record does not end `restart` | |
-| 10 | `test_deployment.py`, 3 engines | "Settled" 9 | `status` of Basalt on stderr | the completion message of `prepare` |
+| 10 | `test_deployment.py`, 3 engines | "Settled" 9 | `status` of Basalt on stderr | the completion messages of `prepare`, `switch` and `restart`, which are printed by the same functions |
 | 11 | `test_parse.py::test_a_fact_in_the_output_is_read_once_its_line_is_complete` | "Settled" 2 | parsing before the line is complete | |
 | 12 | `test_v010.py`, 3 engines, unchanged | ticket, criterion 3 | | |
 
-New: 6 container tests and 1 without a container, 7 containers; 2 existing tests extended. One more container than
+New: 7 container tests and 1 without a container, 7 containers; 2 existing tests extended. One more container than
 planned, so that rows 5 and 7 are separate tests. No existing assertion was changed.
 
 Not covered by any test: the messages after Ctrl+C; ARM64; real engines; a real host.
