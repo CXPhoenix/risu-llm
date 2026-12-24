@@ -2,10 +2,19 @@
 # deploy.py 把本檔組在 operation.sh 與 processes.sh 之後。
 # 這裡不用 here-document 與 here-string：磁碟滿時 status、stop 與 key 也要能用。
 
+# 另一個家族的服務正在執行時回報事實後結束：risu_refuse_other_running <這次要操作的家族>。
+risu_refuse_other_running() {
+    local other=basalt
+    [[ $1 != basalt ]] || other=classic
+    local -a MEMBERS=() UNKNOWN=()
+    list_services "$other"
+    (( ! ${#MEMBERS[@]} )) || { printf 'RISU-FACT\tother-running\t%s\n' "$other"; exit 1; }
+}
+
 # risu_select <classic|basalt|空字串>：空字串時選有狀態的那個家族。選定的家族放進 risu_kind。
 risu_select() {
     [[ $risu_action != limits ]] || return 0
-    local family=$1 classic='' basalt='' other=basalt
+    local family=$1 classic='' basalt=''
     if [[ -z $family ]]; then
         ! risu_has_state classic || classic=1
         ! risu_has_state basalt || basalt=1
@@ -20,15 +29,12 @@ risu_select() {
     risu_kind=$family
     # 鎖檔那一行在下面的判斷之前寫好，同時執行的指令才看得到是哪個操作。
     risu_family "$family"
-    [[ $risu_action == deploy ]] || risu_has_state "$family" || risu_report_no_deployment "$family"
+    if [[ $risu_action == deploy ]]; then
+        ! risu_has_state "$family" || risu_had_state=1
+    else
+        risu_has_state "$family" || risu_report_no_deployment "$family"
+    fi
     case $risu_action in
-        deploy|switch|restart)
-            [[ $family != basalt ]] || other=classic
-            local -a MEMBERS=() UNKNOWN=()
-            list_services "$other"
-            if (( ${#MEMBERS[@]} )); then
-                printf 'RISU-FACT\tother-running\t%s\n' "$other"
-                exit 1
-            fi ;;
+        deploy|switch|restart) risu_refuse_other_running "$family" ;;
     esac
 }

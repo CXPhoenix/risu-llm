@@ -71,12 +71,6 @@ case "$(uname -m)" in x86_64) ACTUAL_CPU_ARCH=amd64 ;; aarch64) ACTUAL_CPU_ARCH=
 [[ -z "$EXPECTED_CPU_ARCH" || "$EXPECTED_CPU_ARCH" == "$ACTUAL_CPU_ARCH" ]] || { echo '所選 CPU 架構與這台機器不符；請重新選擇相容範本。' >&2; exit 1; }
 # stop 不需要 Python。
 [[ "$ACTION" == stop ]] || command -v python3 >/dev/null || { echo '請先準備 Python 3、CUDA 與所選推論引擎。' >&2; exit 1; }
-# status 與 stop 在磁碟滿時也要能用：不建立資料夾。
-if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
-  mkdir -p "$APP"/{secrets,logs,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models
-  chmod 755 "$APP" "$APP/logs" "$APP/tmp"
-  chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
-fi
 export HF_HOME="$APP/cache/huggingface"
 export HF_HUB_CACHE="$HF_HOME/hub"
 export XDG_CACHE_HOME="$APP/cache"
@@ -106,6 +100,15 @@ if [[ "$ACTION" == stop ]]; then
   rm -f "$APP"/run/{nginx,caddy,llama,vllm}.json "$APP/secrets/engine-api-key.txt" || true
   echo '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
+fi
+# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不留下任何東西。
+if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
+  mkdir -p "$APP"/{secrets,logs,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models
+  chmod 755 "$APP" "$APP/logs" "$APP/tmp"
+  chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
+elif [[ "$ACTION" == verify ]]; then
+  # verify 只寫 logs/inference-test.json：資料夾不見時建立它，不改任何權限。
+  mkdir -p "$APP/logs"
 fi
 # 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。
 manager_python=python3

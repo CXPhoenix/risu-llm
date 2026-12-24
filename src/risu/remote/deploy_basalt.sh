@@ -114,12 +114,6 @@ PLATFORM=linux-x64; SHA="$BASALT_SHA256_AMD64"
 command -v curl >/dev/null || fail '找不到 curl，請先安裝。'
 load_key
 
-# status 與 stop 在磁碟滿時也要能用：不建立資料夾。
-if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
-  mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}
-  chmod 700 "$APP/secrets" "$APP/caddy"
-fi
-
 # ---------- 已保存的設定 ----------
 saved() { [[ -s "$SAVED" ]] && sed -n "s/^$1=//p" "$SAVED" | head -n 1 || true; }
 S_HOME="$(saved BASALT_HOME)"; S_MODEL="$(saved MODEL)"; S_NAME="$(saved NAME)"
@@ -255,6 +249,9 @@ fi
 # ---------- deploy / switch / restart ----------
 require_key
 record_start
+# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不留下任何東西。
+mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}
+chmod 700 "$APP/secrets" "$APP/caddy"
 
 # uv：Basalt 的伺服器環境與模型下載都需要它。
 UV="$(command -v uv || true)"

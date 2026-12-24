@@ -10,7 +10,7 @@ import pytest
 
 from probes import (
     GATEWAY_PORT, clear_behaviour, clock, end_foreign, ended_children, events, file_hashes, foreign_received, in_host,
-    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone,
+    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone, workspace_state,
 )
 from risu_cli import command_words, risu, start_risu, ssh_options
 
@@ -127,8 +127,6 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
     model = [*chosen, "--model-path", model_path]
     basalt = engine == "basalt"
     saved = f"{app}/{'risu.env' if basalt else 'config.json'}"
-    # 首次 deploy 取得 v0.1.0 的鎖時會建立空的鎖檔。
-    locks = [f"{app}/run/{lock}" for lock in (["setup.lock"] if basalt else ["setup.lock", "manager.lock"])]
 
     def services() -> tuple[list[int], list[int]]:
         return pids_named(name, process), pids_named(name, "caddy*")
@@ -137,13 +135,12 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         code, out, err = risu(command, *host, *options)
         assert code == 0, (command, out + err)
 
-    def turned_away(port: int, holder: str, command: str, *options: str, stop=None, locks=()) -> None:
-        """command 因為別的程式占住 port 而被拒絕：主機上的檔案、服務與那個程式都沒有被碰。
+    def turned_away(port: int, holder: str, command: str, *options: str, stop=None) -> None:
+        """command 因為別的程式占住 port 而被拒絕：主機上的檔案、資料夾、權限、服務與那個程式都沒有被碰。
 
         holder 是訊息第一行在「占用」之後的部分；stop 是停止指令應有的選項，None 表示不該提到它。
         """
-        left_out = ("/workspace/risu/operation.lock", *locks)
-        before = file_hashes(name, *left_out), services()
+        before = workspace_state(name), services()
         code, out, err = risu(command, *host, *options)
         assert (code, out) == (1, ""), (command, out, err)
         first, *hint, last = err.splitlines()
@@ -156,12 +153,13 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
             assert line.startswith(_STOP_HINT), err
             program, *words = shlex.split(line.removeprefix(_STOP_HINT))
             assert (program, words) == ("risu", command_words(machine, client_key, "stop", *stop)), line
-        assert (file_hashes(name, *left_out), services()) == before, command
+        assert (workspace_state(name), services()) == before, command
         assert foreign_received(name, port) == [], command
 
-    # 首次部署之前。
+    # 首次部署之前。已經存在的資料夾，權限不是部署會設的值。
+    in_host(name, "install", "-d", "-m", "750", f"{app}/secrets")
     foreign = start_foreign(name, 18080, *marked)
-    turned_away(18080, f"：python3（PID {foreign}）。", "deploy", *model, locks=locks)
+    turned_away(18080, f"：python3（PID {foreign}）。", "deploy", *model)
     in_host(name, "test", "!", "-e", saved)
     end_foreign(name, foreign)
     run("deploy", *model)

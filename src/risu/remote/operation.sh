@@ -10,6 +10,8 @@ risu_beside_prepare=''                     # stop 在 prepare 旁邊執行，ope
 risu_running=''   # status 看到的進行中操作屬於哪個家族
 risu_unlocked=''  # 鎖不能用而指令照常進行
 risu_record_file=''  # 這次操作的紀錄；空的表示結束時不寫
+risu_old_held=''   # 已經取得 v0.1.0 鎖的家族
+risu_had_state=''  # deploy 開始時自己的家族已經有部署
 
 # 回報另一個操作正在執行：操作、家族、開始時間，安裝系統套件時再加 packages；讀不出是哪一個時不帶值。
 risu_report_busy() {
@@ -58,11 +60,28 @@ risu_relay() {
     trap 'exit 143' TERM HUP INT
 }
 
+# 首次 deploy 到寫操作紀錄時才建立自己家族的 run 資料夾、取得它的舊鎖，在那之前被拒絕不留下任何東西。
+# 判斷之後到這裡可能已經出現另一個部署：再看一次。另一個家族的在建立資料夾之前看，拒絕時才不留下它。
+# risu_refuse_other_running 在 settings.sh。
+risu_first_deploy() {
+    local app=/workspace/student-llm
+    [[ $risu_kind != basalt ]] || app=/workspace/basalt-llm
+    risu_refuse_other_running "$risu_kind"
+    (umask 077 && mkdir -p "$app/run") || exit 1
+    risu_old_locks "$risu_kind"
+    if [[ -z $risu_had_state ]] && risu_has_state "$risu_kind"; then
+        echo '這段時間這台主機出現了另一個部署，這次的 deploy 沒有執行。請再執行一次。' >&2
+        exit 1
+    fi
+}
+
 # 記下這次操作的開始：<之前的服務狀態：none、running、partly、stopped、unknown>。
 # 先寫暫存檔再改名，紀錄不會只有一半。寫不下時 stop 照常停止，其他操作停下。
 risu_record() {
     local file=/workspace/risu/$risu_kind-change
     [[ $risu_action != stop ]] || file=/workspace/risu/$risu_kind-stop
+    # 看的是這次有沒有取得舊鎖，不是 run 資料夾在不在：它可能在途中由別人建立。
+    [[ $risu_action != deploy || $risu_old_held == *"$risu_kind"* ]] || risu_first_deploy
     if (umask 077 && printf 'operation=%s\nstarted=%s\nearlier=%s\n' "$risu_action" "$risu_started" "$1" > "$file.tmp") &&
         mv -f "$file.tmp" "$file"; then
         risu_record_file=$file
@@ -121,8 +140,10 @@ risu_old_locks() {
     if [[ $1 == classic && -d /workspace/student-llm/run ]]; then
         risu_old_lock 4 classic /workspace/student-llm/run/setup.lock
         risu_old_lock 5 classic /workspace/student-llm/run/manager.lock
+        risu_old_held+=$1
     elif [[ $1 == basalt && -d /workspace/basalt-llm/run ]]; then
         risu_old_lock 6 basalt /workspace/basalt-llm/run/setup.lock
+        risu_old_held+=$1
     fi
 }
 
@@ -203,11 +224,6 @@ risu_report_no_deployment() {
 risu_family() {
     local app=/workspace/student-llm state=config.json
     [[ $1 != basalt ]] || { app=/workspace/basalt-llm; state=risu.env; }
-    # 其他的鎖都取得了，deploy 才建立自己家族的 run 資料夾並取得它的鎖；被拒絕時不留下空資料夾。
-    if [[ $risu_action == deploy && ! -d $app/run ]]; then
-        (umask 077 && mkdir -p "$app/run") || exit 1
-        risu_old_locks "$1"
-    fi
     case $risu_action in
         deploy|switch|restart|stop|prepare)
             risu_kind=$1
