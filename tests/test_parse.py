@@ -139,6 +139,17 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
         "Basalt 尚未完成首次部署。\n"
         "這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n" + unchanged
     ))
+    # 這個家族還有服務在執行時多一行停止指令；另一個家族也有時，排在它前面。
+    for values, engine, another in (
+        ("classic\tleftover", "llama.cpp", ""),
+        ("basalt\tleftover", "basalt", ""),
+        ("basalt\tother\tleftover", "basalt", "這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n"),
+    ):
+        family = "Basalt" if values.startswith("basalt") else "llama.cpp／vLLM"
+        assert shown(f"RISU-FACT\tno-deployment\t{values}\n") == ("", (
+            f"{family} 尚未完成首次部署。\n"
+            f"這個家族還有 RISU 啟動的服務在執行。停止它們：risu stop gpu --engine {engine}\n{another}{unchanged}"
+        ))
     # 兩種部署都在而沒有指定；另一個家族的服務在執行時給出停止它的指令。
     needed = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。\n"
     assert shown("RISU-FACT\tengine-needed\n") == ("", needed + unchanged)
@@ -155,6 +166,7 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
     for values in (
         "port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra", "unknown\tflock",
         "engine-needed\textra", "other-running", "other-running\tvllm", "other-running\tbasalt\textra",
+        "no-deployment\tclassic\tleftover\tother", "no-deployment\tbasalt\tleftover\textra",
     ):
         assert shown(f"\x1b[31mRISU-FACT\t{values}\x1b[0m\n") == (f"RISU-FACT\t{values}\n", "")
 

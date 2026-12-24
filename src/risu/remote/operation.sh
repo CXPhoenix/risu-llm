@@ -12,6 +12,7 @@ risu_unlocked=''  # 鎖不能用而指令照常進行
 risu_record_file=''  # 這次操作的紀錄；空的表示結束時不寫
 risu_old_held=''   # 已經取得 v0.1.0 鎖的家族
 risu_had_state=''  # deploy 開始時自己的家族已經有部署
+risu_unknown=()    # 無法判斷的服務程序（PID → 類）；grep 不能執行時在 0
 
 # 回報另一個操作正在執行：操作、家族、開始時間，安裝系統套件時再加 packages；讀不出是哪一個時不帶值。
 risu_report_busy() {
@@ -69,7 +70,11 @@ risu_first_deploy() {
     risu_refuse_other_running "$risu_kind"
     (umask 077 && mkdir -p "$app/run") || exit 1
     risu_old_locks "$risu_kind"
-    if [[ -z $risu_had_state ]] && risu_has_state "$risu_kind"; then
+    [[ -z $risu_had_state ]] || return 0
+    local rc=0
+    risu_has_state "$risu_kind" || rc=$?
+    (( rc != 2 )) || risu_refuse_unknown
+    if (( rc == 0 )); then
         echo '這段時間這台主機出現了另一個部署，這次的 deploy 沒有執行。請再執行一次。' >&2
         exit 1
     fi
@@ -199,23 +204,59 @@ risu_look_stop() {
     exec 7<&-
 }
 
-# risu_has_state <家族>：有保存的設定、進行中的操作屬於它，或（只有 stop）有它的服務程序時回傳 0；
-# 無法判斷有沒有程序也算有。list_services 在 processes.sh，只有 stop 會走到。
-risu_has_state() {
+# risu_saved <家族>：有保存的設定時回傳 0。
+risu_saved() {
     local state=/workspace/student-llm/config.json
     [[ $1 != basalt ]] || state=/workspace/basalt-llm/risu.env
-    [[ ! -s $state && $risu_running != "$1" ]] || return 0
-    [[ $risu_action == stop ]] || return 1
-    local -a MEMBERS=() UNKNOWN=()
-    list_services "$1"
-    (( ${#MEMBERS[@]} + ${#UNKNOWN[@]} ))
+    [[ -s $state ]]
 }
 
-# 要操作的家族沒有狀態：回報事實後結束；另一個家族有狀態時多一個值。
+# risu_services <家族>：0 有它的服務程序、1 沒有、2 無法判斷（原因記在 risu_unknown）。
+# list_services 在 processes.sh。
+risu_services() {
+    local pid
+    local -a MEMBERS=() UNKNOWN=()
+    list_services "$1"
+    (( ! ${#MEMBERS[@]} )) || return 0
+    (( ${#UNKNOWN[@]} )) || return 1
+    for pid in "${!UNKNOWN[@]}"; do risu_unknown[pid]=${UNKNOWN[pid]}; done
+    return 2
+}
+
+# risu_has_state <家族>：0 有、1 沒有、2 無法判斷；呼叫端要分開處理 2。
+# 保存的設定、屬於它的進行中操作、它的服務程序都算有。
+risu_has_state() {
+    ! risu_saved "$1" && [[ $risu_running != "$1" ]] || return 0
+    risu_services "$1"
+}
+
+# 不影響這次指令的那個家族無法判斷時說一聲，不當成沒有：risu_note_unknown <家族>。
+risu_note_unknown() {
+    local label='llama.cpp／vLLM'
+    [[ $1 != basalt ]] || label=Basalt
+    echo "無法判斷 $label 的服務是否正在執行。" >&2
+}
+
+# 無法判斷而不能往下走：說出原因後結束。
+risu_refuse_unknown() {
+    local pid
+    for pid in "${!risu_unknown[@]}"; do
+        if (( pid )); then say_unreadable "$pid"; else say_no_grep "${risu_unknown[0]}"; fi
+    done
+    exit 1
+}
+
+# 要操作的家族沒有 Deployment：回報事實後結束。
+# 另一個家族確定有狀態時多 other，這個家族還有服務程序時多 leftover；無法判斷有沒有時只說原因。
 risu_report_no_deployment() {
-    local other=basalt extra=''
+    local other=basalt extra='' rc=0
     [[ $1 != basalt ]] || other=classic
-    ! risu_has_state "$other" || extra=$'\tother'
+    risu_services "$1" || rc=$?
+    (( rc != 2 )) || risu_refuse_unknown
+    (( rc )) || extra=$'\tleftover'
+    rc=0
+    risu_has_state "$other" || rc=$?
+    case $rc in 0) extra=$'\tother'$extra ;; 2) risu_note_unknown "$other" ;; esac
     printf 'RISU-FACT\tno-deployment\t%s%s\n' "$1" "$extra"
     exit 1
 }

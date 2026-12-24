@@ -597,6 +597,19 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
 
     leave_services_behind()
     key = in_host(name, "cat", key_file)
+    # 沒有保存的設定、只剩服務時，其他指令說明沒有部署並給停止指令，不動任何東西，也不給 Key。
+    before, running = workspace_state(name), services()
+    hint_start = "這個家族還有 RISU 啟動的服務在執行。停止它們："
+    for command in ("verify", "status", "key"):
+        code, out, err = risu(command, *host)
+        assert (code, out) == (1, ""), (command, out, err)
+        assert "llama.cpp／vLLM 尚未完成首次部署。" in err.splitlines(), (command, err)
+        (hint,) = [line for line in err.splitlines() if line.startswith(hint_start)]
+        program, *words = shlex.split(hint.removeprefix(hint_start))
+        assert (program, words) == ("risu", command_words(machine, client_key, "stop", "--engine", "llama.cpp")), hint
+        assert key.decode().strip() not in err, command
+    assert (workspace_state(name), services()) == (before, running)
+
     code, out, err = risu("stop", *host)
     assert code == 0, out + err
     all_stopped()
@@ -614,10 +627,12 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
     lay_out = 'mkdir -p "${1%/*}" && printf "$2" > "$1"'
     in_host(name, "sh", "-c", lay_out, "sh", basalt_settings, saved)
     other_settings, running = in_host(name, "cat", basalt_settings), services()
-    code, out, err = risu("stop", *host)
-    assert code == 1, out + err
-    assert "--engine" in err, out + err
-    assert services() == running
+    # 只剩服務的家族也算有狀態：另一個家族有設定時，verify 和 stop 一樣要求指定。
+    for command in ("verify", "stop"):
+        code, out, err = risu(command, *host)
+        assert code == 1, (command, out, err)
+        assert "--engine" in err, (command, out, err)
+        assert services() == running, command
 
     code, out, err = risu("stop", *host, "--engine", "vllm")
     assert code == 0, out + err

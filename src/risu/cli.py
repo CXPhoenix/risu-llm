@@ -175,9 +175,14 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
         report = refusal
     elif isinstance(fact, deploy.NoDeployment):
         refusal = "尚未完成首次部署。請先執行 risu deploy。"
+        if fact.other or fact.leftover:
+            refusal = f"{_FAMILIES[fact.family]} 尚未完成首次部署。"
+        if fact.leftover:
+            engine = "basalt" if fact.family == "basalt" else "llama.cpp"
+            refusal += f"\n這個家族還有 RISU 啟動的服務在執行。停止它們：{_command(args, 'stop', engine)}"
         if fact.other:
             option = "--engine basalt。" if fact.family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
-            refusal = f"{_FAMILIES[fact.family]} 尚未完成首次部署。\n這台主機有另一種部署，要操作它請加 {option}"
+            refusal += f"\n這台主機有另一種部署，要操作它請加 {option}"
         report = refusal
     elif isinstance(fact, deploy.Missing):
         report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"

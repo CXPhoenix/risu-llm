@@ -367,9 +367,13 @@ report_left() {
   (( rc )) || rc=1
 }
 report_unreadable() {
-  echo "[ERROR] 讀不到程序 $1 的狀態；服務可能仍在執行，紀錄已保留。" >&2
+  say_unreadable "$1"
   told[$1]=1 rc=2
 }
+
+# 無法判斷的兩種原因：say_unreadable <PID>；say_no_grep <grep 的結束碼>。
+say_unreadable() { echo "[ERROR] 讀不到程序 $1 的狀態；服務可能仍在執行，紀錄已保留。" >&2; }
+say_no_grep() { echo "[ERROR] 不能執行 grep（exit $1），無法判斷服務是否仍在執行；紀錄已保留。" >&2; }
 
 # end_services <家族> <gateway|engine>…：依序結束這些類的服務程序；前一類結束不了時後面的照樣處理。
 # 0 都結束了，1 仍有程序在，2 無法判斷。原因寫到 stderr。
@@ -394,7 +398,7 @@ end_services() {
     done
   done
   if [[ -n ${UNKNOWN[0]-} ]]; then
-    echo "[ERROR] 不能執行 grep（exit ${UNKNOWN[0]}），無法判斷服務是否仍在執行；紀錄已保留。" >&2
+    say_no_grep "${UNKNOWN[0]}"
     rc=2
   fi
   return "$rc"

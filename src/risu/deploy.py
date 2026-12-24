@@ -241,10 +241,14 @@ class PortTaken:
 
 @dataclass(frozen=True)
 class NoDeployment:
-    """要操作的家族在 Remote Host 上沒有 Deployment；other 表示另一個家族有。"""
+    """要操作的家族在 Remote Host 上沒有 Deployment。
+
+    other 表示另一個家族有；leftover 表示這個家族還有 RISU 啟動的服務在執行。
+    """
 
     family: str
     other: bool
+    leftover: bool
 
 
 @dataclass(frozen=True)
@@ -284,8 +288,9 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
         if re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535 and re.fullmatch(r"[0-9]{0,10}", pid):
             return before, PortTaken(int(port), int(pid) if pid else None, values[3], values[4] == "gateway")
     families = ([_CLASSIC.family], [_BASALT.family])
-    if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in ([], ["other"]):
-        return before, NoDeployment(values[1], values[2:] == ["other"])
+    extras = ([], ["other"], ["leftover"], ["other", "leftover"])
+    if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in extras:
+        return before, NoDeployment(values[1], "other" in values[2:], "leftover" in values[2:])
     if marker and values == ["engine-needed"]:
         return before, EngineNeeded()
     if marker and values[0] == "other-running" and values[1:] in families:
