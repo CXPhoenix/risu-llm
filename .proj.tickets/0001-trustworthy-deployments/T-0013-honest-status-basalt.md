@@ -2,7 +2,7 @@
 id: T-0013
 title: "`verify` and `status` tell the truth: Basalt"
 epic: 0001-trustworthy-deployments
-status: todo
+status: processing
 blocked_by: [T-0003, T-0012]
 ---
 
@@ -78,3 +78,89 @@ loaded model as the stand-ins do. It needs the user's approval and gates nothing
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-24 — plan and test plan table approved
+
+Decided by the master under the user's advance acceptance of 2026-12-24, after a check by an independent challenger. The
+corrections of that check are included. No code is written before T-0010, T-0012 and T-0011 are merged and the plan has been
+compared with `main` again.
+
+**Approach.** The script makes the checks in plain Bash, without a system-wide Python, and reports the results and reason codes of
+T-0012. The order of the conclusions, the wording and the next command stay in the CLI, where T-0012 writes them once.
+
+- The checks are `check_process`, `check_model`, `check_key` and `check_reply`. They start and stop nothing, never end the script and
+  always return 0; the caller looks at the problems they list.
+- Fields are taken from the answers with one regular expression each: Basalt v0.10.0 writes its JSON without escaping characters
+  outside ASCII (`serve/handler.py`), and RISU refuses model paths with quotes, backslashes or line breaks. A name or path with an
+  escaped character cannot be read; it is not "different". In a reply, escaped characters are ordinary content.
+- The loaded path equals the saved one if the text is the same or both name the same file. The context comes from the configuration
+  file named in the arguments of the process that listens on the port of the Inference Engine.
+- Every start writes its own `run/config.XXXXXX.json` before the old services are stopped, and never changes it afterwards. The others
+  are deleted once the old services have ended; `stop` deletes all. The fixed file of v0.1.0 is neither written nor deleted any more.
+- A request with the valid key goes through the Gateway only while both ports belong to this Deployment's services. Requests without a
+  key or with a wrong one need the Gateway only, but nothing is sent while a foreign process holds the port of the Inference Engine.
+- `verify` makes the reply check only when the other three have passed.
+
+**No reasoning.** Basalt: `reasoning_effort: "none"`.
+
+**Decisions.**
+
+| # | Matter | Decision |
+|---|---|---|
+| 1 | The properties endpoint answers 503 | cannot be determined: exit 1 with the reason and `risu restart`. D2 names the model list only and is not extended |
+| 2 | The context of a process of v0.1.0 | unknown, left out of the checks, and `status` says so: its configuration file may have been rewritten since the start |
+| 3 | Old configuration files | deleted after the old services have ended; all of them by `stop` |
+| 4 | An Inference Engine that reports its model as not loaded | no code of its own, "cannot be read": RISU's settings do not lead to that state |
+| 5 | A second request without the reasoning field after HTTP 400, as for vLLM | not made: Basalt knows the value |
+
+**Real engine, observed by the master** on a rented host with Basalt v0.10.0: path and name equal the saved ones, also when the path
+is a link; the properties, the model list and the refusals answered within 0.1 s also with 20 conversations; the listening process
+has `--config` in its arguments; while the model loads, the properties do not answer and the model list does; with
+`reasoning_effort: "none"` a reply has content and no reasoning text.
+
+**What changes at once at the end of `deploy`, `switch` and `restart`:** path, name and context are compared; the wrong key, the chat
+path, a path outside the API and the port of the Inference Engine are checked; a reply needs content; no answer is a failure. As
+before, a failed check leaves the services running until T-0015.
+
+**`status` after a failed operation, until T-0015.** The new settings are saved before the old services stop. Failed before that: as
+before the operation. The model did not finish loading: partly running. The Inference Engine ended: stopped. A failed process, model
+or key check: the conclusion of that check.
+
+**Known limits.**
+
+- Until T-0015, after an operation that failed only at the reply check `status` says running, because it does not make that check.
+  `verify` names it.
+- For an unusable key file, `status` and `verify` name `risu restart`, which refuses such a file until T-0020.
+- If the Inference Engine does not answer, `status` takes about one minute.
+- With a context too small for 512 tokens the reply check cannot pass (from the sources, not run). The default is 8192.
+- An operation that fails before the old services stop leaves one small unused configuration file until the next start or `stop`.
+
+**Test plan table.** 2 new containers, D and E, in `tests/test_honest_status.py`; the other rows use containers of existing tests. The
+order of the conclusions is covered by the test of T-0012 without a container. The stand-in answers like the recorded answers of the
+real engine. `tests/ssh_host/` does not change.
+
+| # | Criterion (matrix) | Seam | Test | Expected result | Must turn it red |
+|---|---|---|---|---|---|
+| 1 | AC-34, AC-35, AC-37 (1: 51, 56) | CLI, existing first deployment | `status` and `verify` after a Basalt `deploy` | running, saved and loaded model with context; `verify` exits 0; parallel slots not mentioned | the old output is still printed |
+| 2 | AC-34, AC-37 (2: 8) | CLI, D | a model path with Chinese characters, a leading `//`, `/./` and `..` | `deploy` exits 0; running | only the text is compared; a field inside the chat template is taken |
+| 3 | AC-34, AC-35, AC-37 (1: 57; 2: 5, 8, 9) | CLI, D | `switch` to another path, name and context, then the earlier settings file is put back | exit 0, different, both values of the three facts, `risu restart`; `verify` exits 1 and names the model check; services unchanged | any of the three not compared; the context taken from the saved settings |
+| 4 | one configuration file per start (2: 9) | CLI and files on the host, D | a `switch` to another context fails between writing its configuration and stopping the services, because the engine's copy of the key cannot be written; then `restart`; then `stop` | running with the earlier context, the running process's file unchanged; one file after `restart`, none after `stop` | the file in use is rewritten; old files stay |
+| 5 | AC-34 to AC-37, D2 (1: 52; 2: 7) | CLI, D | the properties are held; answer 500; lack the path; the model list through the Gateway gets 503; the Gateway is paused | first, fourth and fifth: not answering, `risu status` again; the fifth adds that key checking could not be confirmed; second and third: exit 1 with the reason. Files and process ids unchanged | a missing path shown as another model; 503 is a failure; the added sentence is missing |
+| 6 | AC-37 (2: 16) | CLI, D | a normal reply with line breaks and quotes; blank content; no content, but reasoning text that contains a content field | the first exits 0, with 512 tokens requested; the others exit 1 and name the reply check; the third says that only reasoning came back | HTTP 200 is enough; escaped characters make a reply unreadable; the field inside the text is taken |
+| 7 | AC-34, AC-35, AC-37 (1: 57; 2: 4) | CLI, D | the engine is ended; the model file gets another time; `stop` | partly running with `risu restart`; then the commands of AC-59; stopped. `verify` names the process check | only the record is read; intactness is not reported |
+| 8 | AC-35, AC-37 (1: 53, 57; 2: 14) | CLI, E | open Gateway for requests without a key, while the engine is gone; for chat requests with a wrong key only | said in both cases, with `risu stop` | the chat path is not checked; checked only with a healthy engine |
+| 9 | AC-34, AC-37 (2: 12, 13, 15) | CLI, E | a path outside the API answers; the engine accepts a wrong key; the key file holds another key | key check failed, `risu restart`; `verify` gives the reason | any of them not checked; the third exits 1 in `status` |
+| 10 | AC-34, AC-35, AC-37 (1: 58; 8: 8) | CLI, existing key file cases of `test_key.py` | `status` with an unusable key file | said, with `risu restart`; no key in the output, files unchanged | the Gateway is not checked without a key |
+| 11 | AC-34, AC-35 (7: 4) | CLI, E | only the services are left; then a foreign process holds the port of the engine | leftover services and a `risu stop` that works, services unchanged; port, process id and program named, nothing sent to it | shown as stopped; a request is sent |
+| 12 | AC-36 | CLI, existing test without a system-wide Python | `status` and `verify` | running, exit 0, files unchanged | a check needs Python; `status` creates a file |
+| 13 | AC-34, AC-36 (6: 7) | CLI, existing test of a running operation | `status` while a Basalt `restart` is held | only operation in progress, exit 0 | two conclusions; exit 1 because something cannot be asked meanwhile |
+| 14 | v0.1.0 | CLI, existing `test_v010.py` | `status` and `verify` of Basalt, then `restart` | exit 0, running, the context said to be unknown; known after `restart` | the context shown as different; the fixed file trusted |
+| 15 | "No answer" | the action `limits` | existing `test_limits.py` | default 30 | another default |
+
+Row 50 of section 1 (no Deployment) is covered by existing tests.
+
+Existing tests whose expected behaviour changes: `test_key.py` (the message for an unknown reply no longer quotes it; the log of the
+engine stays covered; the configuration file has another place), `test_shortened_limits.py` (`stop` does not keep the configuration
+file), `test_basalt.py` (a redirected chat request is named by its status; the target still receives nothing). Only wording changes in
+the other lines about `status` and `verify` in `test_basalt.py`, `test_deployment.py`, `test_right_deployment.py`,
+`test_own_scripts.py`, `test_one_operation.py` and `test_own_processes.py`; that a foreign process receives nothing stays asserted.
