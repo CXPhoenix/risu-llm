@@ -51,6 +51,9 @@ These fill gaps of the spec.
   failed operation.
 - The return writes the Gateway configuration again from the saved settings, and stops a Gateway that it started when the
   return itself fails.
+- The earlier state is told from the processes of the Remote Host, not only from the process records. A child process whose parent
+  is gone does not count as a running engine.
+- When an old service does not end, `deploy` starts nothing, not even to return to the earlier state (AC-30).
 
 ### Approved differences from the spec
 
@@ -90,4 +93,9 @@ item under "Settled in this ticket". No criterion and no dependency changed.
 ### 2026-12-24 — additions after T-0007 and the plan of T-0008
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
 criterion and no dependency changed.

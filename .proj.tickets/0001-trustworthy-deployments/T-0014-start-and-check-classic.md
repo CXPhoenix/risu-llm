@@ -51,6 +51,10 @@ These fill gaps of the spec.
   verified here.
 - When a check fails after the Gateway was started, also because another program appeared on a port, the Gateway is stopped
   too.
+- Whether an Inference Engine or a Gateway ran before a `restart` is told from the processes of the Remote Host, not only from
+  the process records, so that a service without a usable record counts too.
+- When an old service does not end, `restart` and the first `deploy` start nothing, not even when a second attempt to end it
+  succeeds (AC-30).
 
 ### Approved differences from the spec
 
@@ -88,6 +92,11 @@ Decided by the master under the user's advance acceptance of 2026-12-22: the las
 criterion and no dependency changed.
 
 ### 2026-12-24 — additions after T-0007 and the plan of T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0008
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
 criterion and no dependency changed.

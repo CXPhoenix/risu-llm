@@ -34,6 +34,8 @@ These fill gaps of the spec.
 
 - "The return begins" means that the operation no longer advances and has asked the services it started to
   stop.
+- The step that ends old services goes on when the part that started it is ended by force. It looks at the processes again, so it must
+  not reach a service that the next operation has started.
 
 ## 給使用者（zh-TW）
 
@@ -48,3 +50,8 @@ These fill gaps of the spec.
 The user approved the breakdown of the epic into 28 tickets and the differences D1 to D6 in the master
 session, after two rounds of review by an independent challenger and Codex. The corrections of the second
 round were applied without a third review.
+
+### 2026-12-24 — additions after T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.

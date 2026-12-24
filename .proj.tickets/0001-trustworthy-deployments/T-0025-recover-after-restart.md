@@ -49,6 +49,8 @@ These fill gaps of the spec.
 - A system file is restored only while it still has RISU's temporary content; otherwise it is left alone and
   the Operator is told.
 - Whether a recorded `stop` is still in progress is told by the lock file of `stop` (T-0008).
+- The line in the lock file of `stop` stays after `stop` has ended. It counts only while the file is locked, or together with the start
+  time in the record.
 
 ## 給使用者（zh-TW）
 
@@ -70,6 +72,11 @@ Decided by the master under the user's advance acceptance of 2026-12-22, from th
 under "Settled in this ticket". No criterion and no dependency changed.
 
 ### 2026-12-24 — additions after T-0007 and the plan of T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0008
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
 criterion and no dependency changed.

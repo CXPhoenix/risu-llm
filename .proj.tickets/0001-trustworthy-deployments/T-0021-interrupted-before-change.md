@@ -36,6 +36,8 @@ Matrix rows (counted from the top of each section, header excluded): section 5: 
 These fill gaps of the spec.
 
 - Whether an interruptible step still runs is told by process id and start time, with the function of T-0007.
+- The step that ends old services goes on when the part that started it is ended by force. It looks at the processes again, so it must
+  not reach a service that the next operation has started.
 
 ### Approved differences from the spec
 
@@ -66,6 +68,11 @@ session, after two rounds of review by an independent challenger and Codex. The 
 round were applied without a third review.
 
 ### 2026-12-23 — additions after T-0006 and the plans of T-0007 and T-0009
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0008
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
 criterion and no dependency changed.

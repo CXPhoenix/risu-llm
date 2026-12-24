@@ -2,7 +2,7 @@
 id: T-0008
 title: "`stop` leaves nothing behind"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0007]
 ---
 
@@ -377,3 +377,16 @@ them. The criteria are ticked as verified with stand-ins for the engines; the ma
 After the gate only this ticket's text was changed: the results above, the ticks, one known limit and the wording about `grep` in round 1.
 
 READY TO MERGE at 10e104f33b3f2ed77626cd785ca7ddb65e79bf82
+
+### 2026-12-24 — merged
+
+Checked on two rented machines with an RTX 5090 (Ubuntu 22.04) with the product of 825251e, before the correction of the committee: Basalt v0.10.0,
+llama.cpp b12864 and vLLM 0.24.0, each with a Gemma 4 model. `stop` on running services, twice; a paused engine, ended by force after the grace
+period (55 to 70 seconds in all) with the memory of the GPU free afterwards; services without a record, replaced by `restart`; `stop` next to a real
+`prepare`, which went on; `stop` directly on the services of v0.1.0 (Basalt and llama.cpp). `stop` with neither settings nor records was seen with vLLM and
+Basalt. For llama.cpp the check did not count: the Remote Host still had settings of Basalt, so RISU rightly asked for `--engine` (AC-62). The correction
+changes only what `stop` reports when a service does not end in time; that part was checked with stand-ins.
+
+Merged into the local `main` at 229ed12 with `--no-ff`; not pushed. The user authorised local merges for T-0001 to T-0009 on the condition of a
+review against the global context and a committee of several models. All three members agreed, one after a correction. The code and tests on `main` equal the
+gated commit 10e104f, so the suite was not run again.
