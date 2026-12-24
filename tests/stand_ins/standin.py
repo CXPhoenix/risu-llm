@@ -27,7 +27,7 @@ def behaviour(name):
 
 
 def record(engine, event, **details):
-    """記下事件名稱、時間與 details（真假值或 HTTP 方法），不記 Key 與 token。
+    """記下事件名稱、時間與 details（真假值、數目或 HTTP 方法），不記 Key 與 token。
 
     時間是容器的 monotonic clock，和 probes.clock() 同一個時鐘。
     """
@@ -104,8 +104,9 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
                 return self.reply(401, {"error": "unauthorized"})
             if self.path != "/v1/chat/completions":
                 return self.reply(404, {})
-            stream = bool(json.loads(body).get("stream"))
-            record(engine, "chat", stream=stream)
+            asked = json.loads(body)
+            stream = bool(asked.get("stream"))
+            record(engine, "chat", stream=stream, max_tokens=asked.get("max_tokens"))
             if self.redirected("stream-redirect" if stream else "chat-redirect"):
                 return
             if self.authorized() and (status := behaviour("reply-status")):

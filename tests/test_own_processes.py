@@ -70,7 +70,8 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
         assert not any(line.startswith("推論引擎：PID") for line in told), told
         code, out, err = risu("verify", *host)
         assert code == 1, (write_record.__name__, out + err)
-        assert "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
+        assert out.splitlines() == ["程序檢查沒有通過：推論引擎沒有在執行。", "程序檢查沒有通過：Gateway 沒有在執行。"], err
+        assert "[ERROR] 程序檢查沒有通過。" in err.splitlines(), out + err
         run("stop")
         # 紀錄還在：不必先清理就能啟動。stop 會刪掉紀錄，所以再放一次。
         write_record()
@@ -106,6 +107,9 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
     services = pids_named(name, "llama-server"), pids_named(name, "caddy*")
     assert all(services), services
     install(name, "/usr/local/bin/grep", 'case "$*" in */cmdline*|*/environ*) exit 2 ;; esac\nexec /usr/bin/grep "$@"')
+    # status 說原因，以 1 結束。
+    code, out, err = risu("status", *host)
+    assert code == 1 and "讀不到程序" in err and "[ERROR] 無法判斷服務的狀態。" in err.splitlines(), out + err
     code, out, err = risu("stop", *host)
     in_host(name, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
@@ -423,52 +427,35 @@ def test_a_port_taken_while_basalt_gets_ready_receives_nothing(new_host, client_
     restart_and_swap(18080, "basalt")
 
 
-_INTERNAL_KEY = "/workspace/student-llm/secrets/vllm-backend.key"
-# 開啟 FIFO 的寫入端：開得起來表示有人正在讀它。之後寫入從 stdin 讀到的內容。
-_WRITE_WHEN_READ = """
-import os, sys, time
-while True:
-    try:
-        fifo = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)
-        break
-    except OSError:
-        time.sleep(0.1)
-print("reading", flush=True)
-os.write(fifo, sys.stdin.buffer.read())
-"""
+# 放在 /usr/local/bin 的 awk：/tmp/hold 寫著一個 port（十六進位）時，第一次為了送請求而查它的監聽者時停住，
+# 直到測試移除 /tmp/held。
+_AWK_THAT_WAITS = """if [ -e /tmp/hold ] && grep -qF 'listener classic "$1"' /proc/$PPID/cmdline; then
+    case "$*" in *port=:"$(cat /tmp/hold)"*)
+        mv /tmp/hold /tmp/held
+        while [ -e /tmp/held ]; do sleep 0.1; done ;;
+    esac
+fi
+exec /usr/bin/awk "$@\""""
 
 
 @contextmanager
-def _verify_held_at_the_internal_key(container: str, host: list[str]):
-    """開始 vLLM 的 verify，讓它停在讀取內部金鑰：開始時的檢查已經通過，還沒送出任何請求。
+def _verify_held_before_a_request(container: str, host: list[str], port: int):
+    """開始 verify，讓它停在第一次送請求到 port 之前：開始時的檢查已經通過。
 
-    給出執行中的指令；離開區塊時寫入原來的金鑰，讓它繼續。
+    給出執行中的指令；離開區塊時讓它繼續。容器裡要已經放好 _AWK_THAT_WAITS。
     """
-    key = in_host(container, "cat", _INTERNAL_KEY)
-    in_host(container, "sh", "-c", 'mv "$1" "$1.held" && mkfifo -m 600 "$1"', "sh", _INTERNAL_KEY)
-    command = ["docker", "exec", "-i", container, "timeout", "90", "python3", "-c", _WRITE_WHEN_READ, _INTERNAL_KEY]
-    writer = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    in_host(container, "sh", "-c", 'echo "$1" > /tmp/hold', "sh", f"{port:04X}")
     run = start_risu("verify", *host)
     try:
-        assert writer.stdout.readline() == b"reading\n", run.output()
+        deadline = time.monotonic() + 30
+        while in_host(container, "sh", "-c", "test ! -e /tmp/held || echo held") != b"held\n":
+            assert run.process.poll() is None and time.monotonic() < deadline, run.output()
+            time.sleep(0.2)
         yield run
-        writer.communicate(key, timeout=30)
+        in_host(container, "rm", "/tmp/held")
     except BaseException:
         run.kill()
         raise
-    finally:
-        writer.kill()
-        in_host(container, "mv", "-f", f"{_INTERNAL_KEY}.held", _INTERNAL_KEY)
-
-
-# 放在 /usr/local/bin 的 awk：/tmp/hold 存在時，第一次查 Gateway 的 port（18081 = 46A1）停住，直到測試移除 /tmp/held。
-_AWK_THAT_WAITS = """case "$*" in *port=:46A1*)
-    if [ -e /tmp/hold ]; then
-        mv /tmp/hold /tmp/held
-        while [ -e /tmp/held ]; do sleep 0.1; done
-    fi ;;
-esac
-exec /usr/bin/awk "$@\""""
 
 
 def _supervisor(container: str) -> int:
@@ -495,6 +482,7 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
         _kill(name, _supervisor(name), *pids_named(name, "vllm"))
 
     run_to_success("deploy", "--engine", "vllm", "--model-path", "/models/local-transformers")
+    install(name, "/usr/local/bin/awk", _AWK_THAT_WAITS)
 
     # verify 不使用這個共用的暫存檔名：這裡以資料夾占住它。
     report = "/workspace/student-llm/logs/inference-test.json.tmp"
@@ -504,27 +492,44 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
 
     # 服務把帶 Key 的請求轉到別的網址：以第一個回應判斷，不跟隨轉址。
     foreign = start_foreign(name, 18099)
-    for redirect in ("models-redirect", "stream-redirect"):
-        set_behaviour(name, redirect, "http://127.0.0.1:18099")
-        code, out, err = risu("verify", *host)
-        assert code == 1, (redirect, out + err)
-        assert foreign_received(name, 18099) == [], redirect
-        clear_behaviour(name, redirect)
+    set_behaviour(name, "models-redirect", "http://127.0.0.1:18099")
+    code, out, err = risu("verify", *host)
+    assert code == 1, out + err
+    assert out.splitlines() == [
+        "模型檢查沒有通過：推論引擎以 HTTP 302 回應，無法得知載入的模型。",
+        "Key 檢查沒有通過：帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 302。",
+    ], err
+    assert foreign_received(name, 18099) == [], out + err
+    clear_behaviour(name, "models-redirect")
+    # 串流請求只是警告。
+    set_behaviour(name, "stream-redirect", "http://127.0.0.1:18099")
+    code, out, err = risu("verify", *host)
+    assert code == 0, out + err
+    assert any(line.startswith("警告：沒有確認串流回覆") for line in err.splitlines()), err
+    assert foreign_received(name, 18099) == [], out + err
+    clear_behaviour(name, "stream-redirect")
     end_foreign(name, foreign)
 
+    def lost(port: int, pid: int) -> str:
+        return f"程序檢查沒有通過：{_not_sent(port, pid)}"
+
     # 送出內部金鑰之前，引擎換了。
-    with _verify_held_at_the_internal_key(name, host) as run:
+    with _verify_held_before_a_request(name, host, 18080) as run:
         kill_the_engine()
         foreign = start_foreign(name, 18080)
-    _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    _fails_before_the_foreign_hears_anything(name, run, 18080, lost(18080, foreign))
     end_foreign(name, foreign)
 
     # 送出內部金鑰之前都還在；之後經 Gateway 的請求帶著 Key，這時 Gateway 換了。
     run_to_success("restart")
-    with _verify_held_at_the_internal_key(name, host) as run:
+    with _verify_held_before_a_request(name, host, 18080) as run:
         _kill(name, *pids_named(name, "caddy*"))
         foreign = start_foreign(name, 18081, status=401)
-    _fails_before_the_foreign_hears_anything(name, run, 18081, _not_sent(18081, foreign))
+    _fails_before_the_foreign_hears_anything(name, run, 18081, lost(18081, foreign))
+    assert run.output()[0].splitlines() == [
+        "程序檢查沒有通過：Gateway 沒有在執行。",
+        f"程序檢查沒有通過：Port 18081 被別的程式占用：python3（PID {foreign}）。",
+    ]
     end_foreign(name, foreign)
 
     # 回覆與串流回覆之間 Gateway 換了：回覆還沒送回時 Caddy 收到 SIGTERM，立刻放開 port，做完這個請求才結束。
@@ -551,40 +556,38 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
     except BaseException:
         run.kill()
         raise
-    _fails_before_the_foreign_hears_anything(name, run, 18081, _not_sent(18081, foreign))
+    try:
+        code, out, err = run.wait(120)
+    finally:
+        run.kill()
+    assert foreign_received(name, 18081) == [], out + err
+    # 四項檢查在回覆回來時都通過了；串流沒有送出只是警告。
+    assert code == 0, out + err
+    assert f"警告：沒有確認串流回覆（SSE）：{_not_sent(18081, foreign)}" in err.splitlines(), out + err
     end_foreign(name, foreign)
 
     # 沒有人監聽 Gateway 的 port：檢查不通過。
     wait_until_gone(name, gateway)
     code, out, err = risu("verify", *host)
     assert code == 1, out + err
-    assert "[ERROR] Port 18081 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
+    assert out.splitlines() == ["程序檢查沒有通過：Gateway 沒有在執行。"], err
 
     # 經 Gateway 的請求會把 Key 轉給引擎：引擎的檢查都通過之後、Gateway 轉送之前，引擎結束了，
     # 它的 port 沒有人監聽，或由外來程序監聽。
-    install(name, "/usr/local/bin/awk", _AWK_THAT_WAITS)
     for replaced in (False, True):
         run_to_success("restart")
-        with _verify_held_at_the_internal_key(name, host) as run:
-            in_host(name, "touch", "/tmp/hold")
-        try:
-            deadline = time.monotonic() + 30
-            while in_host(name, "sh", "-c", "test ! -e /tmp/held || echo held") != b"held\n":
-                assert run.process.poll() is None and time.monotonic() < deadline, run.output()
-                time.sleep(0.2)
+        with _verify_held_before_a_request(name, host, 18081) as run:
             kill_the_engine()
             foreign = start_foreign(name, 18080) if replaced else None
-            in_host(name, "rm", "/tmp/held")
-            if not replaced:
-                code, out, err = run.wait(120)
-        except BaseException:
-            run.kill()
-            raise
         if replaced:
-            _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+            _fails_before_the_foreign_hears_anything(name, run, 18080, lost(18080, foreign))
         else:
+            try:
+                code, out, err = run.wait(120)
+            finally:
+                run.kill()
             assert code == 1, out + err
-            absent = "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。"
+            absent = "[ERROR] 程序檢查沒有通過：Port 18080 沒有這個部署的服務在監聽，沒有送出請求。"
             assert absent in err.splitlines(), out + err
 
 

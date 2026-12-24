@@ -103,7 +103,7 @@ finally:
 | `worker` | 引擎啟動時多開一個不理會 SIGTERM、環境是空的子程序，程序名稱是 `engine-worker`。引擎啟動前設定 |
 | `log-text` | 只有 `basalt`：記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束。引擎啟動前設定 |
 
-事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流）、`models`（`models-delay` 生效時）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
+事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流，`max_tokens` 是請求要的 token 數）、`models`（`models-delay` 生效時）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
 
 ```python
 set_behaviour(container, "reply-delay", "60")
@@ -203,7 +203,7 @@ v0.1.0 的部署用 `tests/v010.py`：`v010.held_deploy(container, engine, setti
 |---|---|---|---|
 | `RISU_LOAD_LIMIT_SECONDS` | 等引擎載入模型 | 900 | 1800 |
 | `RISU_REPLY_LIMIT_SECONDS` | 驗證時等回覆 | 300 | 300 |
-| `RISU_ANSWER_LIMIT_SECONDS` | 模型檢查與 Key 檢查的請求等回應 | 30 | 無 |
+| `RISU_ANSWER_LIMIT_SECONDS` | 模型檢查與 Key 檢查的請求等回應；`verify` 的串流回覆整個的上限 | 30 | 無 |
 | `RISU_ENGINE_GRACE_SECONDS` | 停止引擎的寬限 | 45 | 60 |
 | `RISU_GATEWAY_GRACE_SECONDS` | 停止 Gateway 的寬限 | 45 | 45 |
 

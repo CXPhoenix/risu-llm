@@ -16,6 +16,8 @@ _EVENT_EARLY = 0.5  # 起點是替身記下的事件
 _SIGNAL_EARLY = 0.5
 _LOAD_LATE = 12
 _REPLY_LATEST = 9  # 回覆限制 4 秒的總上限，要低於沒有指定時的 10 秒請求逾時
+_STREAM_LIMIT = 8  # 串流的上限是 RISU_ANSWER_LIMIT_SECONDS；和回覆限制不同，用錯哪一個都看得出來
+_STREAM_LATE = 5
 _ENGINE_LATE = 10
 _GATEWAY_LATE = 6  # 3 + 6 低於引擎那段的下限 9.5，兩個寬限時間用錯就會有一段失敗
 
@@ -49,20 +51,21 @@ def test_a_shortened_load_limit_is_obeyed(new_host, client_key, engine, stand_in
     assert 4 - _EVENT_EARLY <= ended - started <= 4 + _LOAD_LATE, ended - started
 
 
-def _verify_gives_up(container: str, host: list[str], stand_in: str, behaviour: str, streaming: bool) -> None:
-    """讓替身拖住一種對話回覆後執行 verify；時間從替身收到該請求起算。"""
+def _verify_with_a_held_answer(container: str, host: list[str], stand_in: str, behaviour: str, streaming: bool):
+    """讓替身拖住一種對話回覆後執行 verify。
+
+    回傳從替身收到該請求到指令結束的秒數，以及指令的 (exit status, stdout, stderr)。
+    """
     set_behaviour(container, behaviour, "60")
     since = clock(container)
-    code, out, err = start_risu("verify", *host).wait(40)
+    answer = start_risu("verify", *host).wait(40)
     ended = clock(container)
-
-    assert code == 1, out + err
     (asked,) = [
         e["time"] for e in events(container, stand_in)
         if e["event"] == "chat" and e["stream"] == streaming and e["time"] > since
     ]
-    assert 4 - _EVENT_EARLY <= ended - asked <= _REPLY_LATEST, ended - asked
     clear_behaviour(container, behaviour)
+    return ended - asked, answer
 
 
 # 停止服務不可以改動的檔案：模型、保存的設定與 Key。
@@ -188,6 +191,7 @@ def _unwilling_services_are_ended(container: str, host: list[str], engine: str, 
 def test_shortened_reply_limit_and_grace_periods_are_obeyed(new_host, client_key, engine, stand_in, model):
     machine = new_host(environment={
         "RISU_REPLY_LIMIT_SECONDS": "4", "RISU_ENGINE_GRACE_SECONDS": "10", "RISU_GATEWAY_GRACE_SECONDS": "3",
+        "RISU_ANSWER_LIMIT_SECONDS": str(_STREAM_LIMIT),
     })
     container, host = machine.container, ssh_options(machine, client_key)
     # 引擎多開一個不理會 SIGTERM 的子程序。
@@ -196,10 +200,20 @@ def test_shortened_reply_limit_and_grace_periods_are_obeyed(new_host, client_key
     assert code == 0, out + err
 
     # 健康的 Deployment 之後才讓引擎延遲回覆。
-    _verify_gives_up(container, host, stand_in, "reply-delay", streaming=False)
+    elapsed, (code, out, err) = _verify_with_a_held_answer(
+        container, host, stand_in, "reply-delay", streaming=False
+    )
+    assert code == 1, out + err
+    assert 4 - _EVENT_EARLY <= elapsed <= _REPLY_LATEST, elapsed
     if engine == "llama.cpp":
-        # 這支腳本的 verify 接著送一個串流請求，它也照回覆限制。
-        _verify_gives_up(container, host, stand_in, "stream-delay", streaming=True)
+        assert out.splitlines() == ["回覆檢查沒有通過：對話請求沒有得到完整的回應。"], out + err
+        # 這支腳本的 verify 接著送一個串流請求：沒有等到只是警告。
+        elapsed, (code, out, err) = _verify_with_a_held_answer(
+            container, host, stand_in, "stream-delay", streaming=True
+        )
+        assert code == 0, out + err
+        assert any(line.startswith("警告：沒有確認串流回覆") for line in err.splitlines()), err
+        assert _STREAM_LIMIT - _EVENT_EARLY <= elapsed <= _STREAM_LIMIT + _STREAM_LATE, elapsed
 
     _unwilling_services_are_ended(container, host, engine, stand_in)
 

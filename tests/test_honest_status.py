@@ -1,10 +1,11 @@
-"""llama.cpp 的 `status` 詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
+"""llama.cpp 的 `status` 與 `verify` 詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
 
+import json
 import time
 
 from probes import (
-    clear_behaviour, clock, events, in_host, pids_named, replace_gateway, send_signal, service_pids, set_behaviour,
-    shows_no_key, wait_until_gone, workspace_state,
+    clear_behaviour, clock, events, in_host, install, pids_named, replace_gateway, send_signal, service_pids,
+    set_behaviour, shows_no_key, wait_until_gone, workspace_state,
 )
 from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 
@@ -14,6 +15,11 @@ _WEIGHTS = "/models/local.gguf"
 _PARTLY = "部分執行：推論引擎與 Gateway 沒有都正常執行。"
 _STOPPED = "已停止：推論引擎與 Gateway 都沒有在執行。"
 _NOT_ASKED = "推論引擎沒有在監聽，所以沒有問它載入的模型。"
+_PASSED = "本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。"
+_PROGRESS = "已驗證 1 把金鑰與公開路由，執行一次短推論……"
+_ENGINE, _MOVED = "/usr/local/bin/llama-server", "/opt/risu-test/real/llama-server"
+# 包裝引擎的腳本：要求的 context 是指定的值時，引擎實際以 2048 啟動。
+_SMALLER_CONTEXT = 'for arg do shift; [ "$arg" != {} ] || arg=2048; set -- "$@" "$arg"; done\nexec ' + _MOVED + ' "$@"'
 _NO_ANSWER = "沒有回應：服務可能正忙，或還在載入模型。"
 _UNKNOWN = "無法判斷狀態：下列原因。"
 _SAVED = f"已保存的設定：引擎 llama.cpp，名稱 class-llm，模型 {_WEIGHTS}，context 8192，parallel 2"
@@ -40,6 +46,22 @@ class _Deployment:
         assert (exit_status, err) == (code, ""), out + err
         assert (workspace_state(self.name), service_pids(self.name)) == before
         return out.splitlines()
+
+    def verify(self, code: int = 1) -> tuple[list[str], list[str]]:
+        """verify 的 stdout 與 stderr 各行；它不改變服務，也不改變 logs/ 之外的檔案。"""
+        before = workspace_state(self.name), service_pids(self.name)
+        exit_status, out, err = risu("verify", *self.host)
+        assert exit_status == code, out + err
+        assert (workspace_state(self.name), service_pids(self.name)) == before
+        return out.splitlines(), err.splitlines()
+
+    def chats(self) -> list[dict]:
+        """引擎收到的、帶有效 Key 的對話請求。"""
+        return [event for event in events(self.name, "llama-server") if event["event"] == "chat"]
+
+    def streams(self) -> int:
+        """引擎收到的串流請求數。"""
+        return sum(chat["stream"] for chat in self.chats())
 
     def command(self, name: str) -> str:
         """status 應該給出的指令。"""
@@ -69,6 +91,8 @@ def test_status_tells_a_partly_running_deployment_from_a_stopped_one(new_host, c
         f"Gateway：PID {gateway}，port 18081",
         f"重新啟動：{host.command('restart')}",
     ]
+    # verify 指出程序檢查，不做模型與回覆檢查。
+    assert host.verify() == (["程序檢查沒有通過：推論引擎沒有在執行。"], ["[ERROR] 程序檢查沒有通過。"])
 
     # 保存的模型檔不完好：不給 restart，改給停止與重新載入。
     in_host(host.name, "touch", "-d", "2001-02-03 04:05:06", _WEIGHTS)
@@ -108,10 +132,87 @@ def test_status_names_every_setting_in_which_the_running_model_differs_from_the_
         *host.services(),
         f"載入已保存的設定：{host.command('restart')}",
     ]
+    # verify 指出模型檢查，不做回覆檢查。
+    sent = len(host.chats())
+    out, err = host.verify()
+    assert out == [
+        "模型檢查沒有通過：名稱：已保存 class-llm；執行中 course",
+        f"模型檢查沒有通過：模型：已保存 {_WEIGHTS}；執行中 {other}",
+        "模型檢查沒有通過：context：已保存 8192；執行中 4096",
+        "模型檢查沒有通過：parallel：已保存 2；執行中 3",
+    ], err
+    assert err == ["[ERROR] 模型檢查沒有通過。"]
+    assert len(host.chats()) == sent
 
 
 def test_status_says_a_service_that_does_not_answer_apart_from_one_that_answers_an_error(new_host, client_key):
     host = _Deployment(new_host, client_key)
+    assert host.streams() == 0  # deploy 的結尾不送串流請求
+
+    # verify 的回覆檢查：回了 HTTP 200 不算通過，要有回答的文字。
+    def reply_failed(reason: str) -> None:
+        out, err = host.verify()
+        assert out == [f"回覆檢查沒有通過：{reason}"], err
+        assert err == [_PROGRESS, "[ERROR] 回覆檢查沒有通過。"]
+
+    assert host.verify(0) == ([_PASSED], [
+        _PROGRESS,
+        "Chat Completion 最終文字回覆驗證通過。",
+        "SSE 串流事件與結束訊號驗證通過；公開入口仍需從學生端確認即時送達。",
+    ])
+    # Nginx 的稽核沒有通過只是警告：四項檢查通過時仍以 0 結束。這台主機沒有 Nginx，稽核過不了。
+    config = f"{_APP}/config.json"
+    kept = in_host(host.name, "cat", config)
+    in_host(host.name, "sed", "-i", 's/"gateway_kind": "caddy"/"gateway_kind": "nginx"/', config)
+    out, err = host.verify(0)
+    assert out == [_PASSED] and err[-1].startswith("警告：沒有確認 Nginx 的安全稽核："), (out, err)
+    in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", config, input=kept)
+    for message, reason in (
+        ({"content": ""}, "模型的回覆是空的。"),
+        ({"content": None, "reasoning_content": "想一想"},
+         "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。"),
+        ({"content": " ", "reasoning": "想一想"}, "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。"),
+    ):
+        set_behaviour(host.name, "reply-text", json.dumps({"choices": [{"message": message}]}))
+        reply_failed(reason)
+    set_behaviour(host.name, "reply-text", '{"choices": []}')
+    reply_failed("看不懂模型的回覆。")
+    clear_behaviour(host.name, "reply-text")
+    set_behaviour(host.name, "reply-status", "500")
+    reply_failed("對話請求得到 HTTP 500。")
+    # HTTP 400 時去掉要求不推理的欄位再送一次，以第二次的回應判斷。
+    set_behaviour(host.name, "reply-status", "400")
+    sent = len(host.chats())
+    reply_failed("對話請求得到 HTTP 400。")
+    assert len(host.chats()) == sent + 2
+    clear_behaviour(host.name, "reply-status")
+
+    # switch 的結尾用同一組檢查：沒有通過就說出是哪一項，恢復原本的 Deployment。
+    in_host(host.name, "sh", "-c", 'mkdir -p "${2%/*}" && mv "$1" "$2"', "sh", _ENGINE, _MOVED)
+    install(host.name, _ENGINE, _SMALLER_CONTEXT.format(4096))
+    config = in_host(host.name, "cat", f"{_APP}/config.json")
+    streams = host.streams()
+    code, out, err = risu("switch", *host.host, "--model-path", _WEIGHTS, "--context", "4096")
+    lines = err.splitlines()
+    assert code == 1, out + err
+    for line in ("模型檢查沒有通過：context：這次要求 4096；執行中 2048", "[ERROR] 模型檢查沒有通過。", "原服務狀態已恢復。"):
+        assert line in lines, err
+    assert not any(line.startswith("恢復原本的設定後") for line in lines), err
+    assert in_host(host.name, "cat", f"{_APP}/config.json") == config
+    assert host.status()[0] == "正在執行：程序、模型與 Key 的檢查都通過。"
+
+    # restart 比對的是保存的設定；恢復原本的設定之後沒有通過的另外標明。
+    install(host.name, _ENGINE, _SMALLER_CONTEXT.format(8192))
+    code, out, err = risu("restart", *host.host)
+    lines = err.splitlines()
+    assert code == 1, out + err
+    reason = "模型檢查沒有通過：context：已保存 8192；執行中 2048"
+    for line in (reason, f"恢復原本的設定後，{reason}", "服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。"):
+        assert line in lines, err
+    in_host(host.name, "mv", "-f", _MOVED, _ENGINE)
+    host.run("restart")
+    assert host.streams() == streams  # switch 與 restart 的結尾不送串流請求
+
     again = [f"稍後再看一次：{host.command('status')}", f"一直這樣時重新啟動：{host.command('restart')}"]
     facts = [_SAVED, *host.services()]
 
@@ -211,6 +312,10 @@ def test_status_says_a_gateway_that_does_not_check_the_key_and_only_says_to_stop
         "Gateway 沒有檢查 API Key：帶錯誤 Key 的對話請求得到 HTTP 200，不是 401。",
         *facts, f"載入的設定：名稱 class-llm，模型 {_WEIGHTS}，context 8192，parallel 2", *host.services(), stop,
     ]
+    assert host.verify() == (
+        ["Key 檢查沒有通過：Gateway 沒有檢查 API Key：帶錯誤 Key 的對話請求得到 HTTP 200，不是 401。", stop],
+        ["[ERROR] Key 檢查沒有通過。"],
+    )
 
     # 引擎不在，Gateway 連沒帶 Key 的請求都回 200。
     host.kill_the_engine()
@@ -222,6 +327,14 @@ def test_status_says_a_gateway_that_does_not_check_the_key_and_only_says_to_stop
         "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
         *facts, f"Gateway：PID {gateway}，port 18081", stop,
     ]
+    assert host.verify() == (
+        [
+            "程序檢查沒有通過：推論引擎沒有在執行。",
+            "Key 檢查沒有通過：Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
+            stop,
+        ],
+        ["[ERROR] 程序檢查、Key 檢查沒有通過。"],
+    )
 
 
 def test_status_reports_an_unusable_key_file_once_and_changes_nothing(new_host, client_key):
@@ -238,6 +351,17 @@ def test_status_reports_an_unusable_key_file_once_and_changes_nothing(new_host, 
     restart = f"重新啟動：{host.command('restart')}"
     assert told == ["Key 檢查沒有通過：", *reasons, _SAVED, *host.services(), restart]
     assert shows_no_key("\n".join(told), key)
+    # verify 也只說一次，不做回覆檢查。
+    sent = len(host.chats())
+    out, err = host.verify()
+    assert out == [
+        f"模型檢查沒有通過：{reasons[0]}",
+        f"Key 檢查沒有通過：{reasons[1]}",
+        restart,
+    ], err
+    assert err == ["[ERROR] 模型檢查、Key 檢查沒有通過。"]
+    assert shows_no_key("\n".join(out + err), key)
+    assert len(host.chats()) == sent
 
     # Gateway 又沒有檢查 Key 時，只給停止指令。
     replace_gateway(host.name, "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n")
@@ -247,6 +371,14 @@ def test_status_reports_an_unusable_key_file_once_and_changes_nothing(new_host, 
         "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
         _SAVED, *host.services(), f"先停止服務：{host.command('stop')}",
     ]
+    out, err = host.verify()
+    assert out == [
+        f"模型檢查沒有通過：{reasons[0]}",
+        f"Key 檢查沒有通過：{reasons[1]}",
+        "Key 檢查沒有通過：Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
+        f"先停止服務：{host.command('stop')}",
+    ], err
+    assert shows_no_key("\n".join(out + err), key)
 
 
 def test_status_says_which_part_of_the_key_check_failed(new_host, client_key):
@@ -259,14 +391,19 @@ def test_status_says_which_part_of_the_key_check_failed(new_host, client_key):
     def failed(*reasons: str) -> list[str]:
         return ["Key 檢查沒有通過：", *reasons, _SAVED, loaded, *host.services(), restart]
 
+    def verify_says(reason: str) -> None:
+        assert host.verify() == ([f"Key 檢查沒有通過：{reason}"], ["[ERROR] Key 檢查沒有通過。"])
+
     # Gateway 對 API 以外的路徑回 200。
     assert own.count('respond "Not Found" 404') == 1
     replace_gateway(host.name, own.replace('respond "Not Found" 404', 'respond "Found" 200'))
     assert host.status() == failed("/ 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。")
+    verify_says("/ 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。")
     replace_gateway(host.name, own)
 
     set_behaviour(host.name, "accept-any-key")
     assert host.status() == failed("推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。")
+    verify_says("推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。")
     clear_behaviour(host.name, "accept-any-key")
 
     # Key 檔換成另一把可用的 Key，執行中的服務仍是原來的。
@@ -277,3 +414,10 @@ def test_status_says_which_part_of_the_key_check_failed(new_host, client_key):
         "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。",
         _SAVED, *host.services(), restart,
     ]
+    assert host.verify() == (
+        [
+            "模型檢查沒有通過：推論引擎不接受 API Key 檔現在的 Key（HTTP 401），無法得知載入的模型。",
+            "Key 檢查沒有通過：帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。",
+        ],
+        ["[ERROR] 模型檢查、Key 檢查沒有通過。"],
+    )
