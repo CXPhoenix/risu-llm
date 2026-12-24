@@ -182,3 +182,36 @@ entries differ from the plan above, they apply. Goal, criteria, number of contai
 - **Tests.** Row 4 also expects both commands for the HTTP error. Row 10 also expects `--engine vllm` in a printed `risu switch` when the
   command was given without `--engine`. Row 14 also has a saved `test_tokens` of 1024 (must turn it red: an old value counts as a
   difference). The helper that replaces the Gateway lives in `probes.py`.
+
+### 2026-12-25 — comparison with `main` after T-0010
+
+`main` d1e645c was merged into the branch without a conflict. **Goal, criteria, order of the conclusions and number of new containers
+are unchanged; no premise of the plan has failed.** T-0010 delivered what the plan takes from it. Adjustments, proposed to the master
+under the user's advance acceptance of 2026-12-24:
+
+1. The CLI keeps results of several kinds in one list. The message about different settings uses only the differences in it.
+2. If the engine does not answer or answers with an error, and the saved files are not intact, the commands of AC-59 contain
+   `risu stop`. They are introduced as the step for a state that lasts, after `risu status` again, so that a busy service is not
+   stopped at once.
+3. For leftover services `status` keeps the line about a Deployment of the other engine family.
+4. The Gateway that a test of T-0010 starts for itself becomes the shared helper in `probes.py`, and that test uses it.
+5. Three tests read the saved settings "until T-0012". Converted to a refused `deploy`, whose message shows the saved source and
+   whether the recorded files match: `test_deployment.py` (three engines) and `test_one_operation.py`. Not converted:
+   `test_right_deployment.py`, because it proves that existing lines of the settings file stay as they are; its comment says so.
+6. More messages of `verify` in `test_own_processes.py` change than the plan named. That no key reaches a foreign process stays
+   asserted.
+
+**Checked against what the review of T-0010 found.** Whether the saved model is intact is asked only through the function of T-0010,
+also for settings without a record of the files. Commands that make things worse when pasted: adjustment 2. An engine that was not
+restarted and cannot start again is left alone by the rule of T-0010. Only the family and the ports are passed to another program;
+the path that an engine reports is shown and never part of a command; keys and tokens are hidden in every reported value.
+
+**Known limits, added.**
+
+- The Gateway does not check keys and the saved files are not intact: `status` names `risu stop`, as AC-35 says. A `restart` after it
+  is refused and says what to do.
+- If the running model differs from the saved one, a `deploy` with equal settings stops it and loads the saved model (see above). If
+  that model does not load, no service is left. T-0016 changes this.
+
+**Four parts,** each with its tests first: the conclusions and the wording in the CLI (row 1); `status` (rows 2, 3, 4, 6 to 9, 11 to
+13, 15, 17); `verify` and the end of the operations (rows 3 to 9, 14, 16); vLLM, the converted tests and the documents (row 10).
