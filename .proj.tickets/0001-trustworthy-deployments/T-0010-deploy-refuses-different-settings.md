@@ -187,9 +187,10 @@ Decided by the master under the user's advance acceptance of 2026-12-24, after a
 
 ### 2026-12-24 — stage 5, coverage report table
 
-Commit ec3308e, clean tree, Linux: `uv run pytest -n 2 --cov=risu --cov-report=term-missing` with the 18 test files that this
-ticket affects: 248 passed, exit 0. The full run is the final gate. Left out until then: `test_prepare.py`, `test_transport.py`,
-`test_exec_record.py`, `test_coverage.py`. `classic` and `basalt` below are the two functions of `test_different_settings.py`.
+Updated after stage 6. Commit 2c67aba, clean tree, Linux: `uv run pytest -n 0 --cov=risu --cov-report=term-missing` with the
+18 test files that this ticket affects: 258 passed, exit 0 (248 at ec3308e, before the reviews). Windows, one process, 15 files at
+b916eed, the same product code except for one comment: 119 passed. The full run is the final gate. Left out until then:
+`test_prepare.py`, `test_transport.py`, `test_exec_record.py`, `test_coverage.py`. `classic` and `basalt` below are the two functions of `test_different_settings.py`.
 
 | Seam | Tests | Measured coverage | Acceptance criterion | Uncovered, and why |
 |---|---|---|---|---|
@@ -204,7 +205,7 @@ ticket affects: 248 passed, exit 0. The full run is the final gate. Left out unt
 | v0.1.0 (row 12) | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 engines | as above | AC-06; last criterion | A v0.1.0 Deployment of a model on the Remote Host |
 | Record of the model files (row 13) | `classic` | as above | "Settled" | none |
 
-Missed lines: `cli.py` 61-62, 164, 172, 409, 527-528, 560, 567, 577, 585; `deploy.py` 88, 116, 120, 126, 135, 190, 428;
+Missed lines: `cli.py` 61-62, 164, 172, 417, 535-536, 568, 575, 585, 593; `deploy.py` 88, 124, 128, 134, 143, 196, 434;
 `transport.py` 102, 107, 116, 164, 168. None was added by this ticket.
 
 Slices were seen to fail before their code was written. These assertions passed at once, because earlier slices or `main` had
@@ -262,3 +263,19 @@ One fresh read-only reviewer read 32790c0..b916eed: nothing high; one medium fin
 | An engine that ends or hangs during such a recovery; both model files unreadable; a saved link that leads elsewhere; one check of the files | Known limits |
 | The word "changed" in the line that names `stop` after the file came back | Kept: approved text, and the first line sends the Operator to the new message |
 | Known limits that described more than guaranteed behaviour | Reworded |
+
+### 2026-12-25 — stage 8, end-to-end
+
+Surface: the installed `risu` command on Windows, at 2c67aba, against one local sshd container for each Inference Engine. The engines
+and the model hub are stand-ins; no real Remote Host and no real engine was used here. A temporary script outside the repository
+drove it: 3 passed, exit 0.
+
+| Step | llama.cpp | vLLM | Basalt |
+|---|---|---|---|
+| `deploy` without a model on an empty host | exit 1, asks for a model | the same | the same |
+| First `deploy --name course`, then the same `deploy` without the name | exit 0 both times; the engine process stays | the same | exit 0 both times; the services restart (until T-0017) |
+| `deploy --context 4096` | exit 1; files, permissions and processes unchanged; one difference listed | the same | the same |
+| The printed `switch`, pasted into PowerShell as it is | exit 0; key and name stay | the same | the same |
+| The refused `deploy` again, `status`, `verify` | exit 0 | exit 0 | exit 0 |
+| `deploy` with a local model file, then the printed `switch` pasted | exit 1, then exit 0 and the local file is loaded | not run | as for llama.cpp |
+| The same `deploy` while that file is gone, and after it came back | exit 1, says to bring the file back first; then exit 0 | not run | as for llama.cpp |
