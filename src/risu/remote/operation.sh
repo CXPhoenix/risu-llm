@@ -24,6 +24,15 @@ risu_report_busy() {
     printf '\n'
 }
 
+# 回報一個事實：risu_fact <名稱> <值>…。值裡的 tab、CR、LF 換成空白，欄位才不會錯位。
+risu_fact() {
+    local value
+    printf 'RISU-FACT\t%s' "$1"
+    shift
+    for value; do printf '\t%s' "${value//[$'\t\r\n']/ }"; done
+    printf '\n'
+}
+
 # 回報鎖檔（預設 operation.lock）那一行寫的操作；那一行是空的或看不懂時不帶值。
 risu_report_holder() {
     local line=''

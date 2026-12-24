@@ -118,6 +118,18 @@ load_key
 saved() { [[ -s "$SAVED" ]] && sed -n "s/^$1=//p" "$SAVED" | head -n 1 || true; }
 S_HOME="$(saved BASALT_HOME)"; S_MODEL="$(saved MODEL)"; S_NAME="$(saved NAME)"
 S_CTX="$(saved CTX)"; S_PORT="$(saved PORT)"; S_PRIVATE="$(saved PRIVATE)"
+S_REPO="$(saved REPO)"; S_FILE="$(saved FILE)"; S_COMMIT="$(saved COMMIT)"
+S_LOCATION="$(saved LOCATION)"; S_SIZE="$(saved SIZE)"; S_MTIME="$(saved MTIME)"
+S_SOURCE="$(saved SOURCE)"; S_REVISION="$(saved REVISION)"
+S_GUESSED=''
+# v0.1.0 的紀錄沒有來源：放在下載位置 models/<owner>--<repo>/ 的是下載的，其他是主機上的模型。
+if [[ -z "$S_SOURCE" ]]; then
+  S_GUESSED=1 S_SOURCE=local rest=${S_MODEL#"$APP/models/"}
+  dir=${rest%%/*}
+  if [[ "$S_MODEL" == "$APP/models/"* && "$rest" == */?* && "$dir" == ?*--?* ]]; then
+    S_SOURCE=huggingface S_REPO=${dir%%--*}/${dir#*--} S_FILE=${rest#*/}
+  fi
+fi
 
 # 讀不到一個仍然存在的程序的狀態是錯誤，不等於它已經結束。
 unreadable() { fail "讀不到程序 $1 的狀態；服務可能仍在執行，紀錄已保留。"; }
@@ -218,6 +230,116 @@ PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
 [[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
   || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
 check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
+[[ "$ACTION" != deploy ]] || risu_require_model basalt
+
+# ---------- 和已保存的設定比對 ----------
+# 解開連結後的位置；裡面的換行換成空白，保存的紀錄才是一行。
+resolved() {
+  local path
+  path="$(realpath -- "$1")" || return
+  printf '%s' "${path//$'\n'/ }"
+}
+
+# 保存的模型與執行檔現在的狀態，不改任何東西。MODEL_STATE 依序第一個符合的：missing、moved、changed、intact。
+saved_states() {
+  local facts
+  MODEL_STATE=missing
+  # 先看是不是一般檔案：讀 FIFO 會停住。
+  if [[ -f "$S_MODEL" ]] && head -c 1 -- "$S_MODEL" >/dev/null 2>&1 && facts="$(stat -L -c '%s %Y' -- "$S_MODEL")"; then
+    MODEL_STATE=intact
+    [[ -z "$S_SIZE" || -z "$S_MTIME" || "$facts" == "$S_SIZE $S_MTIME" ]] || MODEL_STATE=changed
+    # moved 只用在主機上的模型，而且要有記錄的位置；下載的模型只看要載入的那個檔。
+    [[ "$S_SOURCE" != local || -z "$S_LOCATION" || "$(resolved "$S_MODEL" 2>/dev/null)" == "$S_LOCATION" ]] || MODEL_STATE=moved
+  fi
+  EXECUTABLE_STATE=missing
+  [[ ! -f "$S_HOME/bin/basalt" || ! -x "$S_HOME/bin/basalt" || ! -f "$S_HOME/pyproject.toml" ]] \
+    || EXECUTABLE_STATE=intact
+}
+
+# 模型寫成 switch 的選項與值 <repo> <file> <revision> <path>，放進 OPTIONS；沒有的部分不寫。
+model_options() {
+  local flag
+  OPTIONS=()
+  for flag in --repo --file --revision --model-path; do
+    [[ -z "$1" ]] || OPTIONS+=("$flag" "$(shown "$1")")
+    shift
+  done
+}
+
+# 讓 switch 載入已保存模型的選項：下載的固定在當時的 commit。
+saved_model_options() {
+  if [[ -n "$S_COMMIT" ]]; then model_options "$S_REPO" "$S_FILE" "$S_COMMIT" ''
+  else model_options '' '' '' "$S_MODEL"; fi
+}
+
+# 回報保存的模型與執行檔的狀態，然後以 1 結束；OPTIONS 是給 switch 的已保存模型，模型是差異時是空的。
+refuse_different() {
+  local rc=0 running=running
+  saved_states
+  risu_services basalt || rc=$?
+  (( rc != 1 )) || running=stopped
+  risu_fact different "$MODEL_STATE" "$EXECUTABLE_STATE" "$running" "${OPTIONS[@]}"
+  exit 1
+}
+
+# 要求的路徑是不是保存的模型：和它是同一個檔，而且保存的模型完好。
+# 要求的路徑可能含有誤貼的 Key：只用內建的比較，不交給外部程序。
+same_path() {
+  [[ "$1" -ef "$S_MODEL" ]] || return
+  saved_states
+  [[ "$MODEL_STATE" == intact ]]
+}
+
+# difference <項目> <已保存> <這次要求>
+differs='' model_differs=''
+difference() {
+  risu_fact difference "$1" "$(shown "$2")" "$(shown "$3")"
+  differs=1
+  [[ "$1" != model ]] || model_differs=1
+}
+
+# 這次要求的和保存的不同時拒絕。只比這次有給的；不寫任何檔案。
+compare_saved() {
+  local same='' requested
+  case "${MODEL_SOURCE:-}" in
+    '') same=1 ;;
+    huggingface)
+      model_options "${MODEL_REPO:-}" "${MODEL_FILE:-}" "${HF_REVISION:-}" ''
+      if [[ "$S_SOURCE" == huggingface && "${MODEL_REPO:-}" == "$S_REPO" && "${MODEL_FILE:-}" == "$S_FILE" ]]; then
+        case "${HF_REVISION:-}" in ''|"$S_REVISION"|"$S_COMMIT") same=1 ;; esac
+        if [[ -z "$same" && -z "$S_REVISION$S_COMMIT" ]]; then
+          same=1
+          say '已保存的設定沒有記錄 revision，沒有比較這一項。'
+        fi
+      fi ;;
+    local)
+      model_options '' '' '' "${LOCAL_MODEL_PATH:-}"
+      # 來源不是記錄的（推導的）時，路徑通到保存的模型就算相同。
+      if [[ "$S_SOURCE" == local || -n "$S_GUESSED" ]] && same_path "${LOCAL_MODEL_PATH:-}"; then
+        same=1
+        local unrecorded=大小與時間
+        [[ -n "$S_LOCATION" ]] || unrecorded=位置、大小與時間
+        [[ -n "$S_SIZE" && -n "$S_MTIME" ]] || say "已保存的設定沒有記錄模型檔的$unrecorded，沒有比較這一項。"
+      fi ;;
+    *) fail 'MODEL_SOURCE 只接受 local 或 huggingface。' ;;
+  esac
+  if [[ -z "$same" ]]; then
+    requested="${OPTIONS[*]}"
+    if [[ "$S_SOURCE" == huggingface ]]; then model_options "$S_REPO" "$S_FILE" "$S_REVISION" ''
+    else model_options '' '' '' "$S_MODEL"; fi
+    difference model "${OPTIONS[*]}" "$requested"
+  fi
+  [[ -z "${MODEL_NAME:-}" || "$MODEL_NAME" == "$S_NAME" ]] || difference name "$S_NAME" "$MODEL_NAME"
+  [[ -z "${CTX_SIZE:-}" || "$CTX_SIZE" == "$S_CTX" ]] || difference context "$S_CTX" "$CTX_SIZE"
+  [[ -n "$differs" ]] || return 0
+  if [[ -n "$model_differs" ]]; then OPTIONS=(); else saved_model_options; fi
+  refuse_different
+}
+
+# 有保存設定的 deploy 用保存的模型。
+REUSED=''
+[[ "$ACTION" != deploy ]] || ! risu_saved basalt || REUSED=1
+[[ -z "$REUSED" ]] || compare_saved
 
 verify() {
   local private="$1" port="$2" name="$3" body reply
@@ -249,6 +371,11 @@ fi
 # ---------- deploy / switch / restart ----------
 require_key
 record_start
+# deploy 一律重啟服務：保存的模型或執行檔不能用就停在這裡。這個拒絕留下紀錄，在建立資料夾與任何安裝之前。
+if [[ -n "$REUSED" ]]; then
+  saved_states
+  [[ "$MODEL_STATE $EXECUTABLE_STATE" == 'intact intact' ]] || { saved_model_options; refuse_different; }
+fi
 # 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。
 mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}
 chmod 700 "$APP/secrets" "$APP/caddy"
@@ -360,6 +487,7 @@ trimmed() {
   v="${v#"${v%%[![:space:]]*}"}"
   printf '%s' "${v%"${v##*[![:space:]]}"}"
 }
+
 # 在 uv 的工具環境裡執行：token 從 stdin 讀，放進自己的環境，再換成 hf。uv 本身拿不到 token。
 HUB_LAUNCHER='import os, sys
 os.environ["HF_TOKEN"] = sys.stdin.read()
@@ -367,12 +495,13 @@ hf = os.path.join(os.path.dirname(sys.executable), "hf")
 os.execv(sys.executable, [sys.executable, hf, *sys.argv[1:]])'
 
 # 模型與設定。
-NAME="${MODEL_NAME:-$S_NAME}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
+NAME="${MODEL_NAME:-${S_NAME:-class-llm}}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
 MODEL="$S_MODEL"
-# 模型的來源；這次沒有給模型就沿用紀錄裡的，空值代表不知道。
-SOURCE="$(saved SOURCE)"; REPO="$(saved REPO)"; FILE="$(saved FILE)"
-REVISION="$(saved REVISION)"; COMMIT="$(saved COMMIT)"
-if [[ "$ACTION" != restart ]]; then
+# 模型的來源；這次沒有給模型就沿用紀錄裡的。
+SOURCE="$S_SOURCE"; REPO="$S_REPO"; FILE="$S_FILE"
+REVISION="$S_REVISION"; COMMIT="$S_COMMIT"
+# 有保存設定的 deploy 通過比對之後用保存的模型：不查詢、不下載。
+if [[ "$ACTION" != restart && -z "$REUSED" ]]; then
   case "${MODEL_SOURCE:-}" in
     local)
       MODEL="${LOCAL_MODEL_PATH:-}"
@@ -384,23 +513,31 @@ if [[ "$ACTION" != restart ]]; then
       [[ "${MODEL_FILE:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_./-]*\.basalt$ && "$MODEL_FILE" != *..* ]] \
         || fail 'MODEL_FILE 必須是倉庫內的 .basalt 檔名。'
       target="$APP/models/${MODEL_REPO//\//--}"
-      say "下載／檢查：$MODEL_REPO / $MODEL_FILE"
+      # 同一個倉庫與檔案而沒給 revision：沿用保存的，不換成 main。
+      wanted="${HF_REVISION:-}"
+      [[ -n "$wanted" || "$S_SOURCE" != huggingface || "$MODEL_REPO" != "$S_REPO" || "$MODEL_FILE" != "$S_FILE" ]] \
+        || wanted=$S_REVISION
+      wanted="${wanted:-main}"
       HUB_TOKEN="$(trimmed "${HF_TOKEN:-}")"
       [[ -n "$HUB_TOKEN" ]] || HUB_TOKEN="$(trimmed "${HUGGING_FACE_HUB_TOKEN:-}")"
+      say "下載／檢查：$MODEL_REPO / $MODEL_FILE"
       [[ ! "$HUB_TOKEN" =~ [[:space:][:cntrl:]] ]] || fail 'Hugging Face token 含有空白或控制字元，請重新設定。'
       if [[ -z "$HUB_TOKEN" ]]; then
         "$UV" tool run --from huggingface-hub hf download "$MODEL_REPO" "$MODEL_FILE" \
-          --revision "${HF_REVISION:-main}" --local-dir "$target" >&2 || fail '模型下載失敗。'
+          --revision "$wanted" --local-dir "$target" >&2 || fail '模型下載失敗。'
       else
         printf '%s' "$HUB_TOKEN" | "$UV" tool run --from huggingface-hub python -I -c "$HUB_LAUNCHER" \
-          download "$MODEL_REPO" "$MODEL_FILE" --revision "${HF_REVISION:-main}" --local-dir "$target" \
+          download "$MODEL_REPO" "$MODEL_FILE" --revision "$wanted" --local-dir "$target" \
           2>&1 | hide_keys >&2 || fail '模型下載失敗。'
       fi
       MODEL="$target/$MODEL_FILE"
-      SOURCE=huggingface REPO=$MODEL_REPO FILE=$MODEL_FILE REVISION=${HF_REVISION:-main} COMMIT=''
+      SOURCE=huggingface REPO=$MODEL_REPO FILE=$MODEL_FILE REVISION=$wanted COMMIT=''
       # hub 函式庫在下載的檔案旁記下 commit；讀不到不是錯誤。
       { IFS= read -r COMMIT < "$target/.cache/huggingface/download/$MODEL_FILE.metadata"; } 2>/dev/null || true
       [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || COMMIT=''
+      # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
+      [[ -z "$S_COMMIT" || "$wanted" != "$S_COMMIT" || "$REPO" != "$S_REPO" || "$FILE" != "$S_FILE" ]] \
+        || REVISION=$S_REVISION
       ;;
     '') [[ -n "$MODEL" ]] || fail '首次部署需要指定模型（--model-path，或 --repo 加 --file）。' ;;
     *) fail 'MODEL_SOURCE 只接受 local 或 huggingface。' ;;
@@ -410,15 +547,6 @@ fi
 [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$ ]] || fail 'MODEL_NAME 請用英數、點、底線、連字號，最多 80 字元。'
 [[ "$CTX" =~ ^[1-9][0-9]*$ ]] || fail 'CTX_SIZE 必須是正整數。'
 [[ "$MODEL" != *'"'* && "$MODEL" != *\\* && "$MODEL" != *$'\n'* ]] || fail '模型路徑不可含引號、反斜線或換行。'
-# v0.1.0 的紀錄沒有來源：放在下載位置 models/<owner>--<repo>/ 的是下載的，其他是主機上的模型。
-if [[ -z "$SOURCE" ]]; then
-  SOURCE=local rest=${MODEL#"$APP/models/"}
-  dir=${rest%%/*}
-  if [[ "$MODEL" == "$APP/models/"* && "$rest" == */?* && "$dir" == ?*--?* ]]; then
-    SOURCE=huggingface REPO=${dir%%--*}/${dir#*--} FILE=${rest#*/}
-  fi
-fi
-
 # 建立 Key 與寫設定用的是 Key 檔此刻的內容。
 load_key; require_key
 if [[ "$KEY_STATE" == absent ]]; then
@@ -501,7 +629,7 @@ printf '%s\n' "$API_KEY" > "$ENGINE_KEY.tmp" && mv -f "$ENGINE_KEY.tmp" "$ENGINE
   || fail "寫不出引擎要讀的 API Key 副本：$ENGINE_KEY。服務沒有停止。"
 
 # 解開連結後的位置，以及這次要載入的檔案的大小與修改時間。
-LOCATION="$(realpath -- "$MODEL")"
+LOCATION="$(resolved "$MODEL")"
 facts="$(stat -L -c '%s %Y' -- "$MODEL")"
 printf 'BASALT_HOME=%s\nMODEL=%s\nNAME=%s\nCTX=%s\nPORT=%s\nPRIVATE=%s\n' \
   "$HOME_DIR" "$MODEL" "$NAME" "$CTX" "$PORT" "$PRIVATE" > "$SAVED.tmp"

@@ -9,7 +9,7 @@ import pytest
 from deploy_host import vllm_wheels
 from exec_record import snapshot
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, pids_named,
+    ENGINE_PORT, GATEWAY_PORT, events, gateway_status, in_host, listening_ports, loaded_model, pids_named,
     shows_no_key,
 )
 from risu_cli import command_words, risu, ssh_options
@@ -107,6 +107,11 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     assert (code, out.strip()) == (0, key), err
 
     source = ["--engine", engine, "--repo", repo] + (["--file", file] if file else [])
+
+    def file_requests() -> int:
+        return sum(event["event"] == "file" for event in events(container, "hub"))
+
+    asked = file_requests()
     follow_the_key_hint(run("deploy", *source, env={"HF_TOKEN": _TOKENS[1]}), "--engine", engine)
     services_without_tokens()
 
@@ -118,6 +123,15 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     follow_the_key_hint(run("restart"))
     services_without_tokens()
     assert gateway_status(container, "/v1/models", key) == "200"
+    if engine == "basalt":
+        # v0.1.0 的紀錄沒有 revision：給了也沒得比，照常完成。
+        output = run("deploy", *source, "--revision", "main")
+        assert "已保存的設定沒有記錄 revision，沒有比較這一項。" in output.splitlines(), output
+    # main 已經移到新版，同樣的 deploy 之後載入的仍是舊版的內容，也沒有向下載站取檔案。
+    _, path = loaded_model(container, engine, key)
+    loaded = f"{path}/{weights}" if weights else path
+    assert in_host(container, "cat", loaded) == models.REPOS[repo][models.OLDER][weights or file]
+    assert file_requests() == asked
 
     # 路徑裡含 Key（vLLM 再加內部金鑰）與 U+202E 的模型。路徑由 stdin 傳進容器。
     with_keys = f"/models/at-{'/'.join(secrets)}\u202e/{model}"

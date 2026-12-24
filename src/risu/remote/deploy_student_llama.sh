@@ -85,6 +85,18 @@ manager() { printf '%s' "$RISU_PYTHON" | python3 /dev/stdin "$@"; }
 if [[ "$ACTION" != key && "$ACTION" != status && "$ACTION" != stop ]]; then
   manager check
 fi
+# deploy 在建立任何東西之前：有保存的設定就和這次要求的比對，沒有就要指定模型。
+if [[ "$ACTION" == deploy ]]; then
+  if risu_saved classic; then
+    rc=0
+    risu_services classic || rc=$?
+    running=running
+    (( rc != 1 )) || running=stopped
+    manager compare "$running"
+  else
+    risu_require_model classic
+  fi
+fi
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
   manager check-key
 fi
@@ -100,6 +112,10 @@ if [[ "$ACTION" == stop ]]; then
   rm -f "$APP"/run/{nginx,caddy,llama,vllm}.json "$APP/secrets/engine-api-key.txt" || true
   echo '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
+fi
+# 保存的模型或執行檔不能用而拒絕的 deploy 也留下紀錄；在建立資料夾與任何安裝之前。
+if [[ "$ACTION" == deploy ]] && risu_saved classic; then
+  manager check-saved "$running"
 fi
 # 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then

@@ -25,7 +25,7 @@ def _size_and_time(container: str, path: str) -> list[int]:
     return [int(value) for value in in_host(container, "stat", "-L", "-c", "%s %Y", path).split()]
 
 
-# T-0010、T-0012 之後改經指令檢查。
+# T-0012 之後改經指令檢查。
 def _assert_saved_facts(container: str, engine: str, repo: str, file: str | None) -> None:
     """保存的來源、版本、大小與修改時間和主機上的檔案相符。"""
     if engine == "basalt":
@@ -43,7 +43,8 @@ def _assert_saved_facts(container: str, engine: str, repo: str, file: str | None
         folder, names = saved["path"], ("config.json", "tokenizer.json", "merges.txt", "model.safetensors")
     else:
         folder, names = posixpath.dirname(saved["path"]), (file,)
-    assert saved["model_files"] == {name: _size_and_time(container, f"{folder}/{name}") for name in names}
+    files = {name: _size_and_time(container, f"{folder}/{name}") for name in names}
+    assert saved["model_files"] == {"path": saved["path"], "files": files}
 
 
 @pytest.mark.parametrize(

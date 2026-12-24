@@ -89,6 +89,17 @@ def _stack(engine: str) -> _Stack:
     return _BASALT if engine == "basalt" else _CLASSIC
 
 
+def _trimmed(hf_token: str | None) -> str:
+    """貼上的 token 常帶空白或換行：移除 CR、LF 與頭尾空白。之後是空的就當作沒有給。"""
+    return (hf_token or "").replace("\r", "").replace("\n", "").strip()
+
+
+def hide_token(text: str, hf_token: str | None) -> str:
+    """把 text 裡的 token 換成 [REDACTED]。太短的 token 不找：一般的文字也會剛好含有它。"""
+    token = _trimmed(hf_token)
+    return text.replace(token, "[REDACTED]") if len(token) >= 8 else text
+
+
 def model_settings(
     *,
     engine: str = "llama.cpp",
@@ -109,11 +120,20 @@ def model_settings(
     腳本會沿用 Remote Host 上既有的設定。
     """
     _stack(engine)
+    token = _trimmed(hf_token)
+    # 貼錯欄位的 token 會被保存與顯示：連線之前拒絕。
+    for value, option in (
+        (model_path, "--model-path"), (repo, "--repo"), (file, "--file"), (revision, "--revision"), (name, "--name"),
+    ):
+        if value and hide_token(value, hf_token) != value:
+            raise ValueError(f"{option} 的值看起來含有 Hugging Face token")
     needs_file = engine != "vllm"
     if model_path and (repo or file):
         raise ValueError("--model-path 與 --repo/--file 只能擇一")
     if file and not repo:
         raise ValueError("--file 必須與 --repo 一起給")
+    if revision and not repo:
+        raise ValueError("--revision 必須與 --repo 一起給")
     if repo and needs_file and not file:
         raise ValueError(f"{engine} 從 Hugging Face 下載時，--repo 必須與 --file 一起給")
     if repo and not needs_file and file:
@@ -138,20 +158,24 @@ def model_settings(
             settings["MODEL_FILE"] = file
         if revision:
             settings["HF_REVISION"] = revision
-        # 貼上的 token 常帶空白或換行；移除 CR、LF 與頭尾空白之後是空的就當作沒有給。
-        token = (hf_token or "").replace("\r", "").replace("\n", "").strip()
         if token:
             settings["HF_TOKEN"] = token
-    if model_path or repo:
-        # 腳本在缺少名稱時會改向終端機詢問，而經 SSH 執行時沒有終端機。
-        settings["MODEL_NAME"] = name or "class-llm"
-    elif name:
+    if name:
         settings["MODEL_NAME"] = name
     if context is not None:
         settings["CTX_SIZE"] = str(context)
     if parallel is not None:
         settings["PARALLEL"] = str(parallel)
     return settings
+
+
+# 部署腳本讀成設定的變數。主機環境裡的同名變數不是這次要求的設定，執行之前移除。
+_SETTING_VARIABLES = (
+    "MODEL_SOURCE MODEL_REPO MODEL_FILE MODEL_NAME HF_REVISION LOCAL_MODEL_PATH VAULT_MODEL_PATH INFERENCE_ENGINE "
+    "CTX_SIZE PARALLEL PUBLIC_PORT PRIVATE_PORT GATEWAY_KIND GATEWAY_BIND OPENAI_BASE_URL CLASS_LLM_BASE_URL "
+    "N_GPU_LAYERS VLLM_KV_CACHE_GIB VLLM_GPU_MEMORY_UTILIZATION BODY_LIMIT_BYTES CONNECT_TIMEOUT_SECONDS "
+    "RESPONSE_TIMEOUT_SECONDS SHUTDOWN_GRACE_SECONDS SPEC_MODE DRAFT_MODEL_PATH DRAFT_LENGTH MMPROJ_PATH"
+)
 
 
 # 不是 root 時讀不到 /workspace，不能據此判斷主機上有沒有 Deployment。
@@ -180,7 +204,7 @@ def run_action(
     """在 Remote Host 上以指定動作執行部署腳本。engine 為 None 時自動判斷。"""
     if action not in ACTIONS:
         raise ValueError(f"不支援的動作：{action}")
-    lines = [ENV_PRELUDE, "set -euo pipefail"]
+    lines = [ENV_PRELUDE, "set -euo pipefail", f"unset {_SETTING_VARIABLES}"]
     for key, value in (settings or {}).items():
         lines.append(f"export {key}={shlex.quote(value)}")
     if (settings or {}).get("MODEL_SOURCE") == "huggingface":
@@ -273,7 +297,46 @@ class Unreadable:
     path: str
 
 
-Fact = Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning | Unreadable
+@dataclass(frozen=True)
+class NoModel:
+    """family 在 Remote Host 上沒有 Deployment，而這次 deploy 沒有指定模型；other 表示另一個家族有。"""
+
+    family: str
+    other: bool
+
+
+@dataclass(frozen=True)
+class Difference:
+    """這次要求的一項設定和已保存的不同。"""
+
+    setting: str
+    saved: str
+    requested: str
+
+
+@dataclass(frozen=True)
+class Different:
+    """deploy 因為這次要求的和已保存的對不上而被拒絕；哪幾項不同由之前的 Difference 回報。
+
+    model 是已保存的模型檔的狀態，executable 是已保存的推論引擎程式的狀態；
+    running 表示服務正在執行，或無法判斷。options 是主機給的已保存模型，寫成 switch 的選項與值；
+    模型是差異時沒有。
+    """
+
+    model: str
+    executable: str
+    running: bool
+    options: tuple[str, ...] = ()
+
+
+Fact = (
+    Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning | Unreadable
+    | NoModel | Difference | Different
+)
+
+
+# different 最後的已保存模型：只接受完整的一組選項。
+_SAVED_MODEL = ([], ["--model-path"], ["--repo", "--revision"], ["--repo", "--file", "--revision"])
 
 
 def parse_fact(line: str) -> tuple[str, Fact | None]:
@@ -284,7 +347,7 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
     before, marker, rest = line.rstrip("\r\n").partition(_FACT)
     values = rest.split("\t")
     # 安裝系統套件時多一個值。
-    packages = len(values) == 5 and values[4] == "packages"
+    packages = len(values) == 5 and values[0] == "busy" and values[4] == "packages"
     if packages:
         values.pop()
     if marker and values == ["busy"]:
@@ -301,12 +364,23 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
     extras = ([], ["other"], ["leftover"], ["other", "leftover"])
     if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in extras:
         return before, NoDeployment(values[1], "other" in values[2:], "leftover" in values[2:])
+    if marker and values[0] == "no-model" and values[1:2] in families and values[2:] in ([], ["other"]):
+        return before, NoModel(values[1], "other" in values[2:])
     if marker and values[0] == "unreadable" and values[1:] in families:
         return before, Unreadable((_BASALT if values[1] == _BASALT.family else _CLASSIC).settings_file)
     if marker and values == ["engine-needed"]:
         return before, EngineNeeded()
     if marker and values[0] == "other-running" and values[1:] in families:
         return before, OtherRunning(values[1])
+    if marker and len(values) == 4 and values[0] == "difference":
+        if values[1] in ("engine", "model", "name", "context", "parallel"):
+            return before, Difference(*values[1:])
+    if marker and len(values) >= 4 and values[0] == "different":
+        model, executable, service, *options = values[1:]
+        if model in ("missing", "moved", "changed", "intact") and executable in ("missing", "intact"):
+            names, given = options[0::2], options[1::2]
+            if service in ("running", "stopped") and names in _SAVED_MODEL and len(names) == len(given) and all(given):
+                return before, Different(model, executable, service == "running", tuple(options))
     return line, None
 
 

@@ -7,6 +7,7 @@ import sys
 from contextlib import closing
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
+from typing import NoReturn
 
 from risu import deploy
 from risu.preflight import ProtocolError, run_preflight
@@ -48,6 +49,7 @@ _ENGINE_CHECKS = {
 
 _FAMILIES = {"classic": "llama.cpp／vLLM", "basalt": "Basalt"}
 _MISSING = {"flock": "這台主機缺少 flock（套件 util-linux）", "lock": "這台主機的 /workspace 不支援檔案鎖"}
+_SETTINGS = {"engine": "引擎", "model": "模型", "name": "名稱", "context": "context", "parallel": "parallel"}
 # 貼到 shell 不需要引號的值。
 _PLAIN = re.compile(r"[A-Za-z0-9._/:@+=-]+")
 # 直的與彎的引號；PowerShell 把彎引號也當成引號。
@@ -68,8 +70,15 @@ def _add_host_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--known-hosts", help="known_hosts 檔（預設 ~/.ssh/known_hosts）")
 
 
+class _Parser(argparse.ArgumentParser):
+    """錯誤訊息會印出給錯的值；貼錯欄位的 Hugging Face token 不顯示。子指令沿用同一個類別。"""
+
+    def error(self, message: str) -> NoReturn:
+        super().error(deploy.hide_token(message, os.environ.get("HF_TOKEN")))
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="risu",
         description="RISU：經 SSH 在遠端主機上建立與維運 inference service。",
     )
@@ -95,7 +104,7 @@ def _parser() -> argparse.ArgumentParser:
         help="改成從原始碼建置（需要主機已有 nvcc，約十幾分鐘）；預設下載官方預先編譯版",
     )
 
-    for name, text in (("deploy", "部署模型並啟動服務"), ("switch", "更換已部署的模型")):
+    for name, text in (("deploy", "部署模型並啟動服務"), ("switch", "更換模型或設定（一定要指定模型）")):
         sub = commands.add_parser(name, help=text)
         _add_host_options(sub)
         sub.add_argument(
@@ -107,10 +116,12 @@ def _parser() -> argparse.ArgumentParser:
         )
         sub.add_argument("--repo", help="Hugging Face 倉庫（owner/repo）")
         sub.add_argument("--file", help="倉庫內的檔名（llama.cpp 的 .gguf、basalt 的 .basalt；vllm 不用）")
-        sub.add_argument("--revision", help="Hugging Face 的 branch、tag 或 commit（預設 main）")
-        sub.add_argument("--name", help="API 的模型名稱（預設 class-llm）")
-        sub.add_argument("--context", type=int, help="總 context tokens（首次部署預設 8192）")
-        sub.add_argument("--parallel", type=int, help="平行推論槽位（首次部署預設 2）")
+        sub.add_argument(
+            "--revision", help="Hugging Face 的 branch、tag 或 commit（預設 main；倉庫與檔案相同時沿用已保存的）"
+        )
+        sub.add_argument("--name", help="API 的模型名稱（首次部署預設 class-llm，之後沿用已保存的）")
+        sub.add_argument("--context", type=int, help="總 context tokens（首次部署預設 8192，之後沿用已保存的）")
+        sub.add_argument("--parallel", type=int, help="平行推論槽位（首次部署預設 2，之後沿用已保存的；basalt 不用）")
 
     for name, text in (
         ("status", "顯示服務狀態"),
@@ -143,12 +154,16 @@ def _transport(args: argparse.Namespace) -> SshTransport:
     )
 
 
-def _command(args: argparse.Namespace, name: str, engine: str | None = None, *options: str) -> str:
-    """訊息裡可以直接貼上的 risu 指令：同一組連線參數，engine 有值時加 --engine，再接 options。
+def _command(
+    args: argparse.Namespace, name: str, engine: str | None = None, *options: str, host: tuple[str, ...] = ()
+) -> str:
+    """訊息裡可以直接貼上的 risu 指令：同一組連線參數，engine 有值時加 --engine，再接 host 與 options。
 
     指令要排在那一行的最後。有值含引號時不組指令，改用一句話說明要執行什麼。
+    host 是主機給的選項與值；有不是安全字元的也一樣改用說明。
     """
-    chosen = [*(["--engine", engine] if engine else []), *options]
+    plain = all(map(_PLAIN.fullmatch, host))
+    chosen = [*(["--engine", engine] if engine else []), *map(clean_value, host), *options]
     words = [args.host]
     for flag, value in (("-p", args.port), ("-i", args.identity), ("--known-hosts", args.known_hosts)):
         if value is not None:
@@ -157,7 +172,7 @@ def _command(args: argparse.Namespace, name: str, engine: str | None = None, *op
                 value = value.replace("\\", "/")
             words += [flag, str(value)]
     words += chosen
-    if any(_QUOTES.search(word) for word in words):
+    if not plain or any(_QUOTES.search(word) for word in words):
         said = f"對同一台主機、用同樣的連線選項執行 risu 的 {name}"
         return f"{said}，加上 {' '.join(chosen)}" if chosen else said
     text = " ".join(["risu", name, *(word if _PLAIN.fullmatch(word) else f"'{word}'" for word in words)])
@@ -166,7 +181,119 @@ def _command(args: argparse.Namespace, name: str, engine: str | None = None, *op
     return text
 
 
-def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
+def _other_deployment(family: str) -> str:
+    """family 沒有 Deployment 而另一個家族有時多出的那一行。"""
+    option = "--engine basalt。" if family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
+    return f"\n這台主機有另一種部署，要操作它請加 {option}"
+
+
+def _given(args: argparse.Namespace, *names: str) -> list[str]:
+    """Operator 給了值的那幾個選項，寫成指令裡的字詞。"""
+    return [
+        word
+        for name in names
+        if (value := getattr(args, name)) is not None
+        for word in (f"--{name.replace('_', '-')}", str(value))
+    ]
+
+
+def _switch_command(
+    args: argparse.Namespace, engine: str, options: list[str], host: tuple[str, ...] = ()
+) -> str:
+    """`risu switch` 指令；有值不能放進指令時是文字說明。host 是主機給的已保存模型。"""
+    return _command(args, "switch", engine, *options, host=host)
+
+
+def _reload_steps(
+    args: argparse.Namespace,
+    engine: str,
+    model: str,
+    executable: str,
+    running: bool,
+    options: list[str],
+    host: tuple[str, ...],
+    same_path: bool,
+    verb: str = "重新載入模型",
+) -> list[str]:
+    """保存的模型與執行檔的狀態說明，要先做的 prepare 與 stop，最後一行一定是 switch 指令。
+
+    model 是 intact、changed、moved 或 missing，executable 是 intact 或 missing；options 是 Operator 的選項，
+    host 是主機給的已保存模型；same_path 表示指令用的是已保存的那個路徑。
+    """
+    lines = []
+    # 指令要用的正是讀不到的那個檔：檔案恢復之前不能照做。
+    restore_first = model == "missing" and same_path
+    if restore_first:
+        lines.append("從已保存的路徑讀不到模型檔。請先讓檔案恢復，再執行一次同樣的指令，照那時的說明做。")
+        if running:
+            lines.append("檔案恢復之前不要停止服務，否則啟動不回來。")
+        lines.append("檔案找不回來時，用 risu switch 重新指定模型（--model-path 或 --repo）。")
+    elif model == "missing":
+        lines.append("讀不到已保存的模型檔，switch 會重新下載它。" if host else "讀不到已保存的模型檔。")
+        if running:
+            lines.append("停止服務之後，要等 switch 完成才有服務，原本的模型啟動不回來。")
+    elif model != "intact":
+        said = {
+            "changed": "已保存的模型檔，大小或修改時間和載入時不同。",
+            "moved": "已保存的模型路徑現在通到別的位置。",
+        }[model]
+        lines.append(said + ("switch 會載入這個路徑現在的檔案。" if same_path else ""))
+    if executable == "missing":
+        gone = "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個"
+        if engine == "basalt":
+            lines.append(f"{gone}，沒有安裝時會下載官方版。")
+        else:
+            lines += [f"{gone}。", f"沒有安裝的話先執行：{_command(args, 'prepare', engine)}"]
+    if running and (model, executable) != ("intact", "intact"):
+        stop = "檔案恢復後仍說模型檔變了時，才停止服務" if restore_first else "先停止服務"
+        lines.append(f"{stop}：{_command(args, 'stop', engine)}")
+    if restore_first:
+        verb = f"檔案恢復後，{verb}"
+    lines.append(f"{verb}：{_switch_command(args, engine, options, host=host)}")
+    return lines
+
+
+def _different(
+    args: argparse.Namespace, fact: deploy.Different, differences: list[deploy.Difference]
+) -> str:
+    """這次要求的和已保存的對不上時的說明，最後是讓變更生效的 switch 指令。"""
+    lines = ["這次要求的設定和已保存的相同，但要啟動推論引擎，而它需要的檔案和載入時不同，或不在。"]
+    if differences:
+        lines = ["這次要求的設定和已保存的不同："]
+    lines += [
+        f"  {_SETTINGS[item.setting]}：已保存 {clean_value(item.saved)}；這次要求 {clean_value(item.requested)}"
+        for item in differences
+    ]
+    saved = next((item.saved for item in differences if item.setting == "engine"), None)
+    if saved is not None and not (args.model_path or args.repo):
+        lines.append(
+            f"要沿用已保存的部署，加上 --engine {clean_value(saved)} 再執行一次；"
+            f"要換成 {args.engine}，請用 --model-path 或 --repo 指定它的模型。"
+        )
+        return "\n".join(lines)
+    # 下面的 switch 指令會用 --model-path 指向已保存的那個路徑。
+    same_path = fact.options[:1] == ("--model-path",) or any(
+        item.setting == "model" and item.saved == item.requested for item in differences
+    )
+    changed = {item.setting for item in differences}
+    options = [] if fact.options else _given(args, "model_path", "repo", "file", "revision")
+    options += _given(args, *(name for name in ("name", "context", "parallel") if name in changed))
+    verb = "執行這個變更" if differences else "重新載入模型"
+    lines += _reload_steps(
+        args, args.engine, fact.model, fact.executable, fact.running, options, fact.options, same_path, verb
+    )
+    # 指令裡不可放 API Key。
+    if any("[REDACTED]" in item.requested for item in differences):
+        lines[-1] = (
+            "這次要求的值含有 API Key，所以不顯示指令。"
+            "要執行這個變更，請對同一台主機、用同樣的連線選項執行 risu switch，加上這次 deploy 的選項。"
+        )
+    return "\n".join(lines)
+
+
+def _report_fact(
+    args: argparse.Namespace, fact: deploy.Fact, results: list[deploy.Difference] | None = None
+) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
     # status 的拒絕和其他指令一樣寫到 stderr。
@@ -174,6 +301,14 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
     stream = sys.stderr if isinstance(fact, on_stderr) else sys.stdout
     if isinstance(fact, deploy.EngineNeeded):
         report = refusal = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
+    elif isinstance(fact, deploy.NoModel):
+        first = f"{_FAMILIES[fact.family]} 尚未完成首次部署" if fact.other else "這台主機還沒有部署"
+        refusal = f"{first}，首次 deploy 要指定模型：--model-path，或 --repo（llama.cpp 與 basalt 另加 --file）。"
+        if fact.other:
+            refusal += _other_deployment(fact.family)
+        report = refusal
+    elif isinstance(fact, deploy.Different):
+        report = refusal = _different(args, fact, results or [])
     elif isinstance(fact, deploy.OtherRunning):
         engine = "basalt" if fact.family == "basalt" else "llama.cpp"
         refusal = f"{_FAMILIES[fact.family]} 的服務正在這台主機上執行。先停止它：{_command(args, 'stop', engine)}"
@@ -201,8 +336,7 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
             engine = "basalt" if fact.family == "basalt" else "llama.cpp"
             refusal += f"\n這種部署還有 RISU 啟動的服務在執行。停止它們：{_command(args, 'stop', engine)}"
         if fact.other:
-            option = "--engine basalt。" if fact.family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
-            refusal += f"\n這台主機有另一種部署，要操作它請加 {option}"
+            refusal += _other_deployment(fact.family)
         report = refusal
     elif isinstance(fact, deploy.Missing):
         report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"
@@ -232,21 +366,21 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
 
 
 class _Stream:
-    """即時轉印遠端輸出，並記住是否被拒絕、是否出現過腳本向終端機發問的錯誤。
+    """即時轉印遠端輸出，並記住是否被拒絕。
+
+    只說明原因的事實收在 results，之後有拒絕就和它一起印。
 
     stdout 逐行處理，腳本回報事實的行才不會原樣印出。
     """
 
     def __init__(self, args: argparse.Namespace) -> None:
-        self.asked_terminal = False
         self.refused = False
+        self.results: list[deploy.Difference] = []
         self._args = args
         self._line = ""  # stdout 還沒收到換行的部分
         self._cleaners = {"stdout": TextCleaner(), "stderr": TextCleaner()}
 
     def __call__(self, name: str, text: str) -> None:
-        if "/dev/tty" in text:
-            self.asked_terminal = True
         if name == "stderr":
             self._print(name, text)
             return
@@ -255,10 +389,10 @@ class _Stream:
             self._stdout(line + "\n")
 
     def close(self) -> None:
-        """處理 stdout 最後沒有換行的部分。"""
+        """處理 stdout 最後沒有換行的部分：沒有收到換行的行不解讀成事實。"""
         rest, self._line = self._line, ""
         if rest:
-            self._stdout(rest)
+            self._print("stdout", rest)
 
     def _stdout(self, line: str) -> None:
         before, fact = deploy.parse_fact(line)
@@ -269,8 +403,11 @@ class _Stream:
         before = self._cleaners["stdout"].clean(before + "\n")
         if before.strip():
             sys.stdout.write(before)
+        if isinstance(fact, deploy.Difference):
+            self.results.append(fact)
+            return
         self.refused = self._args.command != "status"
-        _report_fact(self._args, fact)
+        _report_fact(self._args, fact, self.results)
 
     def _print(self, name: str, text: str) -> None:
         target = sys.stderr if name == "stderr" else sys.stdout
@@ -323,11 +460,6 @@ def _deploy(args: argparse.Namespace) -> int:
         return EXIT_FAILED
     if result.exit_status != 0:
         print(f"\n{args.command} 沒有完成（遠端腳本以 {result.exit_status} 結束）。", file=sys.stderr)
-        if stream.asked_terminal:
-            print(
-                "遠端腳本缺少模型設定。請加上 --model-path，或 --repo（llama.cpp 與 basalt 另加 --file）。",
-                file=sys.stderr,
-            )
         return EXIT_FAILED
     print(
         f"\n完成。要顯示 API Key：{_command(args, 'key', args.engine)}"
@@ -374,7 +506,8 @@ def _key(args: argparse.Namespace) -> int:
         # 被拒絕時腳本在 stdout 回報事實。
         for line in result.stdout.splitlines():
             _, fact = deploy.parse_fact(line)
-            if fact:
+            # difference 只是拒絕的一部分，單獨出現時沒有要印的東西。
+            if fact and not isinstance(fact, deploy.Difference):
                 _report_fact(args, fact)
         return EXIT_FAILED
     sys.stdout.write(clean_text(result.stdout))
