@@ -2,7 +2,7 @@
 id: T-0010
 title: "`deploy` refuses different settings and prints the `switch` command"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0009]
 ---
 
@@ -323,3 +323,16 @@ A short test on a rented machine, run by the master at 8369b25 (Ubuntu 22.04, RT
 and a first `deploy` of vLLM, all passed. The changes made after 8369b25 were not run on a real machine.
 
 READY TO MERGE at ed9fd05c1977af8b0d29a9853eafb4e728814b4d
+
+### 2026-12-25 — merged
+
+Checked on a rented machine with an RTX 5090 (Ubuntu 22.04) with the product of 8369b25: Basalt v0.10.0 and llama.cpp as Deployments of
+v0.1.0 from PyPI that were then upgraded, and vLLM 0.24.0 as a first `deploy`, each with a Gemma 4 model. Seen with each engine: no
+model named; equal settings again; other settings refused with the host unchanged; the printed `switch` run as printed;
+the token of a run inside an option; a model behind a link that disappears and comes back; `deploy` after `stop`; the key
+unchanged; nothing left after `stop`. 148 checks passed. One counted as failed because the check itself gave a path without the
+ending that llama.cpp needs; it was repeated and passed. The corrections after 8369b25 were checked in containers only.
+
+Merged into the local `main` at 4a902a3 with `--no-ff`; not pushed. The user authorised local merges for T-0010 to T-0019 on the condition of a
+review against the global context, a committee of several models and a complete test run. All three members agreed, one after
+corrections of the code. The code and tests on `main` equal the gated commit ed9fd05 (274 tests on Linux, 180 on Windows), so the suite was not run again.
