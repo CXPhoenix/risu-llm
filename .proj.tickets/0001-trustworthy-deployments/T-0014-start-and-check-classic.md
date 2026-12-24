@@ -2,7 +2,7 @@
 id: T-0014
 title: "Start and check, `restart` and the first `deploy`: llama.cpp and vLLM"
 epic: 0001-trustworthy-deployments
-status: todo
+status: processing
 blocked_by: [T-0003, T-0008, T-0012]
 ---
 
@@ -100,3 +100,93 @@ criterion and no dependency changed.
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
 criterion and no dependency changed.
+
+### 2026-12-24 — plan and test plan table approved
+
+Decided by the master under the user's advance acceptance of 2026-12-24, after a check by an independent challenger
+("approve after changes"); the changes are included. Scope and criteria do not change. No code is written before T-0010,
+T-0012, T-0011 and T-0013 are merged and the plan has been compared with `main` again. The plan was written from reading the
+code at d239a5a; nothing was run.
+
+**Order of the steps.** Until step 8 no service of a saved Deployment is stopped, except after an open Gateway.
+
+| # | Step | `restart` | first `deploy` |
+|---|---|---|---|
+| 1 | Refusals of AC-67 | yes | yes |
+| 2 | Look for an open Gateway; if found, stop everything, then record the operation | yes | no, there is no Deployment of its own |
+| 3 | Key file usable | yes | if it exists |
+| 4 | Saved model and executable intact (comparison of T-0010) | yes | – |
+| 5 | Record the operation | yes | yes |
+| 6 | Stop leftover services (AC-41) | – | yes |
+| 7 | Install tools, download | – | yes |
+| 8 | Executable runs and lists a GPU (vLLM: accepts the options), new Gateway configuration validated beside the current one | saved executable only | yes |
+| 9 | Stop the old services | yes | yes |
+| 10 | Start the Inference Engine, wait until it has loaded | yes | yes |
+| 11 | Process and model check | yes | yes |
+| 12 | Reply check at the Inference Engine's own port | a failure is remembered | yes |
+| 13 | Start the Gateway, 20 seconds at most | yes | yes |
+| 14 | Process check of both ports, key check | yes | yes |
+| 15 | Save the settings | only if step 12 passed | yes |
+
+`deploy` on an existing Deployment and `switch` use steps 10 to 14 too. After a failure they keep today's way back until T-0016
+and T-0018.
+
+**End states.** The first error always decides the message, also when stopping fails afterwards.
+
+| Case | End state | Next step named |
+|---|---|---|
+| Open Gateway, before or after the change | all stopped, exit 1, the reason first | `risu restart`; first `deploy`: the same command again |
+| Any other failure from step 9 on, everything stopped | all stopped, exit 1 | the same |
+| Failure, and a service could not be ended | exit 1, says that services may still run and names them | `risu stop` |
+| An old service ended only at the second attempt | all stopped, exit 1 | `risu restart` |
+| `restart`, only the reply check fails | services kept, exit 1, warning | `risu verify` |
+| `restart`, settings cannot be written | services kept, exit 0, warning that the earlier record is still there | – |
+| First `deploy`, settings cannot be written | all stopped, exit 1 | the same command again |
+
+**Decisions.**
+
+1. A first `deploy` that finds leftover services with an open Gateway stops them (AC-41) and goes on.
+2. A `restart` whose reply check fails does not write the saved settings.
+3. A `restart` that passes all four checks but cannot write the settings exits 0 with a warning (AC-59).
+4. `restart` uses the saved executable. One that `prepare` installed later is used by the next `switch` to other settings; a
+   `switch` with equal settings does not restart.
+5. Whether services ran before is told from the processes. The sentence that old services are being stopped appears only then.
+6. After a failure the old services are asked to end once more; nothing is started, whatever the result.
+7. From T-0007: a Gateway that was started is stopped after any later failure, also when a foreign process appeared (V-05).
+   Messages in the middle of an operation do not name `risu stop`, because the command itself stops the services (P-11).
+
+**Known limits.**
+
+- If the Gateway does not answer the look of step 2, it cannot be said whether it checks keys; `restart` goes on, up to 30 seconds
+  later, and checks again after the start.
+- After a first `deploy` has stopped leftover services, any failure leaves the Remote Host without a service.
+- The health request that is under way when the load limit ends can take about 5 seconds more.
+- A model file replaced between step 4 and step 9 is not noticed.
+- `restart` refuses an unusable key file until T-0020.
+- When `deploy` on an existing Deployment or `switch` returns to the earlier state, step 2 and AC-19 do not apply until T-0016 and
+  T-0018.
+- How vLLM answers while it loads has not been observed yet; the code waits for 200 on `/health` only.
+
+**Test plan table.** 3 new containers with llama.cpp in `tests/test_start_and_check.py`: A (first `deploy`), B (`restart`), C (starts
+from a v0.1.0 Deployment). vLLM is covered by existing tests, because only its internal key and its supervisor differ.
+`tests/ssh_host/` does not change. "All stopped": no engine and no Gateway process, nobody listens on either port. Rows 2, 4, 10
+and 11 also assert that the output holds no key.
+
+| # | Criterion (matrix) | Seam | Test | Expected result | Must turn it red |
+|---|---|---|---|---|---|
+| 1 | AC-14, AC-21 (1: 3; 2: 10) | CLI, A | `--repo`; the engine accepts connections and never answers | exit 1 within the shortened limit, all stopped, no settings, key file and model kept | the time of an answer does not count; the engine is left |
+| 2 | AC-01, AC-14 (2: 1, 6) | CLI, A | the same command twice: no answer to the model list; an empty reply that is held first | exit 1, the check is named; no second download; while the reply is held nobody listens on the Gateway port | Gateway started first; no answer passes; model fetched again |
+| 3 | AC-23 (5: 6) | CLI, A | the settings cannot be written | exit 1, all stopped | services kept; exit 0 |
+| 4 | AC-19, 20 seconds for the Gateway | CLI, A, Caddy replaced | the new Gateway is open; another time it never listens | all stopped; the first names the missing key check, the second fails after about 20 seconds | reported as a timeout; the Gateway stays; no limit |
+| 5 | AC-01, AC-14 (1: 1; 2: 11) | CLI, A | another model; the engine answers 503 first, then is ready | exit 0, the new model is loaded | 503 is a failure; the model of the failed run is used |
+| 6 | AC-41, AC-30 (1: 18; 7: 7) | CLI and script, A | services without settings and records; the download is held. Another time an old process outlives force | all stopped during the download and said so, then exit 0; the other time exit 1, the process named, no download, no start | stopped after the download; services found by records only; goes on although one is left |
+| 7 | AC-59 (1: 39; 3: 13) | CLI, B | running without records: model file replaced; the saved executable lists no GPU. Stopped: executable gone while another one exists | exit 1, process ids unchanged; `stop` then `switch`; for the executable `prepare` then `switch`, without `stop` | checked after the stop; another executable used; records decide whether a service runs |
+| 8 | AC-59, D4 | CLI, B, Caddy replaced | the Gateway configuration is not valid | exit 1, process ids unchanged | stopped before the validation |
+| 9 | AC-59, AC-20 (1: 40, 42, 43) | CLI, B | only the Gateway runs and another model is saved; then an empty reply | exit 0 with the saved model; exit 1, services kept, warning | the model that ran before is loaded; services stopped |
+| 10 | v0.1.0 (1: 40), AC-20 (1: 41) | CLI, C | `restart` as the first command after v0.1.0; then the model list answers 500 | exit 0, key unchanged; exit 1, all stopped, the engine started once, settings and key unchanged | a missing fact counts as not intact; the old services come back; a second try |
+| 11 | AC-19, AC-30 (1: 44; 7: 7) | CLI, C, Caddy and `bash` replaced | the running Gateway becomes open while the key file is unusable; another time an old engine outlives force in the first attempt only | all stopped, no new engine, the open Gateway is the reason, `risu restart` named; the other time exit 1 and nothing started | the key file is checked first; started again after the stop; the second attempt leads to a start |
+| 12 | AC-20, vLLM | CLI, existing `test_own_processes.py` | the engine ends while it loads | all stopped; the test no longer expects the Gateway to come back | the Gateway comes back |
+| 13 | AC-01, v0.1.0 | CLI, existing `test_deployment.py` and `test_v010.py`, each Inference Engine | first deployment; the commands on a v0.1.0 Deployment | as before; the order of the progress lines may change | the reply check of vLLM uses the wrong key |
+
+Not covered: the warning when `restart` cannot write the settings; the message about a port on a host where each look is very slow
+(the time limit of that call is raised); an open Gateway on a full disk (it is stopped before the record is written).
