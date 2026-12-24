@@ -164,3 +164,22 @@ engine stays covered; the configuration file has another place), `test_shortened
 file), `test_basalt.py` (a redirected chat request is named by its status; the target still receives nothing). Only wording changes in
 the other lines about `status` and `verify` in `test_basalt.py`, `test_deployment.py`, `test_right_deployment.py`,
 `test_own_scripts.py`, `test_one_operation.py` and `test_own_processes.py`; that a foreign process receives nothing stays asserted.
+
+### 2026-12-24 — aligned with the plans of T-0010 to T-0019
+
+Decided by the master under the user's advance acceptance of 2026-12-24, after an independent comparison of the ten plans. Scope,
+criteria and the rows of the test plan table do not change.
+
+- Order of the key check, as in T-0012: requests without a key and with a wrong one through the Gateway; the valid key; a wrong key at
+  the port of the Inference Engine; a path outside the API. 502, 503 and 504 count as busy only for the model list with the valid key
+  (D2). A 503 for the wrong key at the engine's port is a failed check, and the message says that a refusal could not be confirmed.
+- `check_process` takes the port of the Gateway as an optional argument. Without it only the port of the Inference Engine is looked
+  at. T-0015 needs this before it starts the Gateway, and tests it.
+- The listed problems carry the result, the reason and its values, so that a caller can report one of them later.
+- If it cannot be told which services run or who listens, no request is sent and the check counts as not passed; `status` and
+  `verify` exit 1 with the reason.
+- The exception that T-0012 makes in the CLI for the earlier output of Basalt is removed here.
+- Failed checks go to stderr for `deploy`, `switch` and `restart`, and to stdout for `status` and `verify`.
+- The order of the operation record is not changed here. `status` and `verify` write none; T-0015 changes it for Basalt.
+- The tests use the behaviours of the stand-ins and the Gateway helper of T-0012. This ticket adds only behaviours for the properties
+  endpoint.
