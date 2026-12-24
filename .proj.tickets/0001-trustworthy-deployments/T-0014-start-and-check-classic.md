@@ -190,3 +190,16 @@ and 11 also assert that the output holds no key.
 
 Not covered: the warning when `restart` cannot write the settings; the message about a port on a host where each look is very slow
 (the time limit of that call is raised); an open Gateway on a full disk (it is stopped before the record is written).
+
+### 2026-12-24 — additions to the plan
+
+Decided by the master under the user's advance acceptance of 2026-12-24. Scope and criteria do not change.
+
+- Step 3 of a first `deploy` also checks what costs no time: the path given with `--model-path` exists and has the right format,
+  and name and context are valid. If not, it exits 1 and changes nothing, so leftover services go on. Row 6 of the test plan gains
+  this case (a path that does not exist); a stop before the check must turn it red.
+- The refusal of `restart` gets its own sentences in the CLI and takes the Inference Engine from the saved settings, so that the
+  printed `switch` command names it.
+- Observed by the master on a real host with vLLM 0.24.0: the model list gives the saved path unchanged and the API model name;
+  there is no `/props`; the listener is the child of the supervisor and its arguments show context and parallel slots;
+  `reasoning_effort: "none"` works; a restart took about 57 seconds. The answers while loading were not observed.
