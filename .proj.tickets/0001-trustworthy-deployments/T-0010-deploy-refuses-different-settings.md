@@ -99,10 +99,13 @@ criteria and order do not change.
    arguments; Basalt uses the saved model file without a look-up and without a download.
 3. When such a `deploy` has to start the Inference Engine, the saved model and executable have to be intact. Otherwise it exits
    1, stops no service and names the way forward. Until T-0017 this holds for every equal Basalt `deploy`, which restarts.
-4. The states of the saved model are *missing* (the saved location cannot be read), *moved* (a requested path on the Remote Host
-   leads elsewhere or is gone), *changed* (other size or time) and *intact*; those of the executable *missing* and *intact*.
-5. When the saved model cannot be read and is known only by its path, the message says first that nothing was changed, that the
-   file has to come back, and that a service stopped before then cannot be started again.
+4. The states of the saved model are *missing* (the path that would be loaded cannot be read), *moved* (only for a model on the
+   Remote Host with a recorded location: the path can be read but leads elsewhere), *changed* (other size or time) and *intact*;
+   those of the executable *missing* and *intact*. A local Basalt file that was moved and linked back is *moved*, as for llama.cpp
+   and vLLM, and asks for a `switch`. (Amended at stage 6.)
+5. When the saved path cannot be read and the command names that path, the message says that the file has to come back before the
+   same command is given again, that a running service should not be stopped before then, and how to name another model. For a
+   downloaded model it says that `switch` downloads it again. (Amended at stage 6.)
 6. When it cannot be told whether a service runs, `risu stop` is named as if one ran.
 7. A v0.1.0 Basalt record without a source: a path that leads to the saved model, or the repository and file that its path
    gives, both count as the same model.
@@ -114,7 +117,8 @@ criteria and order do not change.
    `DRAFT_MODEL_PATH`, `DRAFT_LENGTH`, `MMPROJ_PATH`. Saved values stay in use. An Operator can no longer set other ports, the
    kind, address and limits of the Gateway, a public URL, GPU layers, vLLM memory limits, speculative decoding or mmproj; the
    user has been told. These stay: `LLAMA_SERVER_BIN`, `VLLM_BIN`, `BASALT_HOME`, `EXPECTED_CPU_ARCH`, `CADDY_VERSION` and its
-   checksums, `CLASSROOM_TEST_MAX_TOKENS`, `HF_ENDPOINT` and `RISU_*_SECONDS`.
+   checksums, `CLASSROOM_TEST_MAX_TOKENS`, `HF_ENDPOINT` and `RISU_*_SECONDS`. Exception to "saved values stay": `switch` does not
+   keep speculative decoding and mmproj, which only variables of the Remote Host could set; T-0018 has decided not to change that.
 9. A line break in `LOCATION` is written and compared as a space.
 10. The message of a full disk stays a known limit (T-0004).
 
@@ -127,6 +131,14 @@ criteria and order do not change.
 - Files for speculative decoding and mmproj are not part of the comparison for *intact*.
 - Text that the login shell of the Remote Host prints could be read as a result if it is exactly such a line.
 - A `BASALT_HOME` of the Remote Host still comes before the saved folder.
+- A path that was linked to an unusable file is *moved*: after `stop`, the printed `switch` is refused until the path is right.
+- The specification does not cover a v0.1.0 Basalt model that was requested by repository: no commit is saved, so the printed
+  `switch` names the path. After it, the earlier `deploy --repo` counts as another source, and the `switch` printed then has no
+  revision and loads the current `main`.
+- The location of a v0.1.0 Basalt model is not recorded; `deploy` says that it could not compare it.
+- The list of differences hides the key that the key file holds now and every key in the format of RISU. An older key of another
+  format, typed as the value of an option, is listed.
+- A token that an earlier version saved as a setting stays visible.
 - A v0.1.0 Basalt record says nothing about its source. When the model was given as a path inside the download folder of RISU,
   the first equal `deploy` or `restart` records it as a download; a later `deploy` with that path is then listed as different,
   and the printed `switch` accepts it.
@@ -160,9 +172,11 @@ Decided by the master under the user's advance acceptance of 2026-12-24, after a
   `deploy` makes, before a service is stopped. When nothing has to start, the check is not made and the services stay.
 - *Missing* also covers an executable that was tried and cannot run; this ticket does not try it for the comparison.
 - The commands of AC-59 (`prepare`, `stop`, `switch`) come from one function of the CLI, for T-0012, T-0014 and T-0018.
-- Difference from `main`, on purpose: a `deploy` with equal settings that has nothing to start no longer checks the saved
-  executable. `main` checked it every time and exited 1 when the check failed; in both cases no service is stopped.
-- Basalt reads the Hugging Face token of the run before the comparison, so that the list hides it as it hides the key.
+- Difference from `main`, on purpose: a `deploy` with equal settings that has nothing to start no longer checks the saved model
+  file and executable (AC-03). `main` checked them every time and exited 1 when the check failed. Such a `deploy` exits 0 without
+  saying that a file is gone, and restarts only the Gateway. When it fails afterwards and the files are not intact, the Inference
+  Engine that it did not restart keeps running.
+- An option whose value contains the Hugging Face token of the run is refused before a connection, for `deploy` and `switch`.
 - For a downloaded Basalt model the file that will be loaded is checked, also after it was moved and linked back.
 
 ### 2026-12-24 — stage 5, coverage report table
@@ -195,3 +209,34 @@ already made them true:
 - Not proved by a failure: rows 7 and 13; for llama.cpp and vLLM, the open Gateway and the other engine of row 8, a running
   engine with a changed file and the saved vLLM executable of row 11, and that `main` stays saved when the commit is given (row 6);
   for Basalt, the missing model, the path with the key, the stopped services and `--parallel` of row 9.
+
+### 2026-12-24 — stages 6 and 7, findings and dispositions
+
+Reviewed: 32790c0 against d239a5a, by five fresh read-only contexts: Standards (23 findings), Spec (12), old against new behaviour
+(16), security candidates (13) and an independent check of the candidates (4 more). Nothing high. Decided by the master under the
+user's advance acceptance of 2026-12-24, after two independent challengers had looked at every proposal. The user has not reviewed
+them. Security report: [security-T-0010.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0010.md).
+
+| Finding | Disposition |
+|---|---|
+| When a `deploy` with equal settings fails after its checks and the saved files are not intact, recovery ended an engine that it could not start again (medium) | Corrected: that engine keeps running, and it is not verified a second time |
+| A changed key together with files that are not intact gave a fixed sentence without the commands (medium) | Corrected: refused earlier, with the same report as every other case |
+| The words for *moved* and *missing* did not fit a removed or a replaced link (medium) | Corrected: decision 4 |
+| The advice to keep the service and the command `risu stop` stood next to each other (medium) | Corrected: decision 5 |
+| A value that contains the Hugging Face token was listed for some engines (medium) | Corrected: refused before a connection, all engines |
+| No test ran `deploy` with another recorded revision, or with the saved commit while the saved name is `main` (medium) | Tests added, both engine families |
+| Row 9 of the test plan was not complete for Basalt, and the coverage table did not say so (medium) | Three cases added; the other two are named in the coverage table |
+| Messages claimed that a file was replaced, although only size and time are compared | Corrected |
+| "Not deployed yet" stood next to "there is another Deployment" | Corrected |
+| `--parallel` has no effect on Basalt, and the help did not say so | Corrected in the help and README |
+| The coverage table named `PARALLEL` without a test, and no test for cmd.exe | Test extended, table corrected |
+| `--repo` with a blank around it was refused the second time | Corrected |
+| Wording of `SOURCES.md`, help of `switch`, two dead branches, one repeated test step, outdated comments, `tests/README.md` | Corrected |
+| `switch` drops speculative decoding and mmproj; the limits of v0.1.0 Basalt records; keys of another format | Known limits, or decision 8 |
+| An open Gateway of its own while the settings differ, for Basalt | T-0017 |
+| The refusal for files that are not intact says that nothing changed, although it writes the record of the operation | Kept; T-0026 shows that record |
+| A result line that the scripts never send for other commands ends them with an error | Kept: known limit on the text of the login shell; T-0014 has been told |
+| Values of the Remote Host in explanations; an engine name of the Remote Host in a sentence | Kept: AC-64 describes the change in words |
+| Size and time as the only comparison; reads that wait for the storage; `main` stays saved when the commit is given | Kept: "Settled" and AC-09 |
+| Empty values count as not given; long file names that look like a key are hidden; settings without context or parallel slots | Kept: as on `main`, or not written by any version |
+| Notes on names, parameter lists and repeated lines; one sentence in the message of commit 37f7168 | Kept |
