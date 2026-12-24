@@ -56,6 +56,18 @@ risu_refuse_other_running() {
     (( rc )) || { printf 'RISU-FACT\tother-running\t%s\n' "$other"; exit 1; }
 }
 
+# 首次 deploy 沒有指定模型時回報事實後結束：risu_require_model <classic|basalt>。
+# 部署腳本在 port 檢查之後、建立任何東西之前呼叫。
+risu_require_model() {
+    local other=basalt rc=0
+    [[ -z ${MODEL_SOURCE:-}${MODEL_REPO:-}${LOCAL_MODEL_PATH:-} ]] || return 0
+    ! risu_saved "$1" || return 0
+    [[ $1 != basalt ]] || other=classic
+    risu_has_state "$other" || rc=$?
+    if (( rc )); then risu_fact no-model "$1"; else risu_fact no-model "$1" other; fi
+    exit 1
+}
+
 # risu_select <classic|basalt|空字串>：空字串時選有狀態的那個家族。選定的家族放進 risu_kind。
 risu_select() {
     [[ $risu_action != limits ]] || return 0

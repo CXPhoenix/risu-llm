@@ -58,14 +58,14 @@ risu deploy <host> --engine basalt --model-path /vault/models/your-model.basalt 
 risu deploy <host> --engine basalt --repo jesdga/Qwen4-35B-A3B-Basalt --file Qwen4-35B-A3B-NVFP4.basalt --name my-model
 ```
 
-`deploy`、`switch` 與 `restart` 不顯示 API Key；完成時會給出取得它的 `risu key` 指令。開著 tunnel 時，Base URL 是 `http://127.0.0.1:18081/v1`，模型名稱是 `--name` 給的值（預設 `class-llm`）。
+`deploy`、`switch` 與 `restart` 不顯示 API Key；完成時會給出取得它的 `risu key` 指令。開著 tunnel 時，Base URL 是 `http://127.0.0.1:18081/v1`，模型名稱是 `--name` 給的值（首次部署預設 `class-llm`，之後沒給就沿用已保存的）。
 
 | 指令 | 作用 |
 |---|---|
 | `risu status <host>` | 顯示服務狀態 |
 | `risu verify <host>` | 在遠端主機上用 API Key 實際送一次請求 |
 | `risu key <host>` | 顯示 API Key（只有這個指令會印出它） |
-| `risu switch <host> --model-path …` | 更換模型（換引擎時加 `--engine`） |
+| `risu switch <host> --model-path …` | 更換模型或設定，一定要指定模型（換引擎時加 `--engine`） |
 | `risu restart <host>`／`risu stop <host>` | 重新啟動／停止服務（模型、設定與金鑰都保留） |
 
 注意事項：
@@ -74,6 +74,7 @@ risu deploy <host> --engine basalt --repo jesdga/Qwen4-35B-A3B-Basalt --file Qwe
 - 模型放在 `/vault` 或 `/team-vault` 這類網路儲存空間時，載入十幾 GB 的模型要等好幾分鐘。部署期間不要關掉視窗或中斷連線。
 - Ubuntu 22.04 的主機（glibc 2.35）跑不動 llama.cpp 與 Basalt 的官方預先編譯版。`risu prepare` 與 Basalt 的部署會自動把 Ubuntu 24.04 的 glibc 與 libstdc++ 放到私有目錄給它們使用，不更動系統的函式庫。
 - `risu prepare --from-source` 改成從原始碼建置 llama.cpp，需要主機已有 CUDA 編譯器 `nvcc`，約十幾分鐘。
+- 已經部署過的主機，`deploy` 給的引擎、模型、`--name`、`--context` 或 `--parallel` 和已保存的不同時會拒絕、不做任何變更，並給出讓變更生效的 `risu switch` 指令（Basalt 不使用 `--parallel`）。只換引擎而沒有指定模型時沒有指令，改為說明要怎麼選。
 - 一台主機同時只跑一種引擎。llama.cpp 與 vLLM 互換用 `risu switch <host> --engine … --model-path …`（兩者共用同一份部署設定，`deploy` 會拒絕換引擎）；與 Basalt 互換則先 `risu stop <host> --engine 原本的引擎`，再用新的 `--engine` 執行 `risu deploy`。主機上同時留有兩種部署時，`status`、`verify`、`key`、`restart`、`stop` 要加 `--engine` 指定。
 - RISU 只用 SSH 金鑰登入。有密碼保護的金鑰請先用 `ssh-add` 加入 ssh-agent。
 - 受限或私人模型：先在自己的終端機設定環境變數 `HF_TOKEN` 再執行 `risu deploy`，它只在這一次傳到遠端。
