@@ -2,7 +2,7 @@
 id: T-0009
 title: "The right Deployment, or a clear refusal"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0007]
 ---
 
@@ -213,3 +213,47 @@ vLLM creates only its log folder when that is missing. "Unchanged" in the table 
 
 **Existing tests to adapt:** the ones named before still apply: the order of steps in the test without free disk space, valid settings in
 `test_key.py`, and paths with forward slashes in the expected commands, now also in `test_own_processes.py`. No assertion is relaxed.
+
+### 2026-12-24 — implementation and coverage report table (stage 5)
+
+The master judged the comparison above and gave the go-ahead for code, decided under the user's advance acceptance of 2026-12-22,
+with these additions. When the only family with settings is chosen although the other cannot be told, a line on stderr says so.
+The v0.1.0 locks of a family whose folder exists are taken before any check, as T-0005 does; a first `deploy` takes them when it
+writes the record and then looks once more whether another Deployment has appeared. The message about unreadable settings says that
+the later `deploy` stops the old engine.
+
+Commits: f15cde4 (refusals 2, 4 and 5), d0a14d4 (folders and permissions), 14a3692 (leftover services, three answers), 3358336
+(unreadable settings), 5f77f4e (commands to paste), 10be7a9 (saved facts). Each began with a failing test. Tests on the code of
+10be7a9, Windows, at most two at a time, exit 0 each: 20 passed in 782 s, 51 in 1068 s, 7 in 274 s and 168 in 145 s; together every
+test file but `test_coverage.py`. The run with coverage numbers is the final gate.
+
+| Row | Test | Criterion | Seen red by | Not covered, and why |
+|---|---|---|---|---|
+| 1 | `test_right_deployment.py::test_a_command_acts_on_the_right_deployment_or_refuses` | AC-40, AC-58, AC-62, AC-64, AC-67 | the other family not looked at; refusal 5 only for `deploy`; refusals 4 and 5 exchanged; a record before a refusal; the old locks judged by the folder; no second look | `switch` next to running services of the other family, which takes the same way as `restart`; vLLM beyond `verify` |
+| 2 | `…::test_unreadable_settings_keep_every_operation_but_stop_out` | AC-68, AC-67; "Settled" 3 | an empty file as no Deployment; `stop` asking for readable settings; refusals 2 and 3, and 3 and 5 exchanged; a running engine kept; a check that cannot run taken for damage | other kinds of damage than half a file, an empty file and a missing line; unreadable settings during an operation |
+| 3 | `test_cli.py::test_the_commands_in_messages_can_be_pasted_into_a_shell` | AC-58, AC-64 | backslashes kept; other quoting rules; no quotes; a command in spite of a quotation mark | seen on Windows only so far, sh comes with the final gate; macOS; the words with further options |
+| 4 | `test_one_operation.py::test_a_first_deploy_in_progress_keeps_other_operations_out` | AC-62, AC-67 | only settings counting as a state | |
+| 5 | `test_deployment.py`, 3 engines | "Settled" 1 | a fact missing; the requested name as the commit; every file of a vLLM folder | |
+| 6 | the test of row 2 | "Settled" 1 | size and time taken at every save | vLLM, which uses the same function |
+| 7 | the test of row 2 | "Settled" 2 | always local; always downloaded; the known source derived again | |
+| 8 | `test_one_operation.py::test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded` | design item 9; AC-62 | Python in the shared part; "cannot be told" as no and as yes | a process whose state cannot be read, the other reason for "cannot be told"; `deploy` and `switch` refused for it; the line about the other family next to "no Deployment" |
+| 9 | `test_own_processes.py::test_a_foreign_process_on_a_port_is_named_and_left_alone`, 2 engines | AC-67 | a folder or a permission before the refusal | `verify` creating its log folder |
+| 10 | `test_own_processes.py::test_stop_ends_services_that_no_settings_and_no_records_name` | AC-58, AC-62 | only `stop` looking for leftover services; `key` going on without settings | |
+| 11 | `test_v010.py`, 3 engines, unchanged | ticket, last criterion | | |
+| facts | `test_parse.py::test_a_fact_in_the_output_is_read_once_its_line_is_complete` | AC-58, AC-62, AC-68 | facts not known | |
+
+New: 3 tests and 3 containers as planned. Existing assertions changed only where the plan named it, in the wording of the message after
+an interruption, and to make the comparison stricter. The test without free disk space has its steps in another order.
+
+**Different from the plan.** The rule for settings of llama.cpp and vLLM stands in `settings.sh`; there is no new Python module. If
+services of the other family appear while a first `deploy` prepares, they are looked for before the folder is made, so that this
+refusal too leaves nothing. The message after an interruption ends with the command. The stand-in of the hub has one more file for
+vLLM.
+
+**Known limits.**
+
+- If the folder of a family exists without its v0.1.0 lock files, a refused command creates these empty files.
+- A first `deploy` holds off v0.1.0 from the moment it writes the record.
+- Services of the other family that start after the second look are not noticed.
+- A path to a Basalt model is saved as given; line breaks in it are not refused.
+- The remote part was run on Ubuntu 24.04, for `status` and `stop` also on 20.04. Not tried: Bash 4.4, ARM64, real engines, a real host.
