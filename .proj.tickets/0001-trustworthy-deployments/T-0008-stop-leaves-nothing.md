@@ -90,7 +90,11 @@ reviewed again. The user has not reviewed this table and can overrule it.
    first, then everything else. The topmost process of a service is asked to end and looks after its children; children that
    outlive it are asked directly. After the grace period what is left is ended by force, children before their parent, and
    RISU waits up to 10 seconds until all of it is gone. A parent whose child does not end is not ended by force; both are
-   named. A Gateway that does not end does not keep the Inference Engine from being ended.
+   named. A Gateway that does not end does not keep the Inference Engine from being ended. What is still there at the end of the
+   10 seconds of its kind is named and makes the exit status 1, also when it ends while RISU handles the next kind.
+   One exception to the order: at the end of the grace period the supervisor of vLLM may end its direct children by force
+   itself. It takes over the processes that these leave behind and ends only after all of them, so the next `stop` still
+   recognises them.
 5. Grace periods: 45 seconds for llama.cpp and vLLM, 60 for Basalt, 45 for the Gateway, defined once, in Bash. The
    supervisor of vLLM gives its child processes the same time as the Inference Engine; `RISU_VLLM_WORKER_GRACE_SECONDS` is
    removed. The period for the Gateway no longer follows `SHUTDOWN_GRACE_SECONDS`. The grace periods and
@@ -101,7 +105,7 @@ reviewed again. The user has not reviewed this table and can overrule it.
    | What is left | Exit | Message |
    |---|---|---|
    | nothing; also when a file cannot be removed, which is then named with the reason | 0 | as before, on stdout |
-   | a process that still exists | 1 | its program and process id |
+   | a process that still exists 10 seconds after force | 1 | its program and process id |
    | a process about which RISU cannot tell | 1 | the process; the other services are ended |
    | no saved settings and no leftover services | 1 | no Deployment; if the other family has one, its `--engine` value |
 
@@ -250,6 +254,7 @@ run and this entry in the commit of this entry. The one full run with coverage n
 | 5 | `test_basalt.py::test_an_unusable_process_record_never_reaches_another_process` | AC-30; "Settled" 1, 2; section 7, row 6 | no waiting after force; the engine left out; success without looking; a parent ended before a child that stays, also when the state of that child cannot be read | the same for llama.cpp and vLLM: shared function |
 | 6 | the same test | AC-38 | only the process id compared | |
 | 5, 6 | the same test: a Gateway whose state cannot be read during the wait | design items 3, 4, 6 | taken for ended; the engine left out; forgotten while the engine is handled | readable again only while the engine is handled, and `grep` that cannot be run: tried by hand |
+| 5, 6 | the same test: a Gateway that ends only after its 10 seconds, while the engine is handled | AC-30; design item 4 | only the final state looked at; the same process named twice | the last look at every kind after all have been handled has no test of its own |
 | 5, 6 | the same test: which processes are read | design item 2 | processes of other users read | |
 | 5, 6 | the same test: a Remote Host whose shell does not expand file names | design item 2 | the setting left as it is | the same setting in a file that RISU sources |
 | 5, 6 | the same test and `test_one_operation.py`, `test_own_processes.py`: messages when a service does not end, cannot be told, or is not started again | design items 6, 7 | each of the three messages missing | `restart` of llama.cpp and vLLM with a process that force does not end: by hand |
@@ -321,3 +326,21 @@ engines. The scripts are not kept. 11 cases, all passed.
 
 Not covered: real engines and a real host with this version, which the master checks; ARM64; a Linux or macOS computer for the Operator outside
 the test suite.
+
+### 2026-12-24 — review committee, round 1
+
+On 825251e. Two of the three members agree; the third agrees after one correction. Decided by the master under the user's advance acceptance of
+2026-12-22. The user has not reviewed it. In the commit of this entry:
+
+- **Corrected, test seen red first:** a process that is still there 10 seconds after it was ended by force makes `stop` exit 1 and is named, also
+  when it ends later in the same run. The other kind is still handled, and a process is named once. Design items 4 and 6.
+- **Text:** the supervisor of vLLM in design item 4; in the security report, which check has no test of its own.
+- **Not changed:** a Remote Host whose `grep` does not have the options that RISU needs. Such a host is expected to have a limited `tee` too, and
+  then an operation fails before it looks at any process. Tried by hand with Basalt and stand-ins for both programs: exit 1, no process ended.
+  With only `grep` limited and valid process records, `stop` also exits 1 and names the processes about which it cannot tell. Treating
+  this result of `grep` as "cannot tell" everywhere would make `stop` fail on normal hosts.
+- **Moved to T-0014 and T-0016 (AC-30):** what `restart` and `switch` report when an old service does not end at first and ends when they return to the
+  earlier state.
+
+The correction changes when a result is recorded and its message, not which process receives a signal. The third member looks at it again before
+the final gate.

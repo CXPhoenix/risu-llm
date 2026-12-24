@@ -234,7 +234,9 @@ def _a_gateway_that_outlives_force_is_reported(container: str, host: list[str]) 
     # 寬限 3 秒，強制結束之後再等 10 秒。
     assert 3 + 10 <= elapsed < 3 + 10 + 10, elapsed
     named = f"caddy-2.11.9（PID {gateway}）"
-    assert any(line.startswith("[ERROR] ") and named in line for line in err.splitlines()), err
+    assert [line for line in err.splitlines() if line.startswith("[ERROR] ") and named in line] == [
+        f"[ERROR] 強制結束後 10 秒仍在執行：{named}。"
+    ], err
     assert pids_named(container, "basalt") == []
     assert pids_named(container, "caddy*") == [gateway]
     in_host(container, "test", "-s", _ENGINE_PIDFILE, "-a", "-s", _GATEWAY_PIDFILE)
@@ -247,6 +249,27 @@ def _a_gateway_that_outlives_force_is_reported(container: str, host: list[str]) 
     assert pids_named(container, "basalt") == []
 
     send_signal(container, gateway, "CONT")
+    _assert_nothing_left_after_stop(container, host)
+
+
+def _a_gateway_that_ends_after_its_deadline_is_reported(container: str, host: list[str]) -> None:
+    (gateway,), (engine,) = pids_named(container, "caddy*"), pids_named(container, "basalt")
+    send_signal(container, gateway, "STOP")
+    # 這個 Gateway 過了強制結束的期限才結束：在 stop 要求引擎結束的那一刻。
+    late = f"""kill() {{
+  [[ "$1 ${{2-}}" != "-KILL {gateway}" ]] || return 0
+  [[ "$*" != {engine} ]] || builtin kill -KILL {gateway}
+  builtin kill "$@"
+}}
+"""
+    code, err = _run_script(container, "stop", late)
+
+    assert code == 1, err
+    named = f"caddy-2.11.9（PID {gateway}）"
+    assert [line for line in err.splitlines() if line.startswith("[ERROR] ")] == [
+        f"[ERROR] 強制結束後 10 秒仍在執行：{named}。"
+    ], err
+    assert pids_named(container, "basalt") == pids_named(container, "caddy*") == []
     _assert_nothing_left_after_stop(container, host)
 
 
@@ -561,7 +584,10 @@ while True:
 
     # 停不下來、或看不清楚的程序：stop 不說成功。
     _a_gateway_that_outlives_force_is_reported(name, host)
-    for check in (_a_reused_process_id_gets_no_signal, _a_gateway_whose_state_cannot_be_read_is_reported):
+    for check in (
+        _a_gateway_that_ends_after_its_deadline_is_reported, _a_reused_process_id_gets_no_signal,
+        _a_gateway_whose_state_cannot_be_read_is_reported,
+    ):
         code, out, err = risu("restart", *host)
         assert code == 0, out + err
         check(name, host)
