@@ -23,13 +23,13 @@ settings and the API Key, ends unwilling processes by force, stops leftover serv
 
 Brackets name the part of a criterion that this ticket delivers; other tickets deliver the rest.
 
-- [ ] AC-29
-- [ ] AC-30 (`stop`)
-- [ ] AC-32 (leftover services)
-- [ ] AC-58 (`stop`)
-- [ ] AC-61
-- [ ] AC-62 (`stop` with leftover services)
-- [ ] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
+- [x] AC-29
+- [x] AC-30 (`stop`)
+- [x] AC-32 (leftover services)
+- [x] AC-58 (`stop`)
+- [x] AC-61
+- [x] AC-62 (`stop` with leftover services)
+- [x] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
 
 Matrix rows (counted from the top of each section, header excluded): section 1: 45, 46, 47, 48, 49; section
 6: 16; section 7: 6, 7.
@@ -190,6 +190,8 @@ hand in stage 8.
 - When the disk is full and the line of a running `prepare` could not be written, `stop` is refused.
 - A program that an Inference Engine starts for good inherits the mark and is ended too.
 - When the environment file of the Remote Host itself carries the mark, processes of other login sessions count as RISU's.
+- When the `grep` of the Remote Host does not have the options that RISU needs and there are no usable process records, `stop` may not see a
+  service that is still running. A usual GPU host has the GNU version.
 
 Before code is written, ticket and design are compared with `main` after the merge of T-0007.
 
@@ -335,12 +337,43 @@ On 825251e. Two of the three members agree; the third agrees after one correctio
 - **Corrected, test seen red first:** a process that is still there 10 seconds after it was ended by force makes `stop` exit 1 and is named, also
   when it ends later in the same run. The other kind is still handled, and a process is named once. Design items 4 and 6.
 - **Text:** the supervisor of vLLM in design item 4; in the security report, which check has no test of its own.
-- **Not changed:** a Remote Host whose `grep` does not have the options that RISU needs. Such a host is expected to have a limited `tee` too, and
-  then an operation fails before it looks at any process. Tried by hand with Basalt and stand-ins for both programs: exit 1, no process ended.
-  With only `grep` limited and valid process records, `stop` also exits 1 and names the processes about which it cannot tell. Treating
-  this result of `grep` as "cannot tell" everywhere would make `stop` fail on normal hosts.
+- **Not changed:** a Remote Host whose `grep` does not have the options that RISU needs. Such a host often has a limited `tee` too, and then
+  an operation is expected to fail before it looks at any process, but this check is not synchronous, so the case cannot be ruled out: it is a
+  known limit. Tried by hand with Basalt and stand-ins for both programs: exit 1, no process ended.
+  With only `grep` limited and valid process records, `stop` also exits 1 and names the processes about which it cannot tell;
+  without such records it was not tried. Treating this result of `grep` as "cannot tell" everywhere would make `stop` fail on normal hosts.
 - **Moved to T-0014 and T-0016 (AC-30):** what `restart` and `switch` report when an old service does not end at first and ends when they return to the
   earlier state.
 
 The correction changes when a result is recorded and its message, not which process receives a signal. The third member looks at it again before
 the final gate.
+
+### 2026-12-24 — final gate
+
+Released by the master after all three members of the committee had agreed. Decided by the master under the user's advance acceptance of
+2026-12-22: the second look of the third member, with the master's own reading of the whole difference, is the re-review of the last correction.
+On 10e104f33b3f2ed77626cd785ca7ddb65e79bf82, clean tree before and after, containing `main` at 4ddf04a, two parts at the same time. Each ran once.
+
+| Platform | Command | Exit | Result |
+|---|---|---|---|
+| Ubuntu 24.04 in WSL, Python 3.14.2 | `uv run pytest -n 4 --cov=risu --cov-report=term-missing` | 0 | 244 passed in 521.81s (0:08:41) |
+| Windows, Python 3.14.11 | `uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py` | 0 | 154 passed in 54.30s |
+
+No warnings, nothing skipped.
+
+| File | Statements | Missed | Coverage | Missed lines |
+|---|---|---|---|---|
+| `cli.py` | 265 | 8 | 97 % | 56-57, 217, 258, 295, 413, 430, 438 |
+| `deploy.py` | 169 | 10 | 94 % | 86, 114, 116, 122, 131, 147, 149, 151, 194, 353 |
+| `preflight.py` | 40 | 0 | 100 % | |
+| `terminal.py` | 53 | 0 | 100 % | |
+| `transport.py` | 87 | 2 | 98 % | 107, 168 |
+| Total | 614 | 20 | 97 % | |
+
+The coverage report table of stage 5 holds for this commit, with the rows added by the corrections. None of the missed lines was changed by this
+ticket. The files in `src/risu/remote/`, where most of this ticket is, run on the Remote Host and have no number: the table by row stands for
+them. The criteria are ticked as verified with stand-ins for the engines; the master records the checks on real hosts.
+
+After the gate only this ticket's text was changed: the results above, the ticks, one known limit and the wording about `grep` in round 1.
+
+READY TO MERGE at 10e104f33b3f2ed77626cd785ca7ddb65e79bf82
