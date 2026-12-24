@@ -2,7 +2,7 @@
 id: T-0010
 title: "`deploy` refuses different settings and prints the `switch` command"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0009]
 ---
 
@@ -164,3 +164,34 @@ Decided by the master under the user's advance acceptance of 2026-12-24, after a
   executable. `main` checked it every time and exited 1 when the check failed; in both cases no service is stopped.
 - Basalt reads the Hugging Face token of the run before the comparison, so that the list hides it as it hides the key.
 - For a downloaded Basalt model the file that will be loaded is checked, also after it was moved and linked back.
+
+### 2026-12-24 — stage 5, coverage report table
+
+Commit ec3308e, clean tree, Linux: `uv run pytest -n 2 --cov=risu --cov-report=term-missing` with the 18 test files that this
+ticket affects: 248 passed, exit 0. The full run is the final gate. Left out until then: `test_prepare.py`, `test_transport.py`,
+`test_exec_record.py`, `test_coverage.py`. `classic` and `basalt` below are the two functions of `test_different_settings.py`.
+
+| Seam | Tests | Measured coverage | Acceptance criterion | Uncovered, and why |
+|---|---|---|---|---|
+| CLI before a connection (row 1) | `test_a_revision_without_a_repository_is_rejected_before_connecting`, 2 commands | `cli.py` 97 %, `deploy.py` 97 % | AC-09 | none |
+| Messages of the CLI (rows 2, 3) | the 8 new tests of `test_parse.py`; `test_the_commands_in_messages_can_be_pasted_into_a_shell` | as above | AC-06, AC-59, AC-64 | cmd.exe: the hint is text, no test runs cmd |
+| First `deploy` (row 4) | `classic`; `basalt`; `test_deployment.py`, 3 engines | remote scripts have no number | AC-01, AC-02, AC-67 | The host's variables are proved with the name, model, context, port and parallel slots, not with all 27 |
+| Different settings, llama.cpp and vLLM (rows 5, 8) | `classic` | as above | AC-06, AC-67 | It cannot be told whether a service runs: only the message has a test |
+| Equal settings and kept values, llama.cpp and vLLM (rows 6, 7) | `classic` | as above | AC-06, AC-09; decision 2 | The real Hugging Face Hub |
+| Basalt without a system-wide Python (row 9) | `basalt` | as above | AC-01, AC-06, AC-67 | A link target with a line break that is moved later: known limit |
+| Equal settings and kept values, Basalt (row 10) | `basalt` | as above | AC-09; decision 2 | The real Hugging Face Hub |
+| Saved files not intact (row 11) | `classic`; `basalt` | as above | AC-59; decision 3 | An executable that is there but cannot run, for Basalt: T-0017 |
+| v0.1.0 (row 12) | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 engines | as above | AC-06; last criterion | A v0.1.0 Deployment of a model on the Remote Host |
+| Record of the model files (row 13) | `classic` | as above | "Settled" | none |
+
+Missed lines: `cli.py` 61-62, 164, 172, 409, 527-528, 560, 567, 577, 585; `deploy.py` 88, 116, 120, 126, 135, 190, 428;
+`transport.py` 102, 107, 116, 164, 168. None was added by this ticket.
+
+Slices were seen to fail before their code was written. These assertions passed at once, because earlier slices or `main` had
+already made them true:
+
+- Row 3, the paste test: proved with a temporary change that breaks the quoting.
+- Row 12 for Basalt, the older file is still loaded: proved afterwards with the older script.
+- Not proved by a failure: rows 7 and 13; for llama.cpp and vLLM, the open Gateway and the other engine of row 8, a running
+  engine with a changed file and the saved vLLM executable of row 11, and that `main` stays saved when the commit is given (row 6);
+  for Basalt, the missing model, the path with the key, the stopped services and `--parallel` of row 9.
