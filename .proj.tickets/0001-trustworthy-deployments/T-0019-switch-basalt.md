@@ -51,6 +51,11 @@ These fill gaps of the spec.
 
 Where they differ from the spec, these apply.
 
+- **D2** On running services, a model-list request with the valid key that gets 502, 503 or 504 from the
+  Gateway, or 503 from the Inference Engine's own port, while the engine's process listens, counts as no
+  answer: a `switch` with equal settings leaves the services running and says so, as `deploy` does. Requests
+  without a key or with a wrong key, the path outside the API, the reply check, and every check while an
+  operation starts services follow the spec.
 - **D4** The tests of a failing Gateway validation (AC-11, AC-59) may replace Caddy. All other tests keep
   the real one, except those the spec already lists.
 
@@ -62,6 +67,7 @@ Where they differ from the spec, these apply.
 
 **和 spec 不同、你已同意的地方：**
 
+- 服務執行中，帶正確 Key 查詢模型清單卻得到 502、503 或 504 時，算「忙碌」，設定相同的 `switch` 不重新啟動服務。
 - 測試「Gateway 組態檔驗證失敗」時，可以用替身取代 Caddy。
 
 ## Comments
@@ -71,3 +77,8 @@ Where they differ from the spec, these apply.
 The user approved the breakdown of the epic into 28 tickets and the differences D1 to D6 in the master
 session, after two rounds of review by an independent challenger and Codex. The corrections of the second
 round were applied without a third review.
+
+### 2026-12-24 — D2 also applies to `switch`
+
+Approved by the user in the master session on 2026-12-24 (「忙碌規則也用於 switch」). AC-10 makes a `switch` with equal
+settings behave as `deploy` does; D2 named `deploy` only. No criterion and no dependency changed.
