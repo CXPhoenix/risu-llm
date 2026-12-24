@@ -409,7 +409,7 @@ if [[ "$KEY_STATE" == absent ]]; then
   ( set +o pipefail; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | sed 's/^/sk-risu-/' > "$KEY.tmp" )
   mv -f "$KEY.tmp" "$KEY"
   load_key
-  [[ ! -s "$SAVED" ]] || say '原本的 API Key 檔不存在或是空的，已建立新的 Key：先前發出的 Key 全部失效。執行 risu key 查看新的 Key。'
+  ! risu_saved basalt || say '原本的 API Key 檔不存在或是空的，已建立新的 Key：先前發出的 Key 全部失效。執行 risu key 查看新的 Key。'
 fi
 chmod 600 "$KEY"
 

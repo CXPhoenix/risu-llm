@@ -113,7 +113,7 @@ fi
 # 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。
 manager_python=python3
 give_token=''
-if [[ "$ACTION" == switch || ( "$ACTION" == deploy && ! -s "$APP/config.json" ) ]]; then
+if [[ "$ACTION" == switch ]] || { [[ "$ACTION" == deploy ]] && ! risu_saved classic; }; then
   model_source="$(manager model-source)"
   if [[ "$model_source" == huggingface ]]; then
     exec 8> "$APP/run/hf-setup.lock"

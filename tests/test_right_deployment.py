@@ -2,13 +2,18 @@
 
 import shlex
 from contextlib import contextmanager
+from functools import partial
 
-from probes import date, in_host, install, pids_named, refused as busy, send_signal, wait_until_gone, workspace_state
+from probes import (
+    date, in_host, install, loaded_model, pids_named, refused as busy, send_signal, wait_until_gone, workspace_state,
+)
 from risu_cli import command_words, risu, ssh_options
 
 _CLASSIC_SETTINGS = "/workspace/student-llm/config.json"
 _CLASSIC_KEY = "/workspace/student-llm/secrets/api-key.txt"
 _CLASSIC_RUN = "/workspace/student-llm/run"
+_BASALT_SETTINGS = "/workspace/basalt-llm/risu.env"
+_NEEDED = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
 
 # 首次 deploy 途中出現的東西。它們不留住這次操作的鎖與輸出；PID 記在 /tmp/arrived。
 _ALONE = ">/dev/null 2>&1 </dev/null 3>&- 4>&- 5>&- 6>&- 7>&-"
@@ -26,29 +31,34 @@ _AT_THE_RUN_FOLDER = ("mkdir", f'[ "$*" = "-p {_CLASSIC_RUN}" ]')
 _BEFORE_THAT = ("python3", '[ "$*" = "/dev/stdin check" ]')
 
 
+def _services(container: str) -> list[list[int]]:
+    return [pids_named(container, program) for program in ("llama-server", "basalt", "caddy*")]
+
+
+def _refused(container: str, host: list[str], command: str, *options: str) -> list[str]:
+    """command 被拒絕，主機上的檔案、資料夾、權限與服務沒有改變；回傳說明原因的那幾行。"""
+    before = workspace_state(container), _services(container)
+    code, out, err = risu(command, *host, *options)
+    assert (code, out) == (1, ""), (command, out, err)
+    assert (workspace_state(container), _services(container)) == before, command
+    lines = err.splitlines()
+    if command != "status":
+        assert lines.pop() == f"這次的 {command} 沒有執行，主機上沒有任何變更。", err
+    return lines
+
+
 def test_a_command_acts_on_the_right_deployment_or_refuses(new_host, client_key):
     machine = new_host()
     name, host = machine.container, ssh_options(machine, client_key)
     classic_model = ("--model-path", "/models/local.gguf")
 
-    def services() -> list[list[int]]:
-        return [pids_named(name, program) for program in ("llama-server", "basalt", "caddy*")]
+    services = partial(_services, name)
+    refused = partial(_refused, name, host)
 
     def run(command: str, *options: str) -> str:
         code, out, err = risu(command, *host, *options)
         assert code == 0, (command, out + err)
         return out
-
-    def refused(command: str, *options: str) -> list[str]:
-        """command 被拒絕，主機上的檔案、資料夾、權限與服務沒有改變；回傳說明原因的那幾行。"""
-        before = workspace_state(name), services()
-        code, out, err = risu(command, *host, *options)
-        assert (code, out) == (1, ""), (command, out, err)
-        assert (workspace_state(name), services()) == before, command
-        lines = err.splitlines()
-        if command != "status":
-            assert lines.pop() == f"這次的 {command} 沒有執行，主機上沒有任何變更。", err
-        return lines
 
     def stop_command(line: str, running: str, engine: str) -> list[str]:
         """訊息給的停止指令（不含程式名稱）。"""
@@ -113,9 +123,8 @@ def test_a_command_acts_on_the_right_deployment_or_refuses(new_host, client_key)
     run("deploy", *classic_model)
 
     # 兩個家族都有設定：要指定操作哪一個。
-    needed = ["這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"]
     for command in ("status", "verify", "restart", "stop", "key"):
-        assert refused(command) == needed, command
+        assert refused(command) == [_NEEDED], command
 
     (line,) = refused("restart", "--engine", "basalt")
     stop_command(line, "llama.cpp／vLLM", "llama.cpp")
@@ -129,3 +138,87 @@ def test_a_command_acts_on_the_right_deployment_or_refuses(new_host, client_key)
     run("restart", "--engine", "basalt")
     assert pids_named(name, "basalt") and not pids_named(name, "llama-server")
     assert in_host(name, "cat", _CLASSIC_SETTINGS) == settings
+
+
+def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_key):
+    machine = new_host()
+    name, host = machine.container, ssh_options(machine, client_key)
+    classic_model = ("--model-path", "/models/local.gguf")
+    chosen = ("--engine", "llama.cpp")
+    basalt_model = ("--engine", "basalt", "--model-path", "/models/local.basalt")
+    record = "BASALT_HOME=/opt/basalt\nMODEL=/models/local.basalt\nNAME=class-llm\nCTX=4096\nPORT=18091\nPRIVATE=18090\n"
+    advice = "把這個檔案移到別處之後，可以重新執行首次 deploy；那次 deploy 會先停止這個家族還在執行的舊引擎與 Gateway。"
+    unreadable = [f"讀不到已保存的設定：{_CLASSIC_SETTINGS}", advice]
+    basalt_unreadable = [f"讀不到已保存的設定：{_BASALT_SETTINGS}", advice]
+    services = partial(_services, name)
+    refused = partial(_refused, name, host)
+
+    def run(command: str, *options: str) -> None:
+        code, out, err = risu(command, *host, *options)
+        assert code == 0, (command, out + err)
+
+    def write_record(content: str) -> None:
+        script = 'mkdir -p "${1%/*}" && cat > "$1"'
+        in_host(name, "sh", "-c", script, "sh", _BASALT_SETTINGS, input=content.encode())
+
+    def cut_in_half() -> bytes:
+        in_host(name, "sh", "-c", 'truncate -s $(($(stat -c %s "$1") / 2)) "$1"', "sh", _CLASSIC_SETTINGS)
+        return in_host(name, "cat", _CLASSIC_SETTINGS)
+
+    run("deploy", *classic_model)
+    key = in_host(name, "cat", _CLASSIC_KEY)
+    cut_in_half()
+    for command, options in (
+        ("deploy", classic_model), ("switch", classic_model), ("restart", ()), ("verify", ()), ("key", ()),
+        ("status", ()),
+    ):
+        assert refused(command, *chosen, *options) == unreadable, command
+
+    # 要指定操作哪一個，排在設定讀不到之前；設定讀不到排在另一個家族正在執行之前。
+    write_record(record)
+    assert refused("verify") == [_NEEDED]
+    write_record("")
+    assert refused("deploy", *basalt_model) == basalt_unreadable
+    in_host(name, "rm", _BASALT_SETTINGS)
+
+    # 檢查設定的 Python 不能執行，不表示設定壞了。
+    python = in_host(name, "sh", "-c", "command -v python3").decode().strip()
+    in_host(name, "mv", python, "/root/python3.away")
+    try:
+        code, out, err = risu("status", *host, *chosen)
+    finally:
+        in_host(name, "mv", "/root/python3.away", python)
+    assert code == 1, out + err
+    assert "讀不到已保存的設定" not in out + err, out + err
+    assert "請先準備 Python 3、CUDA 與所選推論引擎。" in err.splitlines(), out + err
+
+    # 照訊息把檔案移到別處後首次 deploy：停掉舊引擎，載入要求的模型，API Key 不變。
+    old_engine = pids_named(name, "llama-server")
+    in_host(name, "mv", _CLASSIC_SETTINGS, "/root/config.json.unreadable")
+    in_host(name, "cp", "/models/local.gguf", "/models/other.gguf")
+    run("deploy", "--model-path", "/models/other.gguf")
+    new_engine = pids_named(name, "llama-server")
+    assert old_engine and new_engine and not set(old_engine) & set(new_engine), (old_engine, new_engine)
+    assert loaded_model(name, "llama.cpp", key.decode().strip())[1] == "/models/other.gguf"
+    assert in_host(name, "cat", _CLASSIC_KEY) == key
+
+    # stop 不需要讀得到設定。
+    broken = cut_in_half()
+    run("stop")
+    assert services() == [[], [], []]
+    assert in_host(name, "cat", _CLASSIC_SETTINGS) == broken
+
+    in_host(name, "mv", _CLASSIC_SETTINGS, "/root/config.json.unreadable")
+    run("deploy", *basalt_model)
+    write_record("")
+    for command in ("status", "key", "restart"):
+        assert refused(command) == basalt_unreadable, command
+    run("stop")
+    assert services() == [[], [], []]
+    # T-0026 改成經 `status` 檢查。
+    stopped = in_host(name, "cat", "/workspace/risu/basalt-stop").decode()
+    assert "earlier=running" in stopped.splitlines(), stopped
+
+    # 六行少一行的紀錄。
+    write_record(record.replace("PRIVATE=18090\n", ""))
+    assert refused("status") == basalt_unreadable

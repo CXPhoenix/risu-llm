@@ -20,6 +20,7 @@ class _Stack:
     # operation.sh 與訊息用的家族名稱。
     family: str
     key_file: str
+    settings_file: str
 
 
 # llama.cpp 與 vLLM 共用參考網站的腳本；Basalt 用 RISU 自己的腳本。三者的 Gateway 都是 Caddy。
@@ -27,11 +28,13 @@ _CLASSIC = _Stack(
     script="deploy_student_llama.sh",
     family="classic",
     key_file="/workspace/student-llm/secrets/api-key.txt",
+    settings_file="/workspace/student-llm/config.json",
 )
 _BASALT = _Stack(
     script="deploy_basalt.sh",
     family="basalt",
     key_file="/workspace/basalt-llm/secrets/api-key.txt",
+    settings_file="/workspace/basalt-llm/risu.env",
 )
 
 
@@ -263,7 +266,14 @@ class OtherRunning:
     family: str
 
 
-Fact = Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning
+@dataclass(frozen=True)
+class Unreadable:
+    """要操作的家族有保存的設定，但讀不到；path 是它在 Remote Host 上的位置。"""
+
+    path: str
+
+
+Fact = Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning | Unreadable
 
 
 def parse_fact(line: str) -> tuple[str, Fact | None]:
@@ -291,6 +301,8 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
     extras = ([], ["other"], ["leftover"], ["other", "leftover"])
     if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in extras:
         return before, NoDeployment(values[1], "other" in values[2:], "leftover" in values[2:])
+    if marker and values[0] == "unreadable" and values[1:] in families:
+        return before, Unreadable((_BASALT if values[1] == _BASALT.family else _CLASSIC).settings_file)
     if marker and values == ["engine-needed"]:
         return before, EngineNeeded()
     if marker and values[0] == "other-running" and values[1:] in families:

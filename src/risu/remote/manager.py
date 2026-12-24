@@ -1523,8 +1523,9 @@ def main(action, value=None):
     )
     # llama-server 啟動時才讀 Key：Key 檔改過就要重啟它。
     key_changed = ENGINE_KEY.exists() and ENGINE_KEY.read_text().strip() != rows[0][1]
-    restart_backend = action in ('switch', 'restart') or bool(
-        old and (target['private_port'] != old['private_port'] or memory_changed or key_changed)
+    # 沒有保存的設定時，還在執行的引擎不沿用。
+    restart_backend = action in ('switch', 'restart') or not old or bool(
+        target['private_port'] != old['private_port'] or memory_changed or key_changed
     )
     try:
         if was_gateway or (restart_backend and was_llama):

@@ -13,6 +13,9 @@ risu_record_file=''  # 這次操作的紀錄；空的表示結束時不寫
 risu_old_held=''   # 已經取得 v0.1.0 鎖的家族
 risu_had_state=''  # deploy 開始時自己的家族已經有部署
 risu_unknown=()    # 無法判斷的服務程序（PID → 類）；grep 不能執行時在 0
+# 兩個家族保存設定的位置。
+risu_config=/workspace/student-llm/config.json
+risu_env=/workspace/basalt-llm/risu.env
 
 # 回報另一個操作正在執行：操作、家族、開始時間，安裝系統套件時再加 packages；讀不出是哪一個時不帶值。
 risu_report_busy() {
@@ -204,11 +207,11 @@ risu_look_stop() {
     exec 7<&-
 }
 
-# risu_saved <家族>：有保存的設定時回傳 0。
+# risu_saved <家族>：保存設定的位置上有東西時回傳 0；讀不讀得到由 settings.sh 判斷。
 risu_saved() {
-    local state=/workspace/student-llm/config.json
-    [[ $1 != basalt ]] || state=/workspace/basalt-llm/risu.env
-    [[ -s $state ]]
+    local state=$risu_config
+    [[ $1 != basalt ]] || state=$risu_env
+    [[ -e $state || -L $state ]]
 }
 
 # risu_services <家族>：0 有它的服務程序、1 沒有、2 無法判斷（原因記在 risu_unknown）。
@@ -263,8 +266,6 @@ risu_report_no_deployment() {
 
 # 家族確定後立刻記下這次的操作，給被拒絕的指令與 status 看。
 risu_family() {
-    local app=/workspace/student-llm state=config.json
-    [[ $1 != basalt ]] || { app=/workspace/basalt-llm; state=risu.env; }
     case $risu_action in
         deploy|switch|restart|stop|prepare)
             risu_kind=$1
@@ -272,7 +273,7 @@ risu_family() {
             risu_note ;;
         status)
             # 這個家族的首次部署還在進行、沒有設定可以回報：只說明進行中的操作。
-            [[ $1 != "$risu_running" || -s $app/$state ]] || exit 0 ;;
+            [[ $1 != "$risu_running" ]] || risu_saved "$1" || exit 0 ;;
     esac
 }
 

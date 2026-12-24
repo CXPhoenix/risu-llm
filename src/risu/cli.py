@@ -159,7 +159,8 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
     # status 的拒絕和其他指令一樣寫到 stderr。
-    stream = sys.stderr if isinstance(fact, (deploy.NoDeployment, deploy.EngineNeeded)) else sys.stdout
+    on_stderr = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable)
+    stream = sys.stderr if isinstance(fact, on_stderr) else sys.stdout
     if isinstance(fact, deploy.EngineNeeded):
         report = refusal = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
     elif isinstance(fact, deploy.OtherRunning):
@@ -172,6 +173,12 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
             refusal = f"Port {fact.port} 被別的程式占用：{clean_value(fact.program)}（PID {fact.pid}）。"
         if fact.gateway:
             refusal += f"\n這個部署的 Gateway 仍在執行，要停止它：{_command(args, 'stop')}"
+        report = refusal
+    elif isinstance(fact, deploy.Unreadable):
+        refusal = (
+            f"讀不到已保存的設定：{fact.path}\n"
+            "把這個檔案移到別處之後，可以重新執行首次 deploy；那次 deploy 會先停止這個家族還在執行的舊引擎與 Gateway。"
+        )
         report = refusal
     elif isinstance(fact, deploy.NoDeployment):
         refusal = "尚未完成首次部署。請先執行 risu deploy。"

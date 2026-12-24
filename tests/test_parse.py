@@ -150,6 +150,14 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
             f"{family} 尚未完成首次部署。\n"
             f"這個家族還有 RISU 啟動的服務在執行。停止它們：risu stop gpu --engine {engine}\n{another}{unchanged}"
         ))
+    # 保存的設定讀不到：檔案位置由家族決定。
+    advice = "把這個檔案移到別處之後，可以重新執行首次 deploy；那次 deploy 會先停止這個家族還在執行的舊引擎與 Gateway。"
+    for family, path in (
+        ("classic", "/workspace/student-llm/config.json"), ("basalt", "/workspace/basalt-llm/risu.env"),
+    ):
+        assert shown(f"RISU-FACT\tunreadable\t{family}\n") == (
+            "", f"讀不到已保存的設定：{path}\n{advice}\n{unchanged}"
+        )
     # 兩種部署都在而沒有指定；另一個家族的服務在執行時給出停止它的指令。
     needed = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。\n"
     assert shown("RISU-FACT\tengine-needed\n") == ("", needed + unchanged)
@@ -167,6 +175,7 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
         "port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra", "unknown\tflock",
         "engine-needed\textra", "other-running", "other-running\tvllm", "other-running\tbasalt\textra",
         "no-deployment\tclassic\tleftover\tother", "no-deployment\tbasalt\tleftover\textra",
+        "unreadable", "unreadable\tvllm", "unreadable\tclassic\t/etc/passwd",
     ):
         assert shown(f"\x1b[31mRISU-FACT\t{values}\x1b[0m\n") == (f"RISU-FACT\t{values}\n", "")
 

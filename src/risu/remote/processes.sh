@@ -408,7 +408,7 @@ end_services() {
 earlier_state() {
   local up=''
   local -a MEMBERS=() UNKNOWN=() alive=() PARENTS=()
-  [[ -s $2 ]] || { echo none; return; }
+  [[ -e $2 || -L $2 ]] || { echo none; return; }
   list_services "$1"
   (( ! ${#UNKNOWN[@]} )) || { echo unknown; return; }
   running_members gateway
