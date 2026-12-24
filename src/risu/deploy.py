@@ -89,6 +89,17 @@ def _stack(engine: str) -> _Stack:
     return _BASALT if engine == "basalt" else _CLASSIC
 
 
+def _trimmed(hf_token: str | None) -> str:
+    """貼上的 token 常帶空白或換行：移除 CR、LF 與頭尾空白。之後是空的就當作沒有給。"""
+    return (hf_token or "").replace("\r", "").replace("\n", "").strip()
+
+
+def hide_token(text: str, hf_token: str | None) -> str:
+    """把 text 裡的 token 換成 [REDACTED]。太短的 token 不找：一般的文字也會剛好含有它。"""
+    token = _trimmed(hf_token)
+    return text.replace(token, "[REDACTED]") if len(token) >= 8 else text
+
+
 def model_settings(
     *,
     engine: str = "llama.cpp",
@@ -109,13 +120,12 @@ def model_settings(
     腳本會沿用 Remote Host 上既有的設定。
     """
     _stack(engine)
-    # 貼上的 token 常帶空白或換行；移除 CR、LF 與頭尾空白之後是空的就當作沒有給。
-    token = (hf_token or "").replace("\r", "").replace("\n", "").strip()
-    # 貼錯欄位的 token 會被保存與顯示：連線之前拒絕。太短的值不比，一般的值也會剛好含有它。
+    token = _trimmed(hf_token)
+    # 貼錯欄位的 token 會被保存與顯示：連線之前拒絕。
     for value, option in (
         (model_path, "--model-path"), (repo, "--repo"), (file, "--file"), (revision, "--revision"), (name, "--name"),
     ):
-        if value and len(token) >= 8 and token in value:
+        if value and hide_token(value, hf_token) != value:
             raise ValueError(f"{option} 的值看起來含有 Hugging Face token")
     needs_file = engine != "vllm"
     if model_path and (repo or file):

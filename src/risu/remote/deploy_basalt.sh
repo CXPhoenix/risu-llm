@@ -240,23 +240,17 @@ resolved() {
   printf '%s' "${path//$'\n'/ }"
 }
 
-# 保存的模型檔在 <路徑>：FILE_STATE 是 missing（不在或讀不到）、changed（大小或時間和記錄的不同）或 intact。
-file_state() {
-  local facts
-  FILE_STATE=missing
-  # 先看是不是一般檔案：讀 FIFO 會停住。
-  [[ -f "$1" ]] && head -c 1 -- "$1" >/dev/null 2>&1 && facts="$(stat -L -c '%s %Y' -- "$1")" || return 0
-  FILE_STATE=intact
-  [[ -z "$S_SIZE" || -z "$S_MTIME" || "$facts" == "$S_SIZE $S_MTIME" ]] || FILE_STATE=changed
-}
-
 # 保存的模型與執行檔現在的狀態，不改任何東西。MODEL_STATE 依序第一個符合的：missing、moved、changed、intact。
 saved_states() {
-  file_state "$S_MODEL"
-  MODEL_STATE=$FILE_STATE
-  # moved 只用在主機上的模型，而且要有記錄的位置；下載的模型只看要載入的那個檔。
-  [[ "$MODEL_STATE" == missing || "$S_SOURCE" != local || -z "$S_LOCATION" ]] \
-    || [[ "$(resolved "$S_MODEL" 2>/dev/null)" == "$S_LOCATION" ]] || MODEL_STATE=moved
+  local facts
+  MODEL_STATE=missing
+  # 先看是不是一般檔案：讀 FIFO 會停住。
+  if [[ -f "$S_MODEL" ]] && head -c 1 -- "$S_MODEL" >/dev/null 2>&1 && facts="$(stat -L -c '%s %Y' -- "$S_MODEL")"; then
+    MODEL_STATE=intact
+    [[ -z "$S_SIZE" || -z "$S_MTIME" || "$facts" == "$S_SIZE $S_MTIME" ]] || MODEL_STATE=changed
+    # moved 只用在主機上的模型，而且要有記錄的位置；下載的模型只看要載入的那個檔。
+    [[ "$S_SOURCE" != local || -z "$S_LOCATION" || "$(resolved "$S_MODEL" 2>/dev/null)" == "$S_LOCATION" ]] || MODEL_STATE=moved
+  fi
   EXECUTABLE_STATE=missing
   [[ ! -f "$S_HOME/bin/basalt" || ! -x "$S_HOME/bin/basalt" || ! -f "$S_HOME/pyproject.toml" ]] \
     || EXECUTABLE_STATE=intact
@@ -288,16 +282,12 @@ refuse_different() {
   exit 1
 }
 
-# 要求的路徑是不是保存的模型：通到保存的位置，而且檔案沒有換過。
+# 要求的路徑是不是保存的模型：和它是同一個檔，而且保存的模型完好。
+# 要求的路徑可能含有誤貼的 Key：只用內建的比較，不交給外部程序。
 same_path() {
-  local location now
-  # 不存在的路徑可能是誤貼的 Key：不放進外部程序的參數。
-  [[ -e "$1" ]] || return
-  location="${S_LOCATION:-$(resolved "$S_MODEL" 2>/dev/null)}" || return
-  now="$(resolved "$1" 2>/dev/null)" || return
-  [[ "$now" == "$location" ]] || return
-  file_state "$1"
-  [[ "$FILE_STATE" == intact ]]
+  [[ "$1" -ef "$S_MODEL" ]] || return
+  saved_states
+  [[ "$MODEL_STATE" == intact ]]
 }
 
 # difference <項目> <已保存> <這次要求>

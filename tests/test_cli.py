@@ -189,6 +189,15 @@ def test_a_value_holding_the_hugging_face_token_is_rejected_before_connecting(co
     assert _TOKEN not in out + err
 
 
+@pytest.mark.parametrize("option", ["--context", "--parallel", "--engine"])
+def test_a_rejected_value_holding_the_hugging_face_token_is_not_shown(option):
+    given = (option, f"at-{_TOKEN}")
+    code, out, err = risu("deploy", "root@127.0.0.1", "--port", "1", *given, env={"HF_TOKEN": f" {_TOKEN}\n"})
+
+    assert (code, out) == (2, "")
+    assert option in err and "at-[REDACTED]" in err and _TOKEN not in err, err
+
+
 def test_vllm_does_not_accept_a_file_name():
     code, _, err = risu(
         "deploy", "root@127.0.0.1", "--port", "1", "--engine", "vllm",

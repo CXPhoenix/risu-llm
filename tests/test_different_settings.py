@@ -182,10 +182,10 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     # 不必重啟引擎的 deploy 沒通過驗證，保存的模型檔又不完好：引擎照常服務，不停也不重啟。
     weights, away = "/models/local.gguf", "/root/local.gguf.away"
 
-    def fails_and_keeps_the_engine() -> None:
-        engine = pids_named(name, "llama-server")
-        code, out, err = risu("deploy", *host)
-        assert (code, pids_named(name, "llama-server")) == (1, engine) and engine, out + err
+    def fails_and_keeps_the_engine(process: str = "llama-server", *options: str) -> None:
+        engine = pids_named(name, process)
+        code, out, err = risu("deploy", *host, *options)
+        assert (code, pids_named(name, process)) == (1, engine) and engine, out + err
         # 沒有檢查模型，就不說檢查過。
         assert "Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。" in err.splitlines(), err
         assert "原服務狀態已恢復。" in err.splitlines() and pids_named(name, "caddy*"), out + err
@@ -392,14 +392,19 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     run("deploy", "--engine", "vllm")
     (engine_pid,) = pids_named(name, "vllm")
 
-    # 只剩 Gateway、保存的設定沒有檔案紀錄、模型目錄是空的：啟動引擎之前先檢查目錄。
+    # 保存的設定沒有檔案紀錄、模型目錄是空的：執行中的引擎不停；只剩 Gateway 時在停止它之前拒絕。
+    write(_CONFIG, json.dumps({key: value for key, value in saved().items() if key != "model_files"}))
+    in_host(name, "sh", "-c", 'mv "$1" /root/folder.away && mkdir "$1"', "sh", folder)
+    set_behaviour(name, "reply-text", "x")
+    fails_and_keeps_the_engine("vllm", "--engine", "vllm")
+    clear_behaviour(name, "reply-text")
     supervisor = json.loads(in_host(name, "cat", f"{_APP}/run/vllm.json"))["pid"]
     send_signal(name, engine_pid, "KILL")
     wait_until_gone(name, supervisor)
-    write(_CONFIG, json.dumps({key: value for key, value in saved().items() if key != "model_files"}))
-    in_host(name, "sh", "-c", 'mv "$1" /root/folder.away && mkdir "$1"', "sh", folder)
     assert pids_named(name, "caddy*")
-    stops_nothing("模型目錄缺少 config.json", "--engine", "vllm")
+    assert recorded("deploy", "--engine", "vllm")[:2] == [
+        unusable, "從已保存的路徑讀不到模型檔。請先讓檔案恢復，再執行一次同樣的指令，照那時的說明做。",
+    ]
 
 
 _BASALT_APP = "/workspace/basalt-llm"
@@ -470,19 +475,21 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
             (*other, *everything),
         )
 
-    # 要求的路徑含 API Key 時，輸出與程序參數都沒有 Key，也沒有指令。
+    # 要求的路徑含 API Key 時，不論檔案在不在，輸出與程序參數都沒有 Key，也沒有指令。
     key = in_host(name, "cat", f"{_BASALT_APP}/secrets/api-key.txt").decode().strip()
+    copy = 'IFS= read -r to && cp /models/local.basalt "$to"'
+    in_host(name, "sh", "-c", copy, input=f"/models/at-{key}.basalt\n".encode())
     with recording_execs(machine, client_key) as recording:
         with without_python():
-            lines = refused("deploy", *engine, "--model-path", f"/models/at-{key}.basalt")
+            for place in ("at", "gone"):
+                assert refused("deploy", *engine, "--model-path", f"/models/{place}-{key}.basalt") == [
+                    _DIFFERS,
+                    f"{saved_model}--model-path /models/{place}-[REDACTED].basalt",
+                    "這次要求的值含有 API Key，所以不顯示指令。"
+                    "要執行這個變更，請對同一台主機、用同樣的連線選項執行 risu switch，加上這次 deploy 的選項。",
+                ]
         execs = recording.finish()
     assert execs and not [e.args for e in execs if any(key in arg for arg in e.args)]
-    assert lines == [
-        _DIFFERS,
-        saved_model + "--model-path /models/at-[REDACTED].basalt",
-        "這次要求的值含有 API Key，所以不顯示指令。"
-        "要執行這個變更，請對同一台主機、用同樣的連線選項執行 risu switch，加上這次 deploy 的選項。",
-    ]
 
     # 引擎結束、只剩 Gateway 時同樣拒絕，Gateway 不動。
     (engine_pid,) = pids_named(name, "basalt")
@@ -530,6 +537,8 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
     in_host(name, "ln", "-sfn", second, link)
     stop_and_switch("已保存的模型路徑現在通到別的位置。switch 會載入這個路徑現在的檔案。")
     assert [saved()[item] for item in ("MODEL", "LOCATION")] == [link, second]
+    # 連結通到的那個路徑也是同一個模型。
+    run("deploy", *engine, "--model-path", second)
 
     # 連結的目標名稱有換行：保存的位置是一行，同樣的 deploy 仍算相同。
     broken = "/models/two\nlines.basalt"

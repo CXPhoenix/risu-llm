@@ -583,7 +583,8 @@ def files_state(conf):
     vllm = conf.get('engine') == 'vllm'  # path 是模型目錄
     folder = path if vllm else path.parent
     try:
-        if vllm and not path.is_dir():
+        # v0.1.0 的設定沒有檔案紀錄：目錄空了也看得出來。
+        if vllm and not (path / 'config.json').is_file():
             return 'missing'
         for file in [*([] if vllm else [path]), *(folder / name for name in recorded)]:
             if not file.is_file():
@@ -1694,7 +1695,6 @@ def main(action, value=None):
     if reused and (restart_backend or not was_llama):
         # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
         if engine == 'vllm':
-            transformers_directory(target['path'])  # v0.1.0 的設定沒有檔案紀錄，目錄空了也算完好
             check_vllm(target['binary'], target)
         else:
             check_server(target['binary'])

@@ -7,6 +7,7 @@ import sys
 from contextlib import closing
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
+from typing import NoReturn
 
 from risu import deploy
 from risu.preflight import ProtocolError, run_preflight
@@ -69,8 +70,15 @@ def _add_host_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--known-hosts", help="known_hosts 檔（預設 ~/.ssh/known_hosts）")
 
 
+class _Parser(argparse.ArgumentParser):
+    """錯誤訊息會印出給錯的值；貼錯欄位的 Hugging Face token 不顯示。子指令沿用同一個類別。"""
+
+    def error(self, message: str) -> NoReturn:
+        super().error(deploy.hide_token(message, os.environ.get("HF_TOKEN")))
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="risu",
         description="RISU：經 SSH 在遠端主機上建立與維運 inference service。",
     )
