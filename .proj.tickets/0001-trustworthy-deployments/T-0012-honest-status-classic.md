@@ -155,3 +155,30 @@ Leftover services of Basalt are tested in T-0013. Two existing tests change what
 a warning (`test_own_processes.py`, `test_shortened_limits.py`); that no key reaches a foreign process stays asserted. In
 `test_deployment.py`, `test_one_operation.py`, `test_own_scripts.py` and `test_key.py` only the wording of `status` and `verify`
 changes.
+
+### 2026-12-24 — additions before the comparison with T-0010
+
+Decided by the master under the user's advance acceptance of 2026-12-24, after comparing the plans of T-0010 to T-0019. Where these
+entries differ from the plan above, they apply. Goal, criteria, number of containers and rows of the table are unchanged.
+
+- **512 tokens.** The reply check always allows 512 tokens. `CLASSROOM_TEST_MAX_TOKENS` and the saved `test_tokens` are removed; an old
+  value is ignored and is never a difference. If only reasoning came back, the message says that the model gave no answer within 512
+  tokens and that another model is needed. A model that ignores the field for no reasoning can no longer be given more tokens.
+- **Order of the key check.** Requests without a key and with a wrong key at the Gateway; the valid key; a wrong key at the Inference
+  Engine's own port, on the chat path; a path outside the API. While a model is loading, the check so ends at the valid key with "no
+  answer".
+- **D2** covers the model list only. 503 from the properties of llama.cpp means that the model cannot be told.
+- **Where results go.** `status` and `verify` print them on stdout. During `deploy`, `switch` and `restart` a check that did not pass is
+  printed on stderr with its reason only; the next step comes from the script (T-0014).
+- **Next commands.** An Inference Engine that answers with an HTTP error: `risu status` again later, `risu restart` if it stays so. A
+  refused or missing internal key of vLLM: `risu restart`, which makes both sides use the same file again; not for a file with an unusable
+  format, which `restart` refuses. The commands of AC-59 come from one function of T-0010, and their engine is the saved one, not the
+  option of the command.
+- **Real engines, observed by the master.** llama.cpp b12864: a path through links is saved resolved and reported the same; while loading,
+  no listener for 1 to 2 s, then 503. vLLM 0.24.0: name, path, context and parallel slots can be read as planned, and every check
+  answered within 0.1 s also with 20 conversations. The path through links was still being observed for vLLM.
+- **Known limit.** Without a reasoning parser, vLLM returns reasoning as part of the content, so the reply check cannot tell it from an
+  answer.
+- **Tests.** Row 4 also expects both commands for the HTTP error. Row 10 also expects `--engine vllm` in a printed `risu switch` when the
+  command was given without `--engine`. Row 14 also has a saved `test_tokens` of 1024 (must turn it red: an old value counts as a
+  difference). The helper that replaces the Gateway lives in `probes.py`.
