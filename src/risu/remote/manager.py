@@ -1694,12 +1694,14 @@ def main(action, value=None):
     if reused and (restart_backend or not was_llama):
         # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
         if engine == 'vllm':
+            transformers_directory(target['path'])  # v0.1.0 的設定沒有檔案紀錄，目錄空了也算完好
             check_vllm(target['binary'], target)
         else:
             check_server(target['binary'])
     try:
         if was_gateway or (restart_backend and was_llama):
-            say('模型與 Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。')
+            checked = 'Gateway' if reused and was_llama and not restart_backend else '模型與 Gateway'
+            say(f'{checked} 預檢已完成；現在切換服務，進行中的請求會中斷。')
         stop_services(restart_backend)
         candidate.replace(gateway_path(target))
         activate_runtime(target)

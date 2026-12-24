@@ -5,6 +5,7 @@ import shlex
 from contextlib import contextmanager
 from functools import partial
 
+from exec_record import recording_execs
 from probes import (
     clear_behaviour, end_foreign, events, gateway_status, in_host, install, listening_ports, loaded_model, pids_named,
     refused_unchanged, send_signal, service_pids, set_behaviour, start_foreign, wait_until_gone, workspace_state,
@@ -185,6 +186,8 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
         engine = pids_named(name, "llama-server")
         code, out, err = risu("deploy", *host)
         assert (code, pids_named(name, "llama-server")) == (1, engine) and engine, out + err
+        # 沒有檢查模型，就不說檢查過。
+        assert "Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。" in err.splitlines(), err
         assert "原服務狀態已恢復。" in err.splitlines() and pids_named(name, "caddy*"), out + err
 
     set_behaviour(name, "reply-text", "x")
@@ -387,7 +390,16 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     stops_nothing("vllm serve 缺少必要參數或無法執行", "--engine", "vllm")
     in_host(name, "cp", "-p", "/root/vllm.kept", program)
     run("deploy", "--engine", "vllm")
-    assert pids_named(name, "vllm")
+    (engine_pid,) = pids_named(name, "vllm")
+
+    # 只剩 Gateway、保存的設定沒有檔案紀錄、模型目錄是空的：啟動引擎之前先檢查目錄。
+    supervisor = json.loads(in_host(name, "cat", f"{_APP}/run/vllm.json"))["pid"]
+    send_signal(name, engine_pid, "KILL")
+    wait_until_gone(name, supervisor)
+    write(_CONFIG, json.dumps({key: value for key, value in saved().items() if key != "model_files"}))
+    in_host(name, "sh", "-c", 'mv "$1" /root/folder.away && mkdir "$1"', "sh", folder)
+    assert pids_named(name, "caddy*")
+    stops_nothing("模型目錄缺少 config.json", "--engine", "vllm")
 
 
 _BASALT_APP = "/workspace/basalt-llm"
@@ -396,7 +408,7 @@ _BASALT_SETTINGS = f"{_BASALT_APP}/risu.env"
 
 def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
     # 主機自己匯出的同名變數不是這次要求的設定。
-    machine = new_host(environment={"MODEL_NAME": "host-name", "CTX_SIZE": "4096"})
+    machine = new_host("--cap-add", "SYS_PTRACE", environment={"MODEL_NAME": "host-name", "CTX_SIZE": "4096"})
     name, host = machine.container, ssh_options(machine, client_key)
     engine = ("--engine", "basalt")
     refused = partial(refused_unchanged, name, host)
@@ -458,10 +470,13 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
             (*other, *everything),
         )
 
-    # 要求的路徑含 API Key 時，輸出沒有 Key，也沒有指令。
+    # 要求的路徑含 API Key 時，輸出與程序參數都沒有 Key，也沒有指令。
     key = in_host(name, "cat", f"{_BASALT_APP}/secrets/api-key.txt").decode().strip()
-    with without_python():
-        lines = refused("deploy", *engine, "--model-path", f"/models/at-{key}.basalt")
+    with recording_execs(machine, client_key) as recording:
+        with without_python():
+            lines = refused("deploy", *engine, "--model-path", f"/models/at-{key}.basalt")
+        execs = recording.finish()
+    assert execs and not [e.args for e in execs if any(key in arg for arg in e.args)]
     assert lines == [
         _DIFFERS,
         saved_model + "--model-path /models/at-[REDACTED].basalt",
@@ -613,6 +628,6 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
     program = "/opt/basalt/bin/basalt"
     in_host(name, "mv", program, "/root/basalt.away")
     with without_python():
-        assert_refused("已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。")
+        assert_refused("已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個，沒有安裝時會下載官方版。")
     in_host(name, "mv", "/root/basalt.away", program)
     run("deploy", *engine)

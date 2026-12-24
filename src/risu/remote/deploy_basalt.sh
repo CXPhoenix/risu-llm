@@ -291,6 +291,8 @@ refuse_different() {
 # 要求的路徑是不是保存的模型：通到保存的位置，而且檔案沒有換過。
 same_path() {
   local location now
+  # 不存在的路徑可能是誤貼的 Key：不放進外部程序的參數。
+  [[ -e "$1" ]] || return
   location="${S_LOCATION:-$(resolved "$S_MODEL" 2>/dev/null)}" || return
   now="$(resolved "$1" 2>/dev/null)" || return
   [[ "$now" == "$location" ]] || return

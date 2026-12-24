@@ -231,9 +231,11 @@ def _reload_steps(
         }[model]
         lines.append(said + ("switch 會載入這個路徑現在的檔案。" if same_path else ""))
     if executable == "missing":
-        lines.append("已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。")
-        if engine != "basalt":
-            lines.append(f"沒有安裝的話先執行：{_command(args, 'prepare', engine)}")
+        gone = "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個"
+        if engine == "basalt":
+            lines.append(f"{gone}，沒有安裝時會下載官方版。")
+        else:
+            lines += [f"{gone}。", f"沒有安裝的話先執行：{_command(args, 'prepare', engine)}"]
     if running and (model, executable) != ("intact", "intact"):
         stop = "檔案恢復後仍說模型檔變了時，才停止服務" if restore_first else "先停止服務"
         lines.append(f"{stop}：{_command(args, 'stop', engine)}")

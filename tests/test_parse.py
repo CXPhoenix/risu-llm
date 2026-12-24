@@ -367,7 +367,8 @@ def test_the_state_of_the_saved_files_is_explained_before_the_switch_command(cap
         prepare = f"沒有安裝的話先執行：risu prepare gpu -p 2222 --engine {engine}"
         assert explained("intact\tmissing\tstopped", _SAVED_REPO, engine) == [gone, prepare]
     assert explained("intact\tmissing\trunning", _SAVED_REPO, "basalt") == [
-        gone, "先停止服務：risu stop gpu -p 2222 --engine basalt",
+        gone.replace("那一個。", "那一個，沒有安裝時會下載官方版。"),
+        "先停止服務：risu stop gpu -p 2222 --engine basalt",
     ]
 
     # 模型那一項差異的兩個值相同時，也是用同一個路徑；要求別的模型時不等檔案恢復。

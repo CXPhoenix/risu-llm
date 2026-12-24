@@ -138,6 +138,10 @@ criteria and order do not change.
 - The location of a v0.1.0 Basalt model is not recorded; `deploy` says that it could not compare it.
 - The list of differences hides the key that the key file holds now and every key in the format of RISU, no others. The check for
   the Hugging Face token covers the options of the run, not values that were saved earlier.
+- A wrong value of `--context`, `--parallel` or `--engine` is shown by the parser of the arguments, only on the screen of the
+  person who typed it, as on `main`.
+- When the saved executable is there but cannot run, `deploy` stops no service and gives the reason, but does not name `prepare`
+  and `switch`. T-0014 (`restart`) and T-0016 (`deploy`) handle this.
 - When neither the saved nor the newly named model file can be read, the printed `stop` succeeds and the `switch` after it is
   refused. The message says that the service is gone until a `switch` completes.
 - When the saved path leads elsewhere now, and `deploy` names the file that it led to before, the printed `switch` names the saved
@@ -182,7 +186,8 @@ Decided by the master under the user's advance acceptance of 2026-12-24, after a
   file and executable (AC-03). `main` checked them every time and exited 1 when the check failed. Such a `deploy` exits 0 without
   saying that a file is gone, and restarts only the Gateway. When it fails afterwards and the files are not intact, the Inference
   Engine that it did not restart keeps running.
-- An option whose value contains the Hugging Face token of the run is refused before a connection, for `deploy` and `switch`.
+- An option whose value contains the Hugging Face token of the run is refused before a connection, for `deploy` and `switch`. This
+  covers the five text options: `--model-path`, `--repo`, `--file`, `--revision` and `--name`.
 - For a downloaded Basalt model the file that will be loaded is checked, also after it was moved and linked back.
 
 ### 2026-12-24 — stage 5, coverage report table
@@ -199,9 +204,9 @@ b916eed, the same product code except for one comment: 119 passed. The full run 
 | First `deploy` (row 4) | `classic`; `basalt`; `test_deployment.py`, 3 engines | remote scripts have no number | AC-01, AC-02, AC-67 | The host's variables are proved with the name, model, context, port and parallel slots, not with all 27 |
 | Different settings, llama.cpp and vLLM (rows 5, 8) | `classic` | as above | AC-06, AC-67 | It cannot be told whether a service runs: only the message has a test |
 | Equal settings and kept values, llama.cpp and vLLM (rows 6, 7) | `classic` | as above | AC-06, AC-09; decision 2 | The real Hugging Face Hub |
-| Basalt without a system-wide Python (row 9) | `basalt` | as above | AC-01, AC-06, AC-67 | **Less than the approved plan:** the running model equals the requested one but not the saved one: the comparison does not look at processes; an open Gateway of its own while the settings differ: T-0017 |
+| Basalt without a system-wide Python (row 9) | `basalt` | as above | AC-01, AC-06, AC-67; AC-49 for the arguments of processes | **Less than the approved plan:** the running model equals the requested one but not the saved one: the comparison does not look at processes; an open Gateway of its own while the settings differ: T-0017 |
 | Equal settings and kept values, Basalt (row 10) | `basalt` | as above | AC-09; decision 2 | The real Hugging Face Hub |
-| Saved files not intact (row 11) | `classic`; `basalt` | as above | AC-59; decision 3 | An executable that is there but cannot run, for Basalt: T-0017 |
+| Saved files not intact (row 11) | `classic`; `basalt` | as above | AC-59; decision 3 | An executable that is there but cannot run, for Basalt: T-0017. The empty vLLM folder was added after the committee |
 | v0.1.0 (row 12) | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 engines | as above | AC-06; last criterion | A v0.1.0 Deployment of a model on the Remote Host |
 | Record of the model files (row 13) | `classic` | as above | "Settled" | none |
 
@@ -279,3 +284,22 @@ drove it: 3 passed, exit 0.
 | The refused `deploy` again, `status`, `verify` | exit 0 | exit 0 | exit 0 |
 | `deploy` with a local model file, then the printed `switch` pasted | exit 1, then exit 0 and the local file is loaded | not run | as for llama.cpp |
 | The same `deploy` while that file is gone, and after it came back | exit 1, says to bring the file back first; then exit 0 | not run | as for llama.cpp |
+
+### 2026-12-25 — review committee, round 1
+
+Three reviewers read 8369b25: two agreed, one agreed after changes. The master checked every point and decided under the user's
+advance acceptance of 2026-12-24.
+
+| Finding | Disposition |
+|---|---|
+| The comparison of a requested Basalt path that does not exist (AC-49) | Corrected: such a path is not an argument of any process; the record of processes in `basalt` proves it. Red first |
+| A saved vLLM model folder without a record of its files counted as intact when it was empty, and the Gateway was stopped before the start failed | Corrected: the folder is checked before a service is stopped, as on `main`. `classic` proves it. Red first |
+| A `deploy` that starts no engine said that the model had been checked | Corrected: it names only the Gateway |
+| The advice for a missing Basalt program did not say that `switch` downloads it | Corrected |
+| The refusal without a model could treat "cannot be told" about the other Deployment as "none" | No change: it cannot be reached. `risu_select` calls `risu_refuse_other_running` first (`settings.sh`, lines 115 and 55), which ends the command in that case |
+| The token check covers five options; wrong values of the others are shown locally; an executable that is there but cannot run | Named above as an adjustment and as known limits |
+| The security report claimed more about keys in the environment than is true; README on another engine without a model | Corrected |
+
+After these changes, Windows, two processes: `test_different_settings`, `test_parse`, `test_right_deployment`, `test_v010`,
+`test_cli`, `test_basalt`, `test_deployment` and `test_key`: 82 passed, exit 0. The line numbers of the coverage table are those of
+2c67aba. Linux and the full run follow in the final gate.
