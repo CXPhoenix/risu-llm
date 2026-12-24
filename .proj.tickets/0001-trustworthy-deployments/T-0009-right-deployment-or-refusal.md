@@ -161,3 +161,55 @@ except for the following; scope, criteria, the rows of the table and the number 
 - **"Unchanged"** also leaves out the lock file of `stop` (T-0008). Row 9 adds the comparison of folders to the test of T-0007.
 - **Existing test.** The one that runs `status` and `stop` without free disk space has stand-ins of both families running at once.
   Its `restart` moves behind the end of the other family's services; its assertions stay.
+
+### 2026-12-24 — compared with `main` after the merge of T-0008
+
+Compared with 27f1ed4, which contains T-0006 to T-0008. For the master to judge; no code is written before that.
+
+**Unchanged:** the goal, the criteria, the scope, the order and the 3 new containers. The table gains one row without a container: the
+part of row 1 about leftover services moves into the test of T-0008 that already produces them.
+
+**Already delivered by T-0007 and T-0008:** `stop` without readable settings and for leftover services; the fact `no-deployment` with
+`other` and its message; the check of the ports before the record. **Still to do:** refusals 2 to 5 in one place, AC-68, AC-64, the
+saved facts, folders and permissions, and a `deploy` without saved settings that ends a recorded engine too.
+
+**Interfaces as merged.** These replace the names in the entries above.
+
+- `list_services` tells which processes of a family run. What it could not tell is kept apart and never counts as "none".
+- `risu_has_state` gets three answers: yes, no, cannot be told. With settings in place the answer is yes without a look at processes.
+  "In place" means that something is there, also for the earlier state in the record.
+- When it cannot be told: `deploy`, `switch` and `restart` exit 1 with the reason, and so does every command but `stop` when no
+  family has settings. `status`, `verify` and `key` go on with the only family that has settings. `stop` stays as T-0008 made it.
+- `key` looks for leftover services as well. Listing the processes of a family took less than 0.1 s on a host with 400 processes; `key`
+  as a whole takes about 1.1 s.
+- "No Deployment" is one fact for all commands, with or without `--engine`; refusals of `status` go to stderr.
+
+**From the committee: a refused command creates no folder and changes no permission.** The folder and the locks of v0.1.0 are made
+with the record, all other folders and permissions after it, and only by `deploy`, `switch` and `restart`. `verify` of llama.cpp and
+vLLM creates only its log folder when that is missing. "Unchanged" in the table now includes folders and permissions.
+
+**Known limits of T-0007 and T-0008.**
+
+| Limit | After this ticket |
+|---|---|
+| A refused command creates folders and sets permissions | gone |
+| Services of the other family on a port are refused with the message about the port | gone for `deploy`, `switch` and `restart`; `verify` keeps it, AC-40 does not name it |
+| Only `stop` looks for leftover services | gone |
+| `status` says that a service without a usable record is not running | stays until T-0012 and T-0013 |
+| `stop` is refused during an operation | stays until T-0024 |
+| `verify` also looks at ports that the Remote Host exports | stays; T-0010 deals with the environment of the Remote Host |
+| Containers that share a PID namespace; an environment file that carries the mark | stay; services seen that way can also cause refusal 5 |
+| The others | stay; they do not concern this ticket |
+
+**Table.** Rows not named here stay as they are; the old row 10 (v0.1.0 Deployments) is now row 11.
+
+| # | Change |
+|---|---|
+| 1 | without leftover services |
+| 2 | the engine that runs when the settings are moved away still has its record |
+| 8 | also without `grep`: `key` without `--engine` still prints the key |
+| 9 | compares folders and permissions; the test of T-0007 no longer lets the lock files of v0.1.0 appear |
+| 10 (new) | CLI, existing test of T-0008, no container. AC-58, AC-62. With leftover services only, `verify`, `status` and `key` without `--engine` choose that family, exit 1, say that there is no Deployment and name `risu stop`; with settings of the other family they ask for `--engine`. Must turn it red: only `stop` looks for leftover services; `key` prints a key |
+
+**Existing tests to adapt:** the ones named before still apply: the order of steps in the test without free disk space, valid settings in
+`test_key.py`, and paths with forward slashes in the expected commands, now also in `test_own_processes.py`. No assertion is relaxed.
