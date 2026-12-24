@@ -144,16 +144,22 @@ def model_settings(
         token = (hf_token or "").replace("\r", "").replace("\n", "").strip()
         if token:
             settings["HF_TOKEN"] = token
-    if model_path or repo:
-        # 腳本在缺少名稱時會改向終端機詢問，而經 SSH 執行時沒有終端機。
-        settings["MODEL_NAME"] = name or "class-llm"
-    elif name:
+    if name:
         settings["MODEL_NAME"] = name
     if context is not None:
         settings["CTX_SIZE"] = str(context)
     if parallel is not None:
         settings["PARALLEL"] = str(parallel)
     return settings
+
+
+# 部署腳本讀成設定的變數。主機環境裡的同名變數不是這次要求的設定，執行之前移除。
+_SETTING_VARIABLES = (
+    "MODEL_SOURCE MODEL_REPO MODEL_FILE MODEL_NAME HF_REVISION LOCAL_MODEL_PATH VAULT_MODEL_PATH INFERENCE_ENGINE "
+    "CTX_SIZE PARALLEL PUBLIC_PORT PRIVATE_PORT GATEWAY_KIND GATEWAY_BIND OPENAI_BASE_URL CLASS_LLM_BASE_URL "
+    "N_GPU_LAYERS VLLM_KV_CACHE_GIB VLLM_GPU_MEMORY_UTILIZATION BODY_LIMIT_BYTES CONNECT_TIMEOUT_SECONDS "
+    "RESPONSE_TIMEOUT_SECONDS SHUTDOWN_GRACE_SECONDS SPEC_MODE DRAFT_MODEL_PATH DRAFT_LENGTH MMPROJ_PATH"
+)
 
 
 # 不是 root 時讀不到 /workspace，不能據此判斷主機上有沒有 Deployment。
@@ -182,7 +188,7 @@ def run_action(
     """在 Remote Host 上以指定動作執行部署腳本。engine 為 None 時自動判斷。"""
     if action not in ACTIONS:
         raise ValueError(f"不支援的動作：{action}")
-    lines = [ENV_PRELUDE, "set -euo pipefail"]
+    lines = [ENV_PRELUDE, "set -euo pipefail", f"unset {_SETTING_VARIABLES}"]
     for key, value in (settings or {}).items():
         lines.append(f"export {key}={shlex.quote(value)}")
     if (settings or {}).get("MODEL_SOURCE") == "huggingface":

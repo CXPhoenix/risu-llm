@@ -146,3 +146,14 @@ Two new containers: one for rows 4 to 8 and 11, one for rows 9 to 11. `tests/ssh
 | 11 | decision 3 | CLI, llama.cpp and Basalt | equal settings, but the saved file replaced or the executable gone; engine running or stopped; key file changed | llama.cpp without a restart exits 0; otherwise exit 1, services go on, `stop` (when running) and `switch` named | a service stopped before the refusal; another executable used |
 | 12 | last criterion, AC-06 (3: 25) | CLI, existing v0.1.0 test, 3 engines | the same `deploy` after `main` has moved | the older file is still loaded; what could not be compared is named | a missing fact taken as a difference |
 | 13 | "Settled": `model_files` | file on the host, existing test | a record that belongs to another path, the same `deploy` | equal, exit 0 | size and time of another model compared |
+
+### 2026-12-24 — adjustments during stage 5
+
+Decided by the master under the user's advance acceptance of 2026-12-24, after all plans of the batch were compared.
+
+- Only a refusal under AC-67 leaves no record of the operation. A `deploy` with equal settings that is refused because the saved
+  model or executable is not intact writes one, before folders and any installation.
+- Before such a `deploy` starts the Inference Engine of llama.cpp or vLLM, the saved executable passes the checks that a first
+  `deploy` makes, before a service is stopped. When nothing has to start, the check is not made and the services stay.
+- *Missing* also covers an executable that was tried and cannot run; this ticket does not try it for the comparison.
+- The commands of AC-59 (`prepare`, `stop`, `switch`) come from one function of the CLI, for T-0012, T-0014 and T-0018.

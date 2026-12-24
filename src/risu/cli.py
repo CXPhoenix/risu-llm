@@ -108,10 +108,12 @@ def _parser() -> argparse.ArgumentParser:
         )
         sub.add_argument("--repo", help="Hugging Face 倉庫（owner/repo）")
         sub.add_argument("--file", help="倉庫內的檔名（llama.cpp 的 .gguf、basalt 的 .basalt；vllm 不用）")
-        sub.add_argument("--revision", help="Hugging Face 的 branch、tag 或 commit（預設 main）")
-        sub.add_argument("--name", help="API 的模型名稱（預設 class-llm）")
-        sub.add_argument("--context", type=int, help="總 context tokens（首次部署預設 8192）")
-        sub.add_argument("--parallel", type=int, help="平行推論槽位（首次部署預設 2）")
+        sub.add_argument(
+            "--revision", help="Hugging Face 的 branch、tag 或 commit（預設 main；倉庫與檔案相同時沿用已保存的）"
+        )
+        sub.add_argument("--name", help="API 的模型名稱（首次部署預設 class-llm，之後沿用已保存的）")
+        sub.add_argument("--context", type=int, help="總 context tokens（首次部署預設 8192，之後沿用已保存的）")
+        sub.add_argument("--parallel", type=int, help="平行推論槽位（首次部署預設 2，之後沿用已保存的）")
 
     for name, text in (
         ("status", "顯示服務狀態"),
@@ -194,6 +196,46 @@ def _switch_command(
     return _command(args, "switch", engine, *options, host=host)
 
 
+def _reload_steps(
+    args: argparse.Namespace,
+    engine: str,
+    model: str,
+    executable: str,
+    running: bool,
+    options: list[str],
+    host: tuple[str, ...],
+    same_path: bool,
+    verb: str = "重新載入模型",
+) -> list[str]:
+    """保存的模型與執行檔的狀態說明，要先做的 prepare 與 stop，最後一行一定是 switch 指令。
+
+    model 是 intact、changed、moved 或 missing，executable 是 intact 或 missing；options 是 Operator 的選項，
+    host 是主機給的已保存模型；same_path 表示指令用的是已保存的那個路徑。
+    """
+    lines = []
+    if model == "missing":
+        lines.append(
+            "現在讀不到已保存的模型檔。這次沒有變更任何東西，也沒有停止服務。\n"
+            "請先讓檔案恢復，再執行一次同樣的 deploy。在那之前停止服務，就啟動不回來。\n"
+            "下面的指令等檔案恢復之後才執行。"
+            if same_path else "讀不到已保存的模型檔。"
+        )
+    elif model != "intact":
+        said = {
+            "changed": "已保存的模型檔在載入之後換過。",
+            "moved": "已保存的模型路徑現在通到別的位置，或已經不見。",
+        }[model]
+        lines.append(said + ("switch 會載入這個路徑現在的檔案。" if same_path else ""))
+    if executable == "missing":
+        lines.append("已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。")
+        if engine != "basalt":
+            lines.append(f"沒有安裝的話先執行：{_command(args, 'prepare', engine)}")
+    if running and (model, executable) != ("intact", "intact"):
+        lines.append(f"先停止服務：{_command(args, 'stop', engine)}")
+    lines.append(f"{verb}：{_switch_command(args, engine, options, host=host)}")
+    return lines
+
+
 def _different(
     args: argparse.Namespace, fact: deploy.Different, differences: list[deploy.Difference]
 ) -> str:
@@ -216,37 +258,19 @@ def _different(
     same_path = fact.options[:1] == ("--model-path",) or any(
         item.setting == "model" and item.saved == item.requested for item in differences
     )
-    if fact.model == "missing":
-        lines.append(
-            "現在讀不到已保存的模型檔。這次沒有變更任何東西，也沒有停止服務。\n"
-            "請先讓檔案恢復，再執行一次同樣的 deploy。在那之前停止服務，就啟動不回來。\n"
-            "下面的指令等檔案恢復之後才執行。"
-            if same_path else "讀不到已保存的模型檔。"
-        )
-    elif fact.model != "intact":
-        said = {
-            "changed": "已保存的模型檔在載入之後換過。",
-            "moved": "已保存的模型路徑現在通到別的位置，或已經不見。",
-        }[fact.model]
-        lines.append(said + ("switch 會載入這個路徑現在的檔案。" if same_path else ""))
-    if fact.executable == "missing":
-        lines.append("找不到已保存的推論引擎程式，switch 會使用現在安裝的那一個。")
-        if args.engine != "basalt":
-            lines.append(f"沒有安裝的話先執行：{_command(args, 'prepare', args.engine)}")
-    if fact.running and (fact.model, fact.executable) != ("intact", "intact"):
-        lines.append(f"先停止服務：{_command(args, 'stop', args.engine)}")
     changed = {item.setting for item in differences}
     options = [] if fact.options else _given(args, "model_path", "repo", "file", "revision")
     options += _given(args, *(name for name in ("name", "context", "parallel") if name in changed))
+    verb = "執行這個變更" if differences else "重新載入模型"
+    lines += _reload_steps(
+        args, args.engine, fact.model, fact.executable, fact.running, options, fact.options, same_path, verb
+    )
     # 指令裡不可放 API Key。
     if any("[REDACTED]" in item.requested for item in differences):
-        lines.append(
+        lines[-1] = (
             "這次要求的值含有 API Key，所以不顯示指令。"
             "要執行這個變更，請對同一台主機、用同樣的連線選項執行 risu switch，加上這次 deploy 的選項。"
         )
-    else:
-        verb = "執行這個變更" if differences else "重新載入模型"
-        lines.append(f"{verb}：{_switch_command(args, args.engine, options, host=fact.options)}")
     return "\n".join(lines)
 
 
@@ -324,7 +348,7 @@ def _report_fact(
 
 
 class _Stream:
-    """即時轉印遠端輸出，並記住是否被拒絕、是否出現過腳本向終端機發問的錯誤。
+    """即時轉印遠端輸出，並記住是否被拒絕。
 
     只說明原因的事實收在 results，之後有拒絕就和它一起印。
 
@@ -332,7 +356,6 @@ class _Stream:
     """
 
     def __init__(self, args: argparse.Namespace) -> None:
-        self.asked_terminal = False
         self.refused = False
         self.results: list[deploy.Difference] = []
         self._args = args
@@ -340,8 +363,6 @@ class _Stream:
         self._cleaners = {"stdout": TextCleaner(), "stderr": TextCleaner()}
 
     def __call__(self, name: str, text: str) -> None:
-        if "/dev/tty" in text:
-            self.asked_terminal = True
         if name == "stderr":
             self._print(name, text)
             return
@@ -421,11 +442,6 @@ def _deploy(args: argparse.Namespace) -> int:
         return EXIT_FAILED
     if result.exit_status != 0:
         print(f"\n{args.command} 沒有完成（遠端腳本以 {result.exit_status} 結束）。", file=sys.stderr)
-        if stream.asked_terminal:
-            print(
-                "遠端腳本缺少模型設定。請加上 --model-path，或 --repo（llama.cpp 與 basalt 另加 --file）。",
-                file=sys.stderr,
-            )
         return EXIT_FAILED
     print(
         f"\n完成。要顯示 API Key：{_command(args, 'key', args.engine)}"

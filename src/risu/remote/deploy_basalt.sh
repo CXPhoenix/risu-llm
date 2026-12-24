@@ -218,6 +218,7 @@ PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
 [[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
   || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
 check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
+[[ "$ACTION" != deploy ]] || risu_require_model basalt
 
 verify() {
   local private="$1" port="$2" name="$3" body reply
@@ -367,7 +368,7 @@ hf = os.path.join(os.path.dirname(sys.executable), "hf")
 os.execv(sys.executable, [sys.executable, hf, *sys.argv[1:]])'
 
 # 模型與設定。
-NAME="${MODEL_NAME:-$S_NAME}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
+NAME="${MODEL_NAME:-${S_NAME:-class-llm}}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
 MODEL="$S_MODEL"
 # 模型的來源；這次沒有給模型就沿用紀錄裡的，空值代表不知道。
 SOURCE="$(saved SOURCE)"; REPO="$(saved REPO)"; FILE="$(saved FILE)"

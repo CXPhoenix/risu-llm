@@ -62,6 +62,11 @@ def answer(message):
     print(shown(message), flush=True)
 
 
+def fact(name, *values):
+    """回報給 CLI 的一行事實；每個值併成一行並遮蔽 Key。"""
+    print('\t'.join(['RISU-FACT', name, *map(shown, values)]), flush=True)
+
+
 def write_json(path, data):
     # 暫存檔名帶 PID：同時寫同一個檔案的兩個程序互不干擾。
     temp = path.with_suffix(f'{path.suffix}.{os.getpid()}.tmp')
@@ -83,18 +88,13 @@ def config():
     return json.loads(CONFIG.read_bytes()) if CONFIG.exists() else None
 
 
-def ask(name, label, default=''):
-    preserve_spaces = name == 'LOCAL_MODEL_PATH'
+def required(name, label):
     value = os.environ.get(name, '')
-    if not preserve_spaces:
+    if name != 'LOCAL_MODEL_PATH':  # 路徑的前後空白照原樣
         value = value.strip()
-    if value:
-        return value
-    with open('/dev/tty', 'r+') as tty:
-        tty.write(f'{label}' + (f' [{default}]' if default else '') + ': ')
-        tty.flush()
-        answer = tty.readline().rstrip('\n')
-        return (answer if preserve_spaces else answer.strip()) or default
+    if not value:
+        raise ValueError(f'缺少{label}：請設定 {name}。')
+    return value
 
 
 def positive(name, default, upper):
@@ -134,46 +134,36 @@ def check_single_gguf(filename):
         raise ValueError('這是分片 GGUF。此入門腳本只處理單一 GGUF，請改選單檔版本。')
 
 
-def input_config(old, mode):
+def input_config(old):
+    """首次部署與 switch 的設定：這次要求的，沒有給的沿用保存的或用預設值。"""
     previous = old or {}
     source = requested_source(old)
     engine = os.getenv('INFERENCE_ENGINE') or previous.get('engine', 'llama.cpp')
     if engine not in ('llama.cpp', 'vllm'):
         raise ValueError('INFERENCE_ENGINE 只接受 llama.cpp 或 vllm。')
-    legacy_path = None
-    if old and mode == 'deploy':
-        if old.get('model_source') == 'vault' and source == 'local':
-            # A refreshed wizard can redeploy the identical model. Keep the saved
-            # Vault confinement until an explicit switch selects another source.
-            entered = os.getenv('LOCAL_MODEL_PATH')
-            if entered and Path(entered) == Path(old['vault_model_path']):
-                legacy_path, source = old['vault_model_path'], 'vault'
-        if engine != old.get('engine', 'llama.cpp'):
-            raise ValueError('已有部署且引擎不同；請使用 switch 切換引擎。')
-        if source != old.get('model_source', 'huggingface'):
-            raise ValueError('已有部署且模型來源不同；請使用 switch 切換模型。')
-        if not any(os.getenv(n) for n in ('MODEL_REPO', 'MODEL_FILE', 'LOCAL_MODEL_PATH', 'VAULT_MODEL_PATH', 'MODEL_NAME')):
-            return old.copy()
     if source in ('local', 'vault'):
         path_var = 'LOCAL_MODEL_PATH' if source == 'local' else 'VAULT_MODEL_PATH'
         label = '伺服器上完整 Transformers 模型目錄的絕對路徑' if engine == 'vllm' else '伺服器上單檔 GGUF 的絕對路徑'
-        model = {path_var.lower(): legacy_path or ask(path_var, label)}
+        model = {path_var.lower(): required(path_var, label)}
     else:
-        repo = ask('MODEL_REPO', 'Hugging Face 倉庫（owner/repo）')
-        revision = os.environ.get('HF_REVISION', 'main').strip()
+        repo = required('MODEL_REPO', 'Hugging Face 倉庫（owner/repo）')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*', repo):
             raise ValueError('MODEL_REPO 請填 owner/repo，不是完整網址。')
-        if not revision or any(ord(c) < 32 for c in revision):
-            raise ValueError('HF_REVISION 不可空白或含控制字元。')
-        model = {'repo': repo, 'revision': revision}
+        model = {'repo': repo}
         if engine == 'llama.cpp':
-            filename = ask('MODEL_FILE', 'GGUF 完整檔名（含倉庫內子目錄）')
+            filename = required('MODEL_FILE', 'GGUF 完整檔名（含倉庫內子目錄）')
             path = PurePosixPath(filename)
             if not filename.endswith('.gguf') or path.is_absolute() or '..' in path.parts or '\\' in filename or any(ord(c) < 32 for c in filename):
                 raise ValueError('MODEL_FILE 必須是倉庫內安全的相對 .gguf 路徑。')
             check_single_gguf(filename)
             model['file'] = filename
-    name = ask('MODEL_NAME', 'API 模型名稱', 'class-llm')
+        # 同一個倉庫與檔案而沒給 revision：沿用保存的，不換成 main。
+        same = (previous.get('repo'), previous.get('file')) == (repo, model.get('file'))
+        revision = os.environ.get('HF_REVISION', previous.get('revision', 'main') if same else 'main').strip()
+        if not revision or any(ord(c) < 32 for c in revision):
+            raise ValueError('HF_REVISION 不可空白或含控制字元。')
+        model['revision'] = revision
+    name = os.getenv('MODEL_NAME', '').strip() or previous.get('name', 'class-llm')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', name):
         raise ValueError('MODEL_NAME 請用英數、點、底線、連字號，最多 80 字元。')
     return {**model, 'engine': engine, 'model_source': source, 'name': name,
@@ -231,12 +221,17 @@ def vllm_binary(old, conf):
     binary = next((str(Path(p).resolve()) for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
     if not binary:
         raise RuntimeError('找不到 vllm。請使用已安裝相容 CUDA vLLM 的映像，或設定 VLLM_BIN 為其完整路徑。')
+    check_vllm(binary, conf)
+    return binary
+
+
+def check_vllm(binary, conf):
     required = ['--host', '--port', '--served-model-name', '--max-model-len', '--max-num-seqs', '--load-format', '--api-key']
     required.extend(flag for flag, _ in vllm_memory_options(conf))
     for option in ('--help=all', '--help'):
         result = subprocess.run([binary, 'serve', option], capture_output=True, text=True, timeout=120, env=clean_env())
         if result.returncode == 0 and all(flag in result.stdout + result.stderr for flag in required):
-            return binary
+            return
     raise RuntimeError('vllm serve 缺少必要參數或無法執行；請執行精靈的 preflight 並確認映像版本。')
 
 
@@ -250,6 +245,11 @@ def server_binary(old):
     binary = next((str(Path(p).resolve()) for p in candidates if p and os.access(p, os.X_OK)), None)
     if not binary:
         raise RuntimeError('找不到 llama-server。請先在自己的電腦執行 risu prepare。')
+    return binary, check_server(binary)
+
+
+def check_server(binary):
+    """llama-server 要能執行、有需要的參數、看得到 CUDA 裝置；回傳 --help 的內容。"""
     help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
     help_text = help_result.stdout + help_result.stderr
     if help_result.returncode:
@@ -265,7 +265,7 @@ def server_binary(old):
         (APP / 'logs/llama-devices.txt').write_text(devices)
         if probe.returncode or not re.search(r'CUDA\d+\s*:', devices):
             raise RuntimeError('llama.cpp 未列出 CUDA GPU，請檢查 GPU 驅動、CUDA build 與 logs/llama-devices.txt。')
-    return binary, help_text
+    return help_text
 
 
 def write_private(path, text):
@@ -544,8 +544,142 @@ def model_files(conf):
         suffixes = ('.json', '.model', '.tiktoken', '.jinja', '.safetensors')
         files = [file for file in path.iterdir()
                  if (file.name.endswith(suffixes) or file.name in ('vocab.txt', 'merges.txt')) and file.is_file()]
-    stats = {file.name: file.stat() for file in files}
-    return {name: [info.st_size, info.st_mtime_ns // 10**9] for name, info in stats.items()}
+    return {'path': conf['path'], 'files': {file.name: file_facts(file) for file in files}}
+
+
+def file_facts(file):
+    """大小與修改時間（秒），跟著連結。"""
+    info = file.stat()
+    return [info.st_size, info.st_mtime_ns // 10**9]
+
+
+def recorded_files(conf):
+    """啟動引擎時記下的檔案；沒有記錄、記的是別的路徑或形狀不對時是空的。"""
+    record = conf.get('model_files')
+    if isinstance(record, dict) and record.get('path') == conf['path'] and isinstance(record.get('files'), dict):
+        return record['files']
+    return {}
+
+
+def model_state(conf):
+    """保存的模型現在的狀態，依序第一個符合的：missing（不在或讀不到）、moved（當初要求的路徑通到別的位置或不見了）、
+    changed（和記錄的大小或時間不同）、intact。"""
+    state = files_state(conf)
+    entered = conf.get('local_model_path') or conf.get('vault_model_path')  # 下載的模型沒有
+    if state != 'missing' and entered:
+        try:
+            if str(Path(entered).resolve(strict=True)) != conf['path']:
+                return 'moved'
+        except (OSError, RuntimeError):
+            return 'moved'
+    return state
+
+
+def files_state(conf):
+    """保存的模型檔本身：missing、changed 或 intact。"""
+    path = Path(conf['path'])
+    recorded = recorded_files(conf)
+    vllm = conf.get('engine') == 'vllm'  # path 是模型目錄
+    folder = path if vllm else path.parent
+    try:
+        if vllm and not path.is_dir():
+            return 'missing'
+        for file in [*([] if vllm else [path]), *(folder / name for name in recorded)]:
+            if not file.is_file():
+                return 'missing'
+            with file.open('rb') as handle:
+                handle.read(1)
+        changed = any(file_facts(folder / name) != facts for name, facts in recorded.items())
+    except OSError:
+        return 'missing'
+    return 'changed' if changed else 'intact'
+
+
+def executable_state(conf):
+    """保存的推論引擎程式：missing（不在或不能執行）或 intact。"""
+    binary = conf.get('binary') or ''
+    return 'intact' if os.path.isfile(binary) and os.access(binary, os.X_OK) else 'missing'
+
+
+def model_options(repo=None, file=None, revision=None, path=None):
+    """模型寫成 switch 的選項與值；沒有的部分不寫。"""
+    pairs = (('--repo', repo), ('--file', file), ('--revision', revision), ('--model-path', path))
+    return [word for flag, value in pairs if value for word in (flag, str(value))]
+
+
+def saved_path(conf):
+    """當初要求的模型路徑。"""
+    return conf.get('local_model_path') or conf.get('vault_model_path') or conf['path']
+
+
+def saved_model_options(conf):
+    """讓 switch 載入已保存模型的選項：下載的固定在當時的 commit。"""
+    if conf.get('commit'):
+        return model_options(conf.get('repo'), conf.get('file'), conf['commit'])
+    return model_options(path=saved_path(conf))
+
+
+def model_difference(conf):
+    """這次要求的模型和已保存的不同時回傳兩者的寫法，相同時是 None。來源不同就是不同。"""
+    source = os.environ['MODEL_SOURCE']
+    downloaded = conf.get('model_source', 'huggingface') == 'huggingface'
+    if source == 'huggingface':
+        repo, file = os.getenv('MODEL_REPO'), os.getenv('MODEL_FILE')
+        revision = os.getenv('HF_REVISION', '').strip()
+        requested = model_options(repo, file, revision)
+        same = (downloaded and (conf.get('repo'), conf.get('file')) == (repo, file)
+                and revision in ('', conf.get('revision'), conf.get('commit')))
+    else:
+        path = os.getenv('VAULT_MODEL_PATH' if source == 'vault' else 'LOCAL_MODEL_PATH', '')
+        requested = model_options(path=path)
+        try:
+            same = (not downloaded and str(Path(path).resolve(strict=True)) == conf['path']
+                    and files_state(conf) == 'intact')
+        except (OSError, RuntimeError):
+            same = False
+    if same:
+        return None
+    if downloaded:
+        saved = model_options(conf.get('repo'), conf.get('file'), conf.get('revision'))
+    else:
+        saved = model_options(path=saved_path(conf))
+    return ' '.join(saved), ' '.join(requested)
+
+
+def refuse_different(conf, differences, running):
+    """回報逐項的差異、保存的模型與執行檔的狀態，然後以 1 結束。"""
+    for difference in differences:
+        fact('difference', *difference)
+    options = [] if any(item == 'model' for item, *_ in differences) else saved_model_options(conf)
+    fact('different', model_state(conf), executable_state(conf), running, *options)
+    sys.exit(1)
+
+
+def compare(conf, running):
+    """這次要求的和保存的不同時拒絕。只比這次有給的；不寫任何檔案。"""
+    differences = []
+    engine, saved_engine = os.getenv('INFERENCE_ENGINE'), conf.get('engine', 'llama.cpp')
+    if engine and engine != saved_engine:
+        differences.append(('engine', saved_engine, engine))
+    if os.getenv('MODEL_SOURCE') and (model := model_difference(conf)):
+        differences.append(('model', *model))
+    for item, variable in (('name', 'MODEL_NAME'), ('context', 'CTX_SIZE'), ('parallel', 'PARALLEL')):
+        wanted = os.getenv(variable, '').strip()
+        if not wanted:
+            continue
+        if item not in conf:
+            say(f"已保存的設定沒有記錄 {'名稱' if item == 'name' else item}，沒有比較這一項。")
+        elif str(conf[item]) != wanted:
+            differences.append((item, conf[item], wanted))
+    if differences:
+        refuse_different(conf, differences, running)
+
+
+def check_saved(conf, running):
+    """設定相同的 deploy：引擎沒在執行（deploy 會啟動它）而保存的模型或執行檔不能用時拒絕。"""
+    if ((model_state(conf), executable_state(conf)) != ('intact', 'intact')
+            and not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')):
+        refuse_different(conf, [], running)
 
 
 def start_backend(conf):
@@ -1447,6 +1581,9 @@ def main(action, value=None):
         # 在安裝依賴與下載之前：已保存的與這次要求的 port。
         check_ports(old, runtime_config(saved, use_overrides=True))
         return
+    if action in ('compare', 'check-saved'):
+        (compare if action == 'compare' else check_saved)(old, value)
+        return
     if action == 'model-source':
         print(requested_source(saved))
         return
@@ -1472,7 +1609,9 @@ def main(action, value=None):
     if action in ('rotate-key', 'add-students'):
         change_keys(action, value, old, read_keys())
         return
-    target = old.copy() if action == 'restart' else input_config(saved, action)
+    # 設定相同的 deploy（compare 已通過）和 restart 一樣從保存的設定出發。
+    reused = action == 'deploy' and bool(old)
+    target = old.copy() if action == 'restart' or reused else input_config(saved)
     target['base_url'] = input_base_url(target)
     # Keep runtime settings across a switch, but never inherit the other source's model.
     model_fields = ('repo', 'file', 'revision', 'commit', 'path', 'local_model_path', 'vault_model_path', 'llama_options')
@@ -1493,7 +1632,9 @@ def main(action, value=None):
         raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
     engine = target.setdefault('engine', 'llama.cpp')
     saved_binary = old if old and old.get('engine', 'llama.cpp') == engine else None
-    if engine == 'vllm':
+    if reused:
+        pass  # 模型、路徑、執行檔與它的參數照用保存的
+    elif engine == 'vllm':
         target.pop('llama_options', None)
         target['binary'] = vllm_binary(saved_binary, target)
         target['extra'] = []
@@ -1507,22 +1648,21 @@ def main(action, value=None):
             target['llama_options'] = requested_llama_options()
         options = target.get('llama_options', {})
         target['extra'].extend(llama_option_args(options, help_text))
-    if action == 'deploy' and old:
-        identity = ('repo', 'file', 'revision', 'local_model_path', 'vault_model_path', 'name', 'context', 'parallel', 'gpu_layers', 'binary', 'extra')
-        if target['model_source'] != old.get('model_source', 'huggingface') or any(target.get(k) != old.get(k) for k in identity):
-            raise RuntimeError('已有部署且模型參數不同。請使用 switch 動作；Gateway 與 Port 可在 deploy / restart 明確調整。')
-        target.update({field: old[field] for field in ('path', 'commit') if field in old})
     # Install/version audit and config validation all happen before stopping old services.
     prepare_gateway(target, install=action in ('deploy', 'switch'))
     source = target['model_source']
-    if source in ('local', 'vault'):
+    if reused:
+        pass  # 不查下載站，也不重做模型檔檢查
+    elif source in ('local', 'vault'):
         field = 'local_model_path' if source == 'local' else 'vault_model_path'
         target['path'] = existing_model_path(target[field], engine, source)
-        if action == 'deploy' and old and target['path'] != old.get('path'):
-            raise ValueError('已下載模型的路徑現在指向另一份權重。請使用 switch 載入並驗證新模型。')
         say(f"使用伺服器上已有的模型：{target['path']}")
-    elif action == 'switch' or (action == 'deploy' and not old):
+    elif action != 'restart':
         download(target)
+        # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
+        requested = (target['repo'], target.get('file'), target['revision'])
+        if old and requested == (old.get('repo'), old.get('file'), old.get('commit')):
+            target['revision'] = old['revision']
     elif engine == 'vllm':
         transformers_directory(target['path'])
     elif not Path(target['path']).is_file():
@@ -1543,6 +1683,16 @@ def main(action, value=None):
     restart_backend = action in ('switch', 'restart') or not old or bool(
         target['private_port'] != old['private_port'] or memory_changed or key_changed
     )
+    # 照保存的設定（重新）啟動引擎之前，在停止任何服務之前確認它起得來。
+    if reused and (restart_backend or not was_llama):
+        if (model_state(old), executable_state(old)) != ('intact', 'intact'):
+            raise RuntimeError('要重新啟動推論引擎，但已保存的模型檔或推論引擎程式已經變了或不在。服務沒有停止。'
+                               '請先在自己的電腦執行 risu stop，再執行 risu switch 重新載入模型。')
+        # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
+        if engine == 'vllm':
+            check_vllm(target['binary'], target)
+        else:
+            check_server(target['binary'])
     try:
         if was_gateway or (restart_backend and was_llama):
             say('模型與 Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。')
@@ -1607,12 +1757,12 @@ def verify_stream(conf, key):
 if __name__ == '__main__':
     atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:
         parser.error(args.action + ' 需要學生代號或人數。')
-    if args.action not in ('key', 'rotate-key', 'add-students') and args.value:
+    if args.action not in ('compare', 'check-saved', 'key', 'rotate-key', 'add-students') and args.value:
         parser.error('此動作不接受第二個參數。')
     os.umask(0o077)
     try:

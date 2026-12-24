@@ -118,6 +118,11 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     follow_the_key_hint(run("restart"))
     services_without_tokens()
     assert gateway_status(container, "/v1/models", key) == "200"
+    if engine != "basalt":  # Basalt 的同樣 deploy 仍會下載 main，T-0010 的 Basalt 段處理
+        # main 已經移到新版，同樣的 deploy 之後載入的仍是舊版的內容。
+        _, path = loaded_model(container, engine, key)
+        loaded = f"{path}/{weights}" if weights else path
+        assert in_host(container, "cat", loaded) == models.REPOS[repo][models.OLDER][weights or file]
 
     # 路徑裡含 Key（vLLM 再加內部金鑰）與 U+202E 的模型。路徑由 stdin 傳進容器。
     with_keys = f"/models/at-{'/'.join(secrets)}\u202e/{model}"

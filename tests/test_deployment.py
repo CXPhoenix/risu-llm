@@ -43,7 +43,8 @@ def _assert_saved_facts(container: str, engine: str, repo: str, file: str | None
         folder, names = saved["path"], ("config.json", "tokenizer.json", "merges.txt", "model.safetensors")
     else:
         folder, names = posixpath.dirname(saved["path"]), (file,)
-    assert saved["model_files"] == {name: _size_and_time(container, f"{folder}/{name}") for name in names}
+    files = {name: _size_and_time(container, f"{folder}/{name}") for name in names}
+    assert saved["model_files"] == {"path": saved["path"], "files": files}
 
 
 @pytest.mark.parametrize(

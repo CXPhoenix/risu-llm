@@ -6,7 +6,8 @@ from contextlib import contextmanager
 from functools import partial
 
 from probes import (
-    date, in_host, install, loaded_model, pids_named, refused as busy, send_signal, wait_until_gone, workspace_state,
+    date, in_host, install, loaded_model, pids_named, refused as busy, refused_unchanged, send_signal, service_pids,
+    wait_until_gone, workspace_state,
 )
 from risu_cli import command_words, risu, ssh_options
 
@@ -32,29 +33,12 @@ _AT_THE_RUN_FOLDER = ("mkdir", f'[ "$*" = "-p {_CLASSIC_RUN}" ]')
 _BEFORE_THAT = ("python3", '[ "$*" = "/dev/stdin check" ]')
 
 
-def _services(container: str) -> list[list[int]]:
-    return [pids_named(container, program) for program in ("llama-server", "basalt", "caddy*")]
-
-
-def _refused(container: str, host: list[str], command: str, *options: str) -> list[str]:
-    """command 被拒絕，主機上的檔案、資料夾、權限與服務沒有改變；回傳說明原因的那幾行。"""
-    before = workspace_state(container), _services(container)
-    code, out, err = risu(command, *host, *options)
-    assert (code, out) == (1, ""), (command, out, err)
-    assert (workspace_state(container), _services(container)) == before, command
-    lines = err.splitlines()
-    if command != "status":
-        assert lines.pop() == f"這次的 {command} 沒有執行，主機上沒有任何變更。", err
-    return lines
-
-
 def test_a_command_acts_on_the_right_deployment_or_refuses(new_host, client_key):
     machine = new_host()
     name, host = machine.container, ssh_options(machine, client_key)
     classic_model = ("--model-path", "/models/local.gguf")
 
-    services = partial(_services, name)
-    refused = partial(_refused, name, host)
+    refused = partial(refused_unchanged, name, host)
 
     def run(command: str, *options: str) -> str:
         code, out, err = risu(command, *host, *options)
@@ -155,8 +139,8 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     )
     unreadable = [f"讀不到已保存的設定：{_CLASSIC_SETTINGS}", *advice.split("\n")]
     basalt_unreadable = [f"讀不到已保存的設定：{_BASALT_SETTINGS}", *advice.split("\n")]
-    services = partial(_services, name)
-    refused = partial(_refused, name, host)
+    services = partial(service_pids, name)
+    refused = partial(refused_unchanged, name, host)
 
     def run(command: str, *options: str) -> None:
         code, out, err = risu(command, *host, *options)
@@ -218,7 +202,7 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
 
     def file_facts() -> dict:
         size, mtime = in_host(name, "stat", "-L", "-c", "%s %Y", "/models/other.gguf").split()
-        return {"other.gguf": [int(size), int(mtime)]}
+        return {"path": "/models/other.gguf", "files": {"other.gguf": [int(size), int(mtime)]}}
 
     loaded = saved_facts()
     assert loaded == file_facts()
@@ -234,7 +218,7 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     # stop 不需要讀得到設定。
     broken = cut_in_half()
     run("stop")
-    assert services() == [[], [], []]
+    assert services() == [[], [], [], []]
     assert in_host(name, "cat", _CLASSIC_SETTINGS) == broken
 
     in_host(name, "mv", _CLASSIC_SETTINGS, "/root/config.json.unreadable")
@@ -275,7 +259,7 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     for command in ("status", "key", "restart"):
         assert refused(command) == basalt_unreadable, command
     run("stop")
-    assert services() == [[], [], []]
+    assert services() == [[], [], [], []]
     # T-0026 改成經 `status` 檢查。
     stopped = in_host(name, "cat", "/workspace/risu/basalt-stop").decode()
     assert "earlier=running" in stopped.splitlines(), stopped

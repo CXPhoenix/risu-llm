@@ -339,7 +339,7 @@ def test_the_state_of_the_saved_files_is_explained_before_the_switch_command(cap
         assert explained(f"{model}\tintact\trunning", _SAVED_PATH) == [*by_path, stop]
     assert explained("intact\tintact\trunning", _SAVED_PATH) == []
 
-    gone = "找不到已保存的推論引擎程式，switch 會使用現在安裝的那一個。"
+    gone = "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。"
     for engine in ("llama.cpp", "vllm"):
         prepare = f"沒有安裝的話先執行：risu prepare gpu -p 2222 --engine {engine}"
         assert explained("intact\tmissing\tstopped", _SAVED_REPO, engine) == [gone, prepare]

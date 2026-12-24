@@ -33,12 +33,13 @@ def file_hashes(container: str, *left_out: str) -> str:
 _RISU_OWN = ("/workspace/risu", "/workspace/risu/operation.lock", "/workspace/risu/stop.lock")
 
 
-def workspace_state(container: str) -> str:
+def workspace_state(container: str, *left_out: str) -> str:
     """「沒有變更」比對的內容：file_hashes()，加上每個檔案與資料夾的權限。logs 與 RISU 自己的資料夾、鎖檔不算。"""
     find = "find /workspace -name logs -prune -o -exec stat -c '%a %n' {} + | sort -k 2"
     modes = in_host(container, "sh", "-c", find).decode().splitlines()
-    kept = [line for line in modes if line.split(maxsplit=1)[1] not in _RISU_OWN]
-    return "\n".join([file_hashes(container, *_RISU_OWN), *kept])
+    skipped = (*_RISU_OWN, *left_out)
+    kept = [line for line in modes if line.split(maxsplit=1)[1] not in skipped]
+    return "\n".join([file_hashes(container, *skipped), *kept])
 
 
 def install(container: str, path: str, script: str) -> None:
@@ -104,6 +105,25 @@ def refused(container: str, host: list[str], running: str, earliest: int, comman
     assert f"這次的 {command} 沒有執行，主機上沒有任何變更。" in err.splitlines(), (command, err)
     # 被拒絕的指令沒有開始做事，不另外說它沒有完成。
     assert "沒有完成" not in err, (command, err)
+
+
+def service_pids(container: str) -> list[list[int]]:
+    """三種推論引擎與 Gateway 的 PID。"""
+    return [pids_named(container, program) for program in ("llama-server", "vllm", "basalt", "caddy*")]
+
+
+def refused_unchanged(
+    container: str, host: list[str], command: str, *options: str, left_out: tuple[str, ...] = ()
+) -> list[str]:
+    """command 被拒絕，主機上的檔案、資料夾、權限與服務沒有改變；回傳說明原因的那幾行。left_out 的檔案不比。"""
+    before = workspace_state(container, *left_out), service_pids(container)
+    code, out, err = risu(command, *host, *options)
+    assert (code, out) == (1, ""), (command, out, err)
+    assert (workspace_state(container, *left_out), service_pids(container)) == before, command
+    lines = err.splitlines()
+    if command != "status":
+        assert lines.pop() == f"這次的 {command} 沒有執行，主機上沒有任何變更。", err
+    return lines
 
 
 def hold_lock(container: str, path: str) -> None:
