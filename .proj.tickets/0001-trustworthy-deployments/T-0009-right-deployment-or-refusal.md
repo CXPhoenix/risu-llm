@@ -140,7 +140,8 @@ exits 1.
 - Settings that are complete but were edited to other values are not unreadable.
 - Until T-0011, a Basalt download that did not reach the hub or a failed `switch` can leave a commit on record that does not
   belong to the file.
-- A path that starts with `-` or `@`, or in `cmd.exe` holds `%`, may have to be adapted in a suggested command.
+- A path that starts with `-` or `@`, or in `cmd.exe` holds `%`, may have to be adapted in a suggested command. In `cmd.exe` a
+  path with `&` works only with the quotes replaced as the added line says.
 
 ### 2026-12-23 — design aligned with T-0007 and T-0008
 
@@ -229,16 +230,16 @@ test file but `test_coverage.py`. The run with coverage numbers is the final gat
 
 | Row | Test | Criterion | Seen red by | Not covered, and why |
 |---|---|---|---|---|
-| 1 | `test_right_deployment.py::test_a_command_acts_on_the_right_deployment_or_refuses` | AC-40, AC-58, AC-62, AC-64, AC-67 | the other family not looked at; refusal 5 only for `deploy`; refusals 4 and 5 exchanged; a record before a refusal; the old locks judged by the folder; no second look | `switch` next to running services of the other family, which takes the same way as `restart`; vLLM beyond `verify` |
-| 2 | `…::test_unreadable_settings_keep_every_operation_but_stop_out` | AC-68, AC-67; "Settled" 3 | an empty file as no Deployment; `stop` asking for readable settings; refusals 2 and 3, and 3 and 5 exchanged; a running engine kept; a check that cannot run taken for damage | other kinds of damage than half a file, an empty file and a missing line; unreadable settings during an operation |
+| 1 | `test_right_deployment.py::test_a_command_acts_on_the_right_deployment_or_refuses` | AC-40, AC-58, AC-62, AC-64, AC-67 | the other family not looked at; refusal 5 only for `deploy`; refusals 4 and 5 exchanged; a record before a refusal; the old locks judged by the folder; no second look | `switch` next to running services of the other family, which takes the same way as `restart`; Basalt asked for on a host that has only the other family; vLLM beyond `verify` |
+| 2 | `…::test_unreadable_settings_keep_every_operation_but_stop_out` | AC-68, AC-67; "Settled" 3 | an empty file as no Deployment; `stop` asking for readable settings; refusals 2 and 3, and 3 and 5 exchanged; a running engine kept; a check that cannot run taken for damage | other kinds of damage than half a file, an empty file and a missing line; unreadable settings during an operation; `switch` and `verify` with unreadable settings of Basalt; a model path of several lines |
 | 3 | `test_cli.py::test_the_commands_in_messages_can_be_pasted_into_a_shell` | AC-58, AC-64 | backslashes kept; other quoting rules; no quotes; a command in spite of a quotation mark | seen on Windows only so far, sh comes with the final gate; macOS; the words with further options |
-| 4 | `test_one_operation.py::test_a_first_deploy_in_progress_keeps_other_operations_out` | AC-62, AC-67 | only settings counting as a state | |
+| 4 | `test_one_operation.py::test_a_first_deploy_in_progress_keeps_other_operations_out` | AC-62, AC-67 | only settings counting as a state; `key` asking for `--engine` before it names the operation | |
 | 5 | `test_deployment.py`, 3 engines | "Settled" 1 | a fact missing; the requested name as the commit; every file of a vLLM folder | |
 | 6 | the test of row 2 | "Settled" 1 | size and time taken at every save | vLLM, which uses the same function |
 | 7 | the test of row 2 | "Settled" 2 | always local; always downloaded; the known source derived again | |
 | 8 | `test_one_operation.py::test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded` | design item 9; AC-62 | Python in the shared part; "cannot be told" as no and as yes | a process whose state cannot be read, the other reason for "cannot be told"; `deploy` and `switch` refused for it; the line about the other family next to "no Deployment" |
 | 9 | `test_own_processes.py::test_a_foreign_process_on_a_port_is_named_and_left_alone`, 2 engines | AC-67 | a folder or a permission before the refusal | `verify` creating its log folder |
-| 10 | `test_own_processes.py::test_stop_ends_services_that_no_settings_and_no_records_name` | AC-58, AC-62 | only `stop` looking for leftover services; `key` going on without settings | |
+| 10 | `test_own_processes.py::test_stop_ends_services_that_no_settings_and_no_records_name` | AC-58, AC-62 | only `stop` looking for leftover services; `key` going on without settings | leftover services of Basalt for commands other than `stop`; `switch` and `restart` were not seen red one by one |
 | 11 | `test_v010.py`, 3 engines, unchanged | ticket, last criterion | | |
 | facts | `test_parse.py::test_a_fact_in_the_output_is_read_once_its_line_is_complete` | AC-58, AC-62, AC-68 | facts not known | |
 
@@ -248,12 +249,88 @@ an interruption, and to make the comparison stricter. The test without free disk
 **Different from the plan.** The rule for settings of llama.cpp and vLLM stands in `settings.sh`; there is no new Python module. If
 services of the other family appear while a first `deploy` prepares, they are looked for before the folder is made, so that this
 refusal too leaves nothing. The message after an interruption ends with the command. The stand-in of the hub has one more file for
-vLLM.
+vLLM. Size and time of a Basalt model are taken before the old services are stopped, because the record is written then.
+
+**Exceptions from the testing rules of the spec.** Besides rows 5 to 8, which read the settings, rows 1 and 8 replace commands of the
+host (`mkdir`, `python3`, `grep`) to fix a moment or a cause that the CLI cannot produce.
 
 **Known limits.**
 
 - If the folder of a family exists without its v0.1.0 lock files, a refused command creates these empty files.
 - A first `deploy` holds off v0.1.0 from the moment it writes the record.
 - Services of the other family that start after the second look are not noticed.
-- A path to a Basalt model is saved as given; line breaks in it are not refused.
 - The remote part was run on Ubuntu 24.04, for `status` and `stop` also on 20.04. Not tried: Bash 4.4, ARM64, real engines, a real host.
+
+### 2026-12-24 — stages 6 and 7, dispositions
+
+Reviewed: 320691f against 27f1ed4, by five fresh read-only contexts: Standards (16 findings), Spec (10), old against new behaviour
+(9), security candidates (11) and an independent check of the candidates (3 more). Nothing high. Decided by the master under the
+user's advance acceptance of 2026-12-22, after two independent challengers had looked at the proposals. The user has not reviewed
+them. Security report: [security-T-0009.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0009.md).
+
+Asked by the master and answered: "cannot be told" is handled apart from "no" by every caller, and 567 combinations of command,
+settings, answers and `--engine` give the same result on Bash 4.4, 5.0 and 5.2; settings written by v0.1.0 pass the new check,
+compared rule by rule; while a first model loads, no command suggests `risu stop`. When a `deploy` without saved settings fails, no
+service of llama.cpp or vLLM is left; Basalt writes its settings before it stops the old services and does not end an engine that
+does not finish loading, as before this ticket.
+
+| Finding | Severity | Correction |
+|---|---|---|
+| B-01 (V-01) | medium | Settings can be saved whatever the names of the files in a vLLM folder are |
+| P-01 (B-05) | medium | Settings are read in the same way as they are checked |
+| P-03 | medium | Tests: `switch` and `restart` with leftover services; `status` and `key` with settings of the other family |
+| S-01 (B-06) | medium | A model path of Basalt has to be a single line |
+| S-02 | medium | The exceptions from the testing rules are named above |
+| B-02 (N-1) | low to medium | The messages after a failed first `deploy` say what is true now |
+| P-02 (V-05) | low | `verify` and a refused command leave the permissions of the key file alone; `deploy`, `switch` and `restart` set them |
+| N-2 | low | Of the text files of a vLLM folder only those of the tokenizer are recorded |
+| S-04 | low | Messages speak of a kind of deployment instead of an engine family; the one about unreadable settings gives the way back too |
+| P-04, P-07, S-06 | low | Tests: curly quotation marks; `status --engine` during a first `deploy`; refusals 1 and 2 exchanged |
+| S-03, S-07, S-12, P-05, P-10 | low | Comments, `SOURCES.md`, README and this text |
+
+Moved: B-07 and V-04 to T-0010; P-05 to T-0015; V-07 to the epic on trusted hosts and downloads. Known limits, below: P-08, P-09,
+S-11, V-03, V-11, N-3, B-03, P-06, B-08. Not changed: V-06, which is the approved design; V-08, V-09, V-10, B-04, B-09, S-05, S-08,
+S-09, S-10, S-13 to S-16, which have no effect in practice, are as before this ticket, or are matters of taste.
+
+**More known limits.**
+
+- Without the `run` folder of an existing Deployment, `switch` and `restart` do not hold off v0.1.0.
+- Some messages of the remote scripts name a `risu` command without the connection options.
+- `status`, `key` and `verify` without `--engine` read the environments of other processes. While a process of the Remote Host is stuck in
+  the kernel they can wait; with `--engine` they do not.
+- On a Remote Host that several people use, a process that another user runs through root can cause refusal 5. The suggested
+  `risu stop` can then end that process too.
+- A `deploy`, `switch` or `restart` of vLLM fails if the file system cannot give size and time of a recorded file at that moment.
+- If the key file cannot be used and the other family cannot be told, `key` speaks of the key file only.
+- The reason for "cannot be told" names the process, not the kind of deployment.
+- `verify` of vLLM restores its copy of the internal key when that is missing, and its permissions.
+- Settings written under a language setting other than UTF-8 with other than ASCII characters in the path are not readable.
+- When a `deploy` without saved settings fails and the earlier file of the Gateway cannot be put back, the message says that services
+  may still run although they have ended.
+
+Corrected in 8bcbac4. For B-01, N-2, P-01 and P-02 the correction alone was taken back and its test seen red. Affected tests on that
+code, Windows, one process: 89 passed in 2127 s, exit 0 (`test_right_deployment`, `test_key`, `test_own_processes`,
+`test_one_operation`, `test_deployment`, `test_v010`, `test_basalt`, `test_secrets`, `test_own_scripts`, `test_shortened_limits`, `test_cli`,
+`test_parse`).
+
+### 2026-12-24 — review of the corrections, and stage 8 end to end
+
+**Review of 320691f..8bcbac4**, one round by one fresh read-only context: nothing high or medium, seven low (R-01 to R-07). It found
+the four corrections with a test of their own effective, the messages after a failed first `deploy` true, and the order of the
+refusals and the three answers unchanged. Its dispositions are recorded once the master has decided them.
+
+**End to end**, 8bcbac4. Surface: the CLI, installed from the built wheel on Windows, over SSH against throw-away local containers
+(Ubuntu 24.04) with stand-in engines, a real Caddy and real files. Eight scenarios passed:
+
+- llama.cpp, vLLM and Basalt, each: `preflight`, `deploy` from a repository, `status`, `verify`, `key`, `switch`, `restart`, `stop`
+  twice, `restart` again with the same key; 200 with the key, 401 without; the ports closed after `stop`.
+- A Deployment of v0.1.0 with each engine: `status`, `verify`, `key`, `restart`, `stop`; the key is the same and the new facts are
+  recorded at the `restart`.
+- Both kinds on one Remote Host: the refusals 2 to 5, leftover services, and unreadable settings with the way back; the suggested
+  commands pasted as printed into PowerShell and cmd.exe.
+- Ctrl+C during a first `deploy`: no message suggested `risu stop`, and the suggested `status` could be pasted.
+
+The scenario with both kinds failed in its first run, because the check itself pasted the same `stop` twice and the second one was
+rightly refused. It pasted that command once, into PowerShell, in the second run. No product code was changed in between.
+
+Not covered end to end: real engines and GPUs, a real Remote Host, ARM64, and an Operator on macOS or Linux.
