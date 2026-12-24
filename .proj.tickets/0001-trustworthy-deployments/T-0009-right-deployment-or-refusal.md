@@ -23,13 +23,13 @@ and change nothing.
 
 Brackets name the part of a criterion that this ticket delivers; other tickets deliver the rest.
 
-- [ ] AC-40
-- [ ] AC-58 (`switch`, `restart`, `verify`)
-- [ ] AC-62
-- [ ] AC-64 (the printed `risu stop` command)
-- [ ] AC-67 (the first six refusals)
-- [ ] AC-68
-- [ ] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
+- [x] AC-40
+- [x] AC-58 (`switch`, `restart`, `verify`)
+- [x] AC-62
+- [x] AC-64 (the printed `risu stop` command)
+- [x] AC-67 (the first six refusals)
+- [x] AC-68
+- [x] A healthy v0.1.0 Deployment of each Inference Engine keeps working.
 
 Matrix rows (counted from the top of each section, header excluded): section 1: 22, 23, 38, 55, 63, 64;
 section 3: 19; section 7: 9, 10, 11, 12.
@@ -232,7 +232,7 @@ test file but `test_coverage.py`. The run with coverage numbers is the final gat
 |---|---|---|---|---|
 | 1 | `test_right_deployment.py::test_a_command_acts_on_the_right_deployment_or_refuses` | AC-40, AC-58, AC-62, AC-64, AC-67 | the other family not looked at; refusal 5 only for `deploy`; refusals 4 and 5 exchanged; a record before a refusal; the old locks judged by the folder; no second look | `switch` next to running services of the other family, which takes the same way as `restart`; Basalt asked for on a host that has only the other family; vLLM beyond `verify` |
 | 2 | `…::test_unreadable_settings_keep_every_operation_but_stop_out` | AC-68, AC-67; "Settled" 3 | an empty file as no Deployment; `stop` asking for readable settings; refusals 2 and 3, and 3 and 5 exchanged; a running engine kept; a check that cannot run taken for damage | other kinds of damage than half a file, an empty file and a missing line; unreadable settings during an operation; `switch` and `verify` with unreadable settings of Basalt; a model path of several lines |
-| 3 | `test_cli.py::test_the_commands_in_messages_can_be_pasted_into_a_shell` | AC-58, AC-64 | backslashes kept; other quoting rules; no quotes; a command in spite of a quotation mark | seen on Windows only so far, sh comes with the final gate; macOS; the words with further options |
+| 3 | `test_cli.py::test_the_commands_in_messages_can_be_pasted_into_a_shell` | AC-58, AC-64 | backslashes kept; other quoting rules; no quotes; a command in spite of a quotation mark | sh was not seen red one by one, the test passes there in the final gate; macOS; the words with further options |
 | 4 | `test_one_operation.py::test_a_first_deploy_in_progress_keeps_other_operations_out` | AC-62, AC-67 | only settings counting as a state; `key` asking for `--engine` before it names the operation | |
 | 5 | `test_deployment.py`, 3 engines | "Settled" 1 | a fact missing; the requested name as the commit; every file of a vLLM folder | |
 | 6 | the test of row 2 | "Settled" 1 | size and time taken at every save | vLLM, which uses the same function |
@@ -261,7 +261,9 @@ host (`mkdir`, `python3`, `grep`) to fix a moment or a cause that the CLI cannot
   leave them out.
 - A first `deploy` holds off v0.1.0 from the moment it writes the record.
 - Services of the other family that start after the second look are not noticed.
-- The remote part was run on Ubuntu 24.04, for `status` and `stop` also on 20.04. Not tried: Bash 4.4, ARM64, real engines, a real host.
+- The remote part was run on Ubuntu 24.04, for `status` and `stop` also on 20.04. Not tried: Bash 4.4, ARM64.
+  Real engines on real Remote Hosts were checked by the master with the product of 5b98be7 on two rented machines with an RTX 5090
+  (Ubuntu 22.04), for all three engines; the master records the results.
 
 ### 2026-12-24 — stages 6 and 7, dispositions
 
@@ -374,3 +376,38 @@ On d85f771: two members agree, Codex agrees after changes (four items). Decided 
 | A failed `deploy` without saved settings | The statement here and N-1 in the security report hold only after the old services began to be stopped |
 | `stop` without `--engine` when one kind cannot be told | Known limit added; raised by two members |
 | `grep` that ends with 2 is not taken for "cannot be told" | Not changed: decided and written down in T-0008, because the other way `stop` would fail on normal hosts |
+
+Codex looked at these changes in d4e3e3f and agrees, so all three members agree.
+
+### 2026-12-24 — final gate
+
+Released by the master for d4e3e3f6d858a537e344d7520822cbeaa3bac6c7, clean tree before and after, containing `main` at 27f1ed4. The
+two parts ran one after the other instead of at the same time, decided by the master because the computer had little free memory;
+the commands are unchanged. Each ran once.
+
+| Platform | Command | Exit | Result |
+|---|---|---|---|
+| Ubuntu 24.04 in WSL, Python 3.14.2 | `uv run pytest -n 4 --cov=risu --cov-report=term-missing` | 0 | 247 passed in 430.38s (0:07:10) |
+| Windows, Python 3.14.11 | `uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py` | 0 | 155 passed in 45.95s |
+
+No warnings, nothing skipped. The test that pastes the commands of messages is among the 247 on Linux, where it pastes into sh, and
+among the 155 on Windows, where it pastes into PowerShell and cmd.exe.
+
+| File | Statements | Missed | Coverage | Missed lines |
+|---|---|---|---|---|
+| `cli.py` | 289 | 11 | 96 % | 60-61, 157, 165, 249, 261, 290, 327, 445, 462, 470 |
+| `deploy.py` | 182 | 10 | 95 % | 88, 116, 118, 124, 133, 149, 151, 153, 182, 370 |
+| `preflight.py` | 40 | 0 | 100 % | |
+| `terminal.py` | 53 | 0 | 100 % | |
+| `transport.py` | 87 | 2 | 98 % | 107, 168 |
+| Total | 651 | 23 | 96 % | |
+
+Of the missed lines only 157 and 165 of `cli.py` are from this ticket. They run only on Windows, where the pasting test needs both; the
+numbers are from Linux. The files in `src/risu/remote/`, where most of this ticket is, run on the Remote Host and have no number: the
+coverage report table of stage 5, with the rows added by the corrections, stands for them. The criteria are ticked as verified with
+stand-ins for the engines; the master records the checks on real hosts.
+
+After the gate only this ticket's text was changed: the results above, the ticks, row 3 of the table, one known limit and the last
+answer of the committee.
+
+READY TO MERGE at d4e3e3f6d858a537e344d7520822cbeaa3bac6c7
