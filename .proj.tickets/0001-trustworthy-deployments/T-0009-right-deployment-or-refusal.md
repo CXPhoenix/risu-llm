@@ -2,7 +2,7 @@
 id: T-0009
 title: "The right Deployment, or a clear refusal"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0007]
 ---
 
@@ -411,3 +411,17 @@ After the gate only this ticket's text was changed: the results above, the ticks
 answer of the committee.
 
 READY TO MERGE at d4e3e3f6d858a537e344d7520822cbeaa3bac6c7
+
+### 2026-12-24 — merged
+
+Checked on two rented machines with an RTX 5090 (Ubuntu 22.04) with the product of 5b98be7, which is the product on `main`: Basalt v0.10.0, llama.cpp
+b12864 and vLLM 0.24.0, each with a Gemma 4 model. Basalt and vLLM began as Deployments of v0.1.0 from PyPI. Seen: every command
+refused on an empty host, with nothing changed (Basalt, vLLM); `status` and `key` while a first model loads (llama.cpp); a settings file with a byte order
+mark (llama.cpp, vLLM); and with each engine the saved size and time against the files, half a settings file, and settings moved away while the services
+run, with the `deploy` that then replaces them and keeps the key. llama.cpp next to a Deployment of Basalt: refused while Basalt runs, and `--engine` asked for. vLLM with a folder that has a file
+name that is not UTF-8. 257 checks passed. Two counted as failed because of the check itself: it built a model folder from links, which RISU refuses, and it
+took the folder `tmp` for a leftover. The first was repeated with real files and passed; the second was looked at on the host.
+
+Merged into the local `main` at 1392c7b with `--no-ff`; not pushed. The user authorised local merges for T-0001 to T-0009 on the condition of a
+review against the global context and a committee of several models. All three members agreed, one after corrections of the text. The code and tests on `main` equal the
+gated commit d4e3e3f, so the suite was not run again.

@@ -51,6 +51,8 @@ These fill gaps of the spec.
   too.
 - When Basalt has ended before it is verified, the message names its log file. When the wait for a free port takes too long,
   the message still names the port and, if known, its holder. A program without a readable name is shown by its process id.
+- Until this ticket, Basalt writes its settings before the old services are stopped, and an engine that does not finish loading goes on. The
+  settings are saved after the checks here; size and time of the model are taken together with the start.
 
 ### Approved differences from the spec
 
@@ -85,4 +87,9 @@ last 3 items under "Settled in this ticket". No criterion and no dependency chan
 ### 2026-12-24 — additions after T-0007 and the plan of T-0008
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0009
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
 criterion and no dependency changed.

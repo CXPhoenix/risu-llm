@@ -45,6 +45,10 @@ These fill gaps of the spec.
 - The commands that messages suggest can be pasted into PowerShell; for `cmd.exe` a sentence says how to change the quotes
   (T-0009).
 - The comparison that tells whether model and executable are intact is written here, by the rule in the design of T-0009.
+- `model_files` holds file names only, and the `switch` of v0.1.0 carries it over to the settings of another model. The record gets the path it
+  belongs to; a record without that path, or with another one, counts as no record. The format may change: no release has it yet.
+- Size and time of a file do not prove that its content is the same. Messages do not claim more than that.
+- In the settings of Basalt the value of `LOCATION` can take two lines when the target of a link has a line break in its name.
 
 ## 給使用者（zh-TW）
 
@@ -75,4 +79,9 @@ under "Settled in this ticket". No criterion and no dependency changed.
 ### 2026-12-23 — additions after T-0006 and the plans of T-0007 and T-0009
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0009
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last 3 items under "Settled in this ticket". No
 criterion and no dependency changed.

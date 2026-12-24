@@ -50,6 +50,7 @@ These fill gaps of the spec.
   return itself fails.
 - The earlier state is told from the processes of the Remote Host, not only from the process records. A child process whose parent
   is gone does not count as a running engine.
+- What T-0015 says about when Basalt saves its settings applies to `deploy` on an existing Deployment too.
 
 ### Approved differences from the spec
 
@@ -87,6 +88,11 @@ Decided by the master under the user's advance acceptance of 2026-12-22: the las
 criterion and no dependency changed.
 
 ### 2026-12-24 — additions after T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0009
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
 criterion and no dependency changed.
