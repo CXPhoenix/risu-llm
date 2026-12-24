@@ -164,7 +164,8 @@ hand in stage 8.
 - When a child process is still there after it was ended by force and its parent has already ended, the next `stop` does not
   recognise it, with or without the mark. While its parent is there, both stay and keep the port until the Remote Host is
   restarted.
-- A child process without the mark that starts after RISU has listed the processes, and outlives its parent, is not recognised.
+- A child process without the mark is not recognised when it outlives its parent and started after RISU had listed the
+  processes, or when its state could not be read at that time.
 - While a process of root is stuck in the kernel so that its environment cannot be read, `stop` waits and keeps the lock. Such
   a Remote Host has to be restarted.
 - On a Remote Host that several people use, a process that another user runs through root can be counted in; the operation
@@ -175,7 +176,8 @@ hand in stage 8.
 - A vLLM supervisor started by v0.1.0 keeps its own time for its children until the next `risu restart`.
 - With `SHUTDOWN_GRACE_SECONDS` above 45, replies in progress are cut off after 45 seconds.
 - When `deploy`, `switch` or `restart` of llama.cpp or vLLM fails after it has ended an engine that had no usable record, the
-  engine is not started again; the message says so and names `risu restart`. T-0014, T-0016 and T-0018 replace this.
+  engine is not started again; the message says so and names `risu restart`. A Gateway without a usable record is not started
+  again either, and the message does not say so. T-0014, T-0016 and T-0018 replace this.
 - When an old service of llama.cpp or vLLM does not end, these commands try once more before they fail: about 110 seconds for
   one kind of service, about 220 for both.
 - A `deploy` that begins at the same moment as a `stop` can be refused without the name and start of the `stop`.
@@ -249,6 +251,8 @@ run and this entry in the commit of this entry. The one full run with coverage n
 | 6 | the same test | AC-38 | only the process id compared | |
 | 5, 6 | the same test: a Gateway whose state cannot be read during the wait | design items 3, 4, 6 | taken for ended; the engine left out; forgotten while the engine is handled | readable again only while the engine is handled, and `grep` that cannot be run: tried by hand |
 | 5, 6 | the same test: which processes are read | design item 2 | processes of other users read | |
+| 5, 6 | the same test: a Remote Host whose shell does not expand file names | design item 2 | the setting left as it is | the same setting in a file that RISU sources |
+| 5, 6 | the same test and `test_one_operation.py`, `test_own_processes.py`: messages when a service does not end, cannot be told, or is not started again | design items 6, 7 | each of the three messages missing | `restart` of llama.cpp and vLLM with a process that force does not end: by hand |
 | 7 | the test of row 1, both engines | "Settled" 6 | giving up at the record, or at the copy of the key | a read-only `/workspace`: by hand in stage 8 |
 | 8 | `test_one_operation.py::test_stop_goes_on_next_to_a_prepare` | AC-61; section 6, row 16; "Settled" 5 | the line of `prepare` replaced; `stop.lock` not looked at; refused at an empty line; an empty line in `stop.lock` | Basalt, `switch`, and a `prepare` that installs system packages: tried by hand or shared code; the order in which the locks are taken |
 | 9 | `test_limits.py` | AC-30 | a default changed | |
@@ -285,7 +289,7 @@ Corrected in 11a3848 and the commit of this entry, each change of behaviour with
 | B-01 | medium | A repeated `stop` keeps naming a child process that does not end. Design item 4 |
 | S-01, P-01, S-02, P-08 | medium (record) | A test for the force of the supervisor; the wrong behaviours of the plan that were not yet seen red; this table |
 | V-01 | low to medium | Only the environment of processes of root is read |
-| V-04 | low | The shell options of the Remote Host do not change what RISU finds |
+| V-04 | low | RISU finds the processes also when the Remote Host turns off the expansion of file names in its shell |
 | P-02 | low, then medium | A process about which RISU cannot tell is never forgotten; found by the test that this finding asked for. Design items 3 and 6 |
 | B-02 | low | The message after a failed change says when the engine was not started, and names `risu restart` |
 | B-04, P-03 | low | Basalt says that nothing new was started; every process about which RISU cannot tell is named |
@@ -297,3 +301,23 @@ Not changed: the others, which cannot be reached in practice, are as before this
 
 Tried by hand on 691d305, not kept: `stop` and `deploy` begun at the same moment, 16 times: never both refused, never both at work. A reader that
 begins 12 seconds late receives all of the output and the right exit status.
+
+Re-review of the corrections, one fresh context, one round, on 221ec2f against 691d305: nothing high or medium, and no way found in which `stop`
+reports success wrongly that can be reached in practice. Of its 15 findings, R-02, R-04, R-05, R-11 and R-13 are corrected in the commit of this
+entry: one message, a comment, a test and this text. R-01 concerns this text only: tried by hand, the setting it names has no effect unless it
+names the folder of the processes. The others are not changed: rare, and a repeated `stop` settles them.
+
+### 2026-12-24 — stage 8, end to end
+
+On 221ec2f: the wheel built from it, installed in an environment of its own on Windows, against local sshd containers with stand-ins for the
+engines. The scripts are not kept. 11 cases, all passed.
+
+| Check | Engines | Seen |
+|---|---|---|
+| From an empty host: `stop`, `preflight`, `deploy`, `key`, `status`, `verify`, `stop` twice, `restart`, `switch`, `verify`; settings and records moved away, `stop` twice | all 3 | the first and the last `stop` exit 1 with "no Deployment", everything else exits 0; stdout of `stop` is its answer alone; after each `stop` no service process, no process of the operation and no listener on the two ports; the same key all the time, shown by `key` only |
+| A Deployment of v0.1.0: `key`, `stop` twice, `restart`, `verify`, `stop` | all 3 | exit 0 each; nothing left after `stop`; the same key |
+| `stop` on a read-only `/workspace` | llama.cpp, Basalt | exit 0, nothing left; the files that cannot be removed are named with the reason |
+| The script for a real host, with the real grace periods: a paused engine, no settings and records, a held `prepare` | all 3 | all as expected; the paused engine ended by force after 47, 49 and 64 seconds in all |
+
+Not covered: real engines and a real host with this version, which the master checks; ARM64; a Linux or macOS computer for the Operator outside
+the test suite.

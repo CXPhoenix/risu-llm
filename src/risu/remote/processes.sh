@@ -266,7 +266,7 @@ list_services() {
       program_of "$SERVICE_PID"; UNKNOWN[SERVICE_PID]=$SERVICE_KIND
     fi
   done
-  # 所有程序的環境一次看完。讀不到的讓 grep 以 2 結束，照樣列出相符的。
+  # root 的程序的環境一次看完。讀不到的讓 grep 以 2 結束，照樣列出相符的。
   rc=0
   found=$(grep -lsz -- "^RISU_SERVICE=$family\$" "${environment[@]}" 2>/dev/null) || rc=$?
   (( rc < 3 )) || UNKNOWN[0]=$rc
@@ -367,7 +367,7 @@ end_services() {
     done
   done
   if (( ${#left[@]} )); then
-    echo "[ERROR] 強制結束後 10 秒仍在執行：$(named "${left[@]}")。" >&2
+    echo "[ERROR] 沒有結束，仍在執行：$(named "${left[@]}")。" >&2
     rc=1
   fi
   for kind; do

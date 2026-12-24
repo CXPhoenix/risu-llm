@@ -395,6 +395,7 @@ def _only_environments_of_root_processes_are_read(container: str, host: list[str
         setpriv --reuid=student --regid=student --clear-groups sleep 600 >/dev/null 2>&1 &
         echo $!
     """))
+    in_host(container, "kill", "-0", str(other))
     record = 'case $1 in -lsz) printf "%s\\n" "$@" >> /tmp/grep.args ;; esac\nexec /usr/bin/grep "$@"'
     install(container, "/usr/local/bin/grep", record)
     code, out, err = risu("stop", *host)
