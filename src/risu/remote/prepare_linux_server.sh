@@ -18,6 +18,9 @@ EXPECTED_CPU_ARCH="${EXPECTED_CPU_ARCH:-}" # optional amd64 | arm64
 # -----------------------------------------------------------------
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [[ $# -eq 0 ]] || fail '此準備腳本不接受位置參數，請用上方變數調整。'
+# check_host 與 build_llama 的本體不縮排：和來源相同的行維持原樣。
+# 變數不會從 while_connected 的子程序傳回來，所以每一步各檢查一次主機。
+check_host() {
 [[ "$(uname -s)" == Linux ]] || fail '請在 Linux NVIDIA 伺服器執行。Mac 請使用 deploy_mlx.sh。'
 [[ "$EUID" -eq 0 ]] || fail '後續教室腳本使用 /workspace；請在已授權的 root shell 執行。'
 case "$(uname -m)" in
@@ -58,16 +61,33 @@ if [[ "$CUDA_ARCHITECTURES" == *121* || "$GPU_NAMES" == *GB10* ]]; then
 elif [[ "$CUDA_ARCHITECTURES" == *120* || "$GPU_NAMES" == *5090* || "$GPU_NAMES" == *"RTX PRO 6000"* || "$GPU_NAMES" == *Blackwell* ]]; then
   (( CUDA_MAJOR > 12 || (CUDA_MAJOR == 12 && CUDA_MINOR >= 8) )) || fail 'RTX Blackwell 本流程要求 CUDA Toolkit >=12.8。'
 fi
+}
 
 PREP="$WORKSPACE/linux-server-build"
-mkdir -p "$PREP"/{cache/apt/archives/partial,logs,tmp,src} "$WORKSPACE/models"
 export TMPDIR="$PREP/tmp" PIP_CACHE_DIR="$PREP/cache/pip"
+apt_install() {
+  DEBIAN_FRONTEND=noninteractive apt-get -o "Dir::Cache=$PREP/cache/apt" install -y --no-install-recommends "$1" \
+    git build-essential cmake ca-certificates curl libcurl4-openssl-dev libssl-dev python3 python3-venv util-linux
+}
+download_packages() {
+check_host
+mkdir -p "$PREP"/{cache/apt/archives/partial,logs,tmp,src} "$WORKSPACE/models"
 if [[ "$INSTALL_BUILD_TOOLS" == 1 ]]; then
   command -v apt-get >/dev/null || fail '此自動依賴安裝僅支援 apt。請手動安裝工具後設 INSTALL_BUILD_TOOLS=0。'
   apt-get -o "Dir::Cache=$PREP/cache/apt" update
-  DEBIAN_FRONTEND=noninteractive apt-get -o "Dir::Cache=$PREP/cache/apt" install -y --no-install-recommends \
-    git build-essential cmake ca-certificates curl libcurl4-openssl-dev libssl-dev python3 python3-venv util-linux
+  apt_install --download-only
 fi
+}
+while_connected download_packages
+# 安裝到一半的套件不可以中斷：由主 Bash 直接安裝下載好的檔案，session 結束也做完。
+if [[ "$INSTALL_BUILD_TOOLS" == 1 ]]; then
+  session_alive || exit 1
+  risu_note packages
+  apt_install --no-download
+  risu_note
+fi
+build_llama() {
+check_host
 for tool in git c++ python3 flock curl; do
   command -v "$tool" >/dev/null || fail "缺少 $tool；請安裝 OS 的建置工具。"
 done
@@ -109,11 +129,14 @@ elif [[ -f "$CMAKE_VENV/.classroom-owned" && -x "$CMAKE_VENV/bin/cmake" ]] && \
 else
   [[ "$INSTALL_BUILD_TOOLS" == 1 ]] || fail "找不到可用的 CMake >=3.24。INSTALL_BUILD_TOOLS=0 不會安裝；請指定 CMAKE_BIN，或設 INSTALL_BUILD_TOOLS=1 以在 $CMAKE_VENV 準備 CMake。"
   if [[ -e "$CMAKE_VENV" ]]; then
-    [[ -f "$CMAKE_VENV/.classroom-owned" && -f "$CMAKE_VENV/pyvenv.cfg" && -x "$CMAKE_VENV/bin/python" ]] || fail "既有 $CMAKE_VENV 不是完整的受管理工具環境；不覆寫。請指定其他 CMAKE_BIN，或由管理者檢查此目錄。"
-  else
-    python3 -m venv "$CMAKE_VENV" || fail "無法建立 $CMAKE_VENV；請確認 python3-venv 與可用空間。"
-    touch "$CMAKE_VENV/.classroom-owned"
+    [[ -f "$CMAKE_VENV/.classroom-owned" ]] || fail "既有 $CMAKE_VENV 不是受管理的工具環境；不覆寫。請指定其他 CMAKE_BIN，或由管理者檢查此目錄。"
+    # 受管理但沒有可用的 CMake：可能沒有建完，重新建立。
+    rm -rf "$CMAKE_VENV"
   fi
+  # 記號先放，建到一半被中斷的環境下次才認得。
+  mkdir "$CMAKE_VENV"
+  touch "$CMAKE_VENV/.classroom-owned"
+  python3 -m venv "$CMAKE_VENV" || fail "無法建立 $CMAKE_VENV；請確認 python3-venv 與可用空間。"
   printf '在 %s 安裝 CMake %s；保留系統 CMake。\n' "$CMAKE_VENV" "$CMAKE_VERSION"
   if ! "$CMAKE_VENV/bin/python" -m pip --disable-pip-version-check install --only-binary=:all: "cmake==$CMAKE_VERSION" > "$PREP/logs/cmake-install.log" 2>&1; then
     fail "CMake wheel 安裝失敗；詳見 $PREP/logs/cmake-install.log。可指定已準備好的 CMAKE_BIN。"
@@ -129,17 +152,23 @@ fi
 printf 'CMake: %s (%s)\n' "$SELECTED_CMAKE_VERSION" "$CMAKE_BIN"
 
 SOURCE_DIR="$PREP/src/llama.cpp-$LLAMA_CPP_REF"
+FETCH_DIR="$SOURCE_DIR"
 if [[ -e "$SOURCE_DIR" ]]; then
-  [[ -f "$SOURCE_DIR/.classroom-owned" && -d "$SOURCE_DIR/.git" ]] || fail '目標來源目錄不是本腳本建立；不覆寫。'
-  [[ -z "$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" ]] || fail '來源已有修改，請使用另一個 WORKSPACE／LLAMA_CPP_REF。'
+  [[ -f "$SOURCE_DIR/.classroom-owned" && -d "$SOURCE_DIR/.git" ]] || fail "來源資料夾沒有 RISU 的記號或不完整：$SOURCE_DIR。不需要它的話，刪除後再執行一次。"
+  source_changes="$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" || fail "讀不到來源的狀態：$SOURCE_DIR。請先處理上面 git 的錯誤；不需要它的話，刪除後再執行一次。"
+  [[ -z "$source_changes" ]] || fail "來源已有修改：$SOURCE_DIR。請使用另一個 WORKSPACE／LLAMA_CPP_REF。"
 else
-  mkdir "$SOURCE_DIR"
-  git -C "$SOURCE_DIR" init -q
-  git -C "$SOURCE_DIR" remote add origin https://github.com/ggml-org/llama.cpp.git
-  touch "$SOURCE_DIR/.classroom-owned"
+  # 在 RISU 的暫存資料夾裡取，取完才移到正式的位置；中斷只會留下暫存的，下次重做。
+  FETCH_DIR="$PREP/tmp/llama.cpp-source"
+  rm -rf "$FETCH_DIR"
+  mkdir "$FETCH_DIR"
+  git -C "$FETCH_DIR" init -q
+  git -C "$FETCH_DIR" remote add origin https://github.com/ggml-org/llama.cpp.git
+  touch "$FETCH_DIR/.classroom-owned"
 fi
-git -C "$SOURCE_DIR" fetch --depth 1 origin "$LLAMA_CPP_REF"
-git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
+git -C "$FETCH_DIR" fetch --depth 1 origin "$LLAMA_CPP_REF"
+git -C "$FETCH_DIR" checkout --detach FETCH_HEAD
+[[ "$FETCH_DIR" == "$SOURCE_DIR" ]] || mv "$FETCH_DIR" "$SOURCE_DIR"
 printf 'CPU: %s; CUDA Toolkit: %s; CUDA architectures: %s\n' "$ARCH" "$CUDA_VERSION" "$CUDA_ARCHITECTURES"
 "$CMAKE_BIN" -S "$SOURCE_DIR" -B "$SOURCE_DIR/build" \
   -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_NATIVE=ON \
@@ -152,8 +181,11 @@ grep -qi CUDA "$PREP/logs/devices.txt" || fail '建置完成但未偵測到 CUDA
   printf '# Generated by prepare_linux_server.sh. Source this before deploying.\n'
   printf 'export LLAMA_SERVER_BIN=%q\n' "$LLAMA_SERVER_BIN"
   printf 'export EXPECTED_CPU_ARCH=%q\n' "$ARCH"
-} > "$WORKSPACE/llama-cpp-env.sh"
+} > "$WORKSPACE/llama-cpp-env.sh.tmp"
+mv -f "$WORKSPACE/llama-cpp-env.sh.tmp" "$WORKSPACE/llama-cpp-env.sh"
 git -C "$SOURCE_DIR" rev-parse HEAD > "$PREP/logs/llama-cpp-commit.txt"
 printf '\n準備完成。模型、Key 與 API 尚未部署。\n'
 printf '下一步：在自己的電腦執行 risu deploy。\n'
 printf '既有教室腳本固定使用 /workspace；WORKSPACE 改動僅影響這個建置工具的位置。\n'
+}
+while_connected build_llama

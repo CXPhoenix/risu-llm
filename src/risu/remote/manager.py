@@ -1,5 +1,6 @@
 """Local teacher classroom lifecycle manager; no request rate limiting."""
 import argparse
+import atexit
 import contextlib
 import csv
 import io
@@ -12,8 +13,6 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
-import signal
-import socket
 import struct
 import subprocess
 import sys
@@ -27,8 +26,8 @@ HUB_TOKEN = os.environ.pop('HF_TOKEN', '').replace('\r', '').replace('\n', '').s
 
 # 以下是 RISU 組在同一段文字裡的模組，Remote Host 上沒有它們的檔案。
 import limits
+import processes  # processes.sh 的文字
 import supervise_vllm
-from supervise_vllm import process_children
 
 CLASSROOM = False
 APP = Path('/workspace/student-llm')
@@ -44,10 +43,6 @@ HIDDEN = [HUB_TOKEN] if HUB_TOKEN else []  # 訊息裡遮蔽的值；啟動時�
 CONFIG = APP / 'config.json'
 HTTP = build_opener(ProxyHandler({}))  # localhost checks must not use a proxy
 BACKEND, GATEWAY = 18080, 18081
-
-
-
-GATEWAY_STOP_TIMEOUT = limits.limit('RISU_GATEWAY_GRACE_SECONDS')
 
 
 def shown(message):
@@ -68,10 +63,18 @@ def answer(message):
 
 
 def write_json(path, data):
-    temp = path.with_suffix(path.suffix + '.tmp')
+    # 暫存檔名帶 PID：同時寫同一個檔案的兩個程序互不干擾。
+    temp = path.with_suffix(f'{path.suffix}.{os.getpid()}.tmp')
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
     os.chmod(temp, 0o600)
     temp.replace(path)
+
+
+def collect_ended_children():
+    # 主機的 PID 1 可能不回收子程序：自己結束之前收走已經結束的，仍在執行的服務不受影響。
+    with contextlib.suppress(ChildProcessError):
+        while os.waitpid(-1, os.WNOHANG)[0]:
+            pass
 
 
 def config():
@@ -308,40 +311,124 @@ def proc_identity(pid):
         return None
 
 
+# 接在 processes.sh 之後的呼叫：回答 running <PID>、stopped 或 unknown <PID>。
+ASK_RECORD = r'''
+set -Eeuo pipefail
+rc=0; recorded_service classic "$1" || rc=$?
+case $rc in
+  0) printf 'running %s\n' "$SERVICE_PID" ;;
+  1) echo stopped ;;
+  2) printf 'unknown %s\n' "$SERVICE_PID" ;;
+esac
+'''
+
+
+# 接在 processes.sh 之後的呼叫：參數是 port，被別人占用時由它自己在 stdout 回報事實。
+CHECK_PORTS = r'''
+set -Eeuo pipefail
+check_ports classic "$@"
+'''
+
+
+# 接在 processes.sh 之後的呼叫：回答 <own、none、foreign 或 unknown> <PID> <程式>，看不到的值是空的。
+ASK_LISTENER = r'''
+set -Eeuo pipefail
+listener classic "$1" || { printf 'unknown\t%s\t\n' "$HOLDER"; exit 0; }
+printf '%s\t%s\t%s\n' "$LISTENER" "$HOLDER" "$PROGRAM"
+'''
+
+
+# 接在 processes.sh 之後的呼叫：參數是要結束的類（gateway、engine），原因由它寫到 stderr。
+END_SERVICES = r'''
+set -Eeuo pipefail
+end_services classic "$@"
+'''
+
+
+def end_services(*kinds):
+    """結束這個家族這些類的服務程序，不論有沒有紀錄；有程序結束不了或無法判斷時丟出例外。"""
+    command = ['bash', '-p', '-c', processes.SOURCE + END_SERVICES, 'risu', *kinds]
+    # 逾時要大於它可能等的時間（每一類是寬限時間加 10 秒）；寬限的預設值只定義在 processes.sh，600 秒容得下。
+    timeout = 600 + sum(limits.given(f'RISU_{kind.upper()}_GRACE_SECONDS') or 0 for kind in kinds)
+    if subprocess.run(command, stdin=subprocess.DEVNULL, timeout=timeout, env=clean_env()).returncode:
+        raise RuntimeError('舊服務沒有停止，沒有啟動新的服務。')
+
+
+def require_listeners(port, engine_may_be_absent=False):
+    """送往 port 的請求之前：由這個部署的服務監聽才回傳。Gateway 會轉給引擎，送往它時兩個 port 都查。
+
+    engine_may_be_absent：送往 Gateway 時，引擎的 port 沒有人監聽也可以；只給等服務就緒的請求用。
+    沒有人監聽丟 ConnectionError，其他情形丟 RuntimeError。
+    """
+    for checked in (BACKEND, GATEWAY) if port == GATEWAY else (port,):
+        command = ['bash', '-p', '-c', processes.SOURCE + ASK_LISTENER, 'risu', str(checked)]
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
+                                timeout=60, env=clean_env())
+        found = re.fullmatch(r'(own|none|foreign|unknown)\t([0-9]*)\t([^\n]*)\n', result.stdout)
+        state, holder, program = found.groups() if found and not result.returncode else ('', '', '')
+        if state == 'own' or (state == 'none' and engine_may_be_absent and checked != port):
+            continue
+        if state == 'none':
+            raise ConnectionError(f'Port {checked} 沒有這個部署的服務在監聽，沒有送出請求。')
+        if state == 'foreign':
+            who = f'：{program}（PID {holder}），' if holder else '，這台主機沒有顯示是哪個程式。'
+            raise RuntimeError(f'Port {checked} 被別的程式占用{who}沒有送出請求。')
+        unread = result.stderr.strip() or '讀不到監聽中的 port（需要 find 與 awk）'
+        reason = f'讀不到程序 {holder} 的狀態' if holder else unread
+        raise RuntimeError(f'無法判斷 port {checked} 由誰監聽，沒有送出請求：{reason}')
+
+
+# 接在 processes.sh 之後的呼叫：port 一直有人監聽時，它在 stdout 印出原因。
+ASK_FREE = r'''
+set -Eeuo pipefail
+port_free classic "$1"
+'''
+
+
+def require_free(port):
+    """啟動服務之前：port 沒有任何監聽者。"""
+    command = ['bash', '-p', '-c', processes.SOURCE + ASK_FREE, 'risu', str(port)]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
+                            timeout=60, env=clean_env())
+    if result.returncode:
+        raise RuntimeError(result.stdout.strip() or f'無法判斷 port {port} 是否被占用：{result.stderr.strip()}')
+
+
+def check_ports(*confs):
+    """設定裡的 port 沒有被別的程式占用；有的話或無法判斷時，以 1 結束。"""
+    ports = [str(conf[field]) for conf in confs if conf for field in ('private_port', 'public_port')]
+    command = ['bash', '-p', '-c', processes.SOURCE + CHECK_PORTS, 'risu', *ports]
+    status = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=60, env=clean_env()).returncode
+    if status:
+        sys.exit(1)
+
+
 def owned(kind):
-    path = APP / f'run/{kind}.json'
-    try:
-        text = path.read_text()
-    except FileNotFoundError:  # 沒有紀錄；也可能同時進行的 stop 剛移除它。
-        return None
-    data = json.loads(text)
-    current = proc_identity(data['pid'])
-    if current is None:
-        return None
-    cmd_matches = current['cmd'] == data['identity']['cmd']
-    if kind == 'nginx':
-        cmd_matches = str(APP / 'nginx/nginx.conf') in ' '.join(current['cmd']) and 'nginx' in ' '.join(current['cmd'])
-    if current['start'] != data['identity']['start'] or not cmd_matches:
-        raise RuntimeError(f'{kind} 的 PID 已被其他程序使用，拒絕操作。')
-    return data
-
-
-def busy(port, host):
-    with socket.socket() as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind((host, port))
-        except OSError:
-            return True
-    return False
+    """紀錄裡的服務仍在執行時回傳它的 pid，沒有在執行是 None；無法判斷時丟出例外。"""
+    command = ['bash', '-p', '-c', processes.SOURCE + ASK_RECORD, 'risu', str(APP / f'run/{kind}.json')]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            timeout=60, env=clean_env())
+    found = re.fullmatch(r'(?:running ([0-9]+)|(stopped)|unknown ([0-9]+))\n', result.stdout)
+    if result.returncode or not found:
+        raise RuntimeError(f'無法判斷 {kind} 是否在執行（exit {result.returncode}）：{result.stderr.strip()}')
+    pid, stopped, unknown = found.groups()
+    if unknown:
+        raise RuntimeError(f'讀不到程序 {unknown} 的狀態；服務可能仍在執行，紀錄已保留。')
+    return None if stopped else {'pid': int(pid)}
 
 
 def spawn(kind, cmd, environment=None):
+    # 標記由子程序繼承，processes.sh 以它認出 RISU 啟動的服務。
+    environment = dict(environment if environment is not None else clean_env(), RISU_SERVICE='classic')
+    if kind == 'vllm':
+        environment['SPT_NOENV'] = '1'  # 改自己標題的程序保留環境，標記才讀得到。
+    # 啟動之前，同家族同類的程序一個都不留，不論有沒有紀錄、有沒有監聽。
+    end_services('engine' if is_engine(kind) else 'gateway')
+    require_free(BACKEND if is_engine(kind) else GATEWAY)
     with (APP / f'logs/{kind}.log').open('ab') as log, open(os.devnull, 'rb') as devnull:
         process = subprocess.Popen(cmd, stdin=devnull, stdout=log, stderr=log,
-                                   start_new_session=True, close_fds=True, env=environment if environment is not None else clean_env())
-    # A shebang launcher may exec once more after Popen's handshake. Wait for
-    # its command line to settle before persisting an identity for later runs.
+                                   start_new_session=True, close_fds=True, env=environment)
+    # 等參數穩定才寫紀錄：紀錄保留完整參數（shebang 啟動器可能再 exec 一次），也藉此發現立刻退出的程序。
     identity = proc_identity(process.pid)
     for _ in range(20):
         time.sleep(.1)
@@ -358,29 +445,16 @@ def is_engine(kind):
     return kind in ('llama', 'vllm')
 
 
-def stop(kind):
-    data = owned(kind)
-    if not data:
-        return
-    os.kill(data['pid'], signal.SIGTERM)
-    grace = limits.limit('RISU_ENGINE_GRACE_SECONDS') if is_engine(kind) else GATEWAY_STOP_TIMEOUT
-    deadline = time.monotonic() + grace
-    while owned(kind):
-        if time.monotonic() > deadline:
-            raise RuntimeError(f'{kind} 尚未結束；未強制 kill，請查看日誌。')
-        time.sleep(.2)
-    (APP / f'run/{kind}.json').unlink(missing_ok=True)
-
-
-def request(port, route, key=None, payload=None, timeout=10):
+def request(port, route, key=None, payload=None, timeout=10, engine_may_be_absent=False):
     headers = {'Accept': 'application/json'}
-    if key:
-        headers['Authorization'] = 'Bearer ' + key
     data = None
     if payload is not None:
         headers['Content-Type'] = 'application/json'
         data = json.dumps(payload).encode()
     req = Request(f'http://127.0.0.1:{port}{route}', headers=headers, data=data)
+    if key:
+        req.add_unredirected_header('Authorization', 'Bearer ' + key)  # 被轉址時不帶著 Key
+    require_listeners(port, engine_may_be_absent)
     try:
         with HTTP.open(req, timeout=timeout) as result:
             return result.status, result.read(1048576)
@@ -388,7 +462,7 @@ def request(port, route, key=None, payload=None, timeout=10):
         return exc.code, exc.read(8192)
 
 
-def wait_for(kind, port, route, wanted, key=None):
+def wait_for(kind, port, route, wanted):
     started = time.monotonic()
     timeout_seconds = limits.limit('RISU_LOAD_LIMIT_SECONDS') if is_engine(kind) else 20
     deadline = started + timeout_seconds
@@ -413,7 +487,7 @@ def wait_for(kind, port, route, wanted, key=None):
             save_failure('process_exited')
             raise RuntimeError(f'{kind} 已退出。請查看 {log_path}；本次檢查記錄：{report_path}。')
         try:
-            last_status, _ = request(port, route, key, timeout=3)
+            last_status, _ = request(port, route, timeout=3, engine_may_be_absent=True)
             last_error = None
             if last_status == wanted:
                 return
@@ -450,12 +524,6 @@ def vllm_backend_key():
     return key
 
 
-def stop_backends():
-    stop('llama')
-    stop('vllm')
-    ENGINE_KEY.unlink(missing_ok=True)
-
-
 VLLM_MEMORY_SETTINGS = (
     ('vllm_kv_cache_bytes', '--kv-cache-memory-bytes'),
     ('vllm_memory_utilization', '--gpu-memory-utilization'),
@@ -474,8 +542,14 @@ def start_backend(conf):
             env = clean_env()
             env['PATH'] = str(Path(conf['binary']).parent) + os.pathsep + env.get('PATH', os.defpath)
             env.update(VLLM_API_KEY=vllm_backend_key(), HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
+            # 監管程序給子程序的時間等於引擎的停止寬限；它只定義在 processes.sh。
+            grace = subprocess.run(['bash', '-p', '-c', processes.SOURCE + 'grace_period classic engine'],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                   env=clean_env())
+            if grace.returncode or not grace.stdout:
+                raise RuntimeError(f'讀不到引擎的停止寬限：{grace.stderr.strip()}')
             cmd = [sys.executable, '-I', '-c', supervise_vllm.SOURCE,
-                   str(limits.limit('RISU_VLLM_WORKER_GRACE_SECONDS')),
+                   grace.stdout,
                    conf['binary'], 'serve', conf['path'], '--served-model-name', conf['name'],
                    '--host', '127.0.0.1', '--port', str(BACKEND), '--load-format', 'safetensors',
                    '--max-model-len', str(conf['context']), '--max-num-seqs', str(conf['parallel'])]
@@ -753,65 +827,12 @@ def runtime_config(conf, use_overrides=False):
 
 
 def activate_runtime(conf):
-    global BACKEND, GATEWAY, GATEWAY_STOP_TIMEOUT
+    global BACKEND, GATEWAY
     BACKEND, GATEWAY = conf['private_port'], conf['public_port']
-    # 指定的寬限時間照用；沒有指定時取預設值，且至少比 Gateway 自己的 shutdown_grace 多 15 秒。
-    GATEWAY_STOP_TIMEOUT = limits.given('RISU_GATEWAY_GRACE_SECONDS') or max(
-        limits.DEFAULTS['RISU_GATEWAY_GRACE_SECONDS'], conf['shutdown_grace'] + 15)
 
 
 def live_gateways():
     return [kind for kind in ('nginx', 'caddy') if owned(kind)]
-
-
-def listening_inodes(port):
-    found = set()
-    for network in ('tcp', 'tcp6'):
-        for line in Path('/proc/net/' + network).read_text().splitlines()[1:]:
-            fields = line.split()
-            if fields[3] == '0A' and int(fields[1].rsplit(':', 1)[1], 16) == port:
-                found.add(fields[9])
-    return found
-
-
-def process_socket_inodes(pid):
-    sockets = set()
-    for entry in Path(f'/proc/{pid}/fd').iterdir():
-        try:
-            target = os.readlink(entry)
-        except FileNotFoundError:
-            continue
-        match = re.fullmatch(r'socket:\[([0-9]+)\]', target)
-        if match:
-            sockets.add(match.group(1))
-    return sockets
-
-
-def check_ownership(target=None, old=None):
-    # Confirm actual listener socket ownership, not merely an unrelated live PID.
-    permitted = set()
-    for kind in ('llama', 'vllm', 'nginx', 'caddy'):
-        process = owned(kind)
-        if not process:
-            continue
-        pending = [process['pid']]
-        seen = set()
-        while pending:
-            pid = pending.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-                permitted.update(process_socket_inodes(pid))
-                if kind == 'vllm':
-                    pending.extend(process_children(pid))
-    ports = set()
-    for conf in (runtime_config(old), runtime_config(target or old)):
-        ports.update((conf['private_port'], conf['public_port']))
-    for port in ports:
-        inodes = listening_inodes(port)
-        if (inodes and not inodes.issubset(permitted)) or (busy(port, '0.0.0.0') and not inodes):
-            raise RuntimeError(f'Port {port} 已由其他服務占用；未停止、接管或發送 API Key 給該服務。請確認範本預設服務或選用其他 Port。')
 
 
 def audit_module():
@@ -1191,9 +1212,13 @@ def gateway_config(conf, rows, candidate=False):
     return destination
 
 
-def stop_gateways():
-    for kind in ('nginx', 'caddy'):
-        stop(kind)
+def stop_services(backends=True):
+    """停止 Gateway，backends 時連同引擎；刪除它們的紀錄與引擎讀的 Key 副本。"""
+    end_services('gateway', *(['engine'] if backends else []))
+    for kind in ('nginx', 'caddy', *(('llama', 'vllm') if backends else ())):
+        (APP / f'run/{kind}.json').unlink(missing_ok=True)
+    if backends:
+        ENGINE_KEY.unlink(missing_ok=True)
 
 
 def start_gateway(conf, audit=True):
@@ -1202,7 +1227,6 @@ def start_gateway(conf, audit=True):
         return
     if live_gateways():
         raise RuntimeError('另一個受管理 Gateway 仍在執行；拒絕同時啟動。')
-    check_ownership(conf, conf)
     if kind == 'caddy':
         command = [conf['gateway_binary'], 'run', '--config', str(gateway_path(conf)), '--adapter', 'caddyfile']
     else:
@@ -1214,8 +1238,7 @@ def start_gateway(conf, audit=True):
 
 
 def restore_state(old, rows, was_llama, was_gateway, snapshots):
-    stop_gateways()
-    stop_backends()
+    stop_services()
     for path, content in snapshots.items():
         if content is None:
             path.unlink(missing_ok=True)
@@ -1359,8 +1382,7 @@ def change_keys(action, value, old, rows):
     snapshots = gateway_snapshots()
     say('新 Gateway 設定已驗證；現在更新金鑰並重新載入，進行中的請求會中斷。')
     try:
-        stop_gateways()
-        stop_backends()
+        stop_services()
         store_keys(changed)
         candidate.replace(gateway_path(old))
         start_backend(old)
@@ -1370,8 +1392,7 @@ def change_keys(action, value, old, rows):
     except BaseException:
         say('新金鑰設定未通過；嘗試恢復原金鑰與服務……')
         # Stop new readers before restoring the two private key files.
-        with contextlib.suppress(Exception): stop_gateways()
-        with contextlib.suppress(Exception): stop_backends()
+        with contextlib.suppress(Exception): stop_services()
         store_keys(rows)
         try:
             restore_state(old, rows, was_llama, was_gateway, snapshots)
@@ -1407,31 +1428,20 @@ def main(action, value=None):
             if CLASSROOM:
                 answer(f'學生金鑰數：{len(read_keys())-1}；未顯示金鑰內容。')
         return
-    if action == 'earlier':
-        # 給操作紀錄用：這次操作之前的服務狀態，依引擎與 Gateway 是否在執行。
-        up = [any(owned(kind) for kind in kinds) for kinds in (('llama', 'vllm'), ('nginx', 'caddy'))]
-        print('none' if not saved else 'running' if all(up) else 'partly' if any(up) else 'stopped')
+    if action == 'check':
+        # 在安裝依賴與下載之前：已保存的與這次要求的 port。
+        check_ports(old, runtime_config(saved, use_overrides=True))
         return
-    check_ownership(old, old)
     if action == 'model-source':
         print(requested_source(saved))
         return
     if action == 'dependencies':
         install_venv_package()
         return
-    if action == 'check':
-        # Used before shell dependency installs; includes newly requested ports.
-        check_ownership(runtime_config(saved, use_overrides=True), old)
-        return
     if action == 'check-key':
         # 在安裝依賴與下載之前檢查：不能用的 Key 檔讓動作在這裡結束。首次部署沒有 Key 檔時留到之後建立。
         if old or KEY.exists():
             read_keys()
-        return
-    if action == 'stop':
-        stop_gateways()
-        stop_backends()
-        answer('本腳本管理的服務已停止；模型、設定與金鑰均保留。')
         return
     if action != 'deploy' and not old:
         raise RuntimeError('請先完成首次部署。')
@@ -1466,7 +1476,6 @@ def main(action, value=None):
             target.setdefault(field, fallback)
     if type(target['context']) is not int or not 1024 <= target['context'] <= 1048576:
         raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
-    check_ownership(target, old)
     engine = target.setdefault('engine', 'llama.cpp')
     saved_binary = old if old and old.get('engine', 'llama.cpp') == engine else None
     if engine == 'vllm':
@@ -1520,9 +1529,7 @@ def main(action, value=None):
     try:
         if was_gateway or (restart_backend and was_llama):
             say('模型與 Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。')
-        stop_gateways()
-        if restart_backend:
-            stop_backends()
+        stop_services(restart_backend)
         candidate.replace(gateway_path(target))
         activate_runtime(target)
         start_backend(target)
@@ -1533,7 +1540,12 @@ def main(action, value=None):
         say('新設定未通過，嘗試恢復原設定與服務狀態……')
         try:
             restore_state(old, rows, was_llama, was_gateway, snapshots)
-            say('原服務狀態已恢復。' if old else '首次部署未完成；已停止本次建立的服務。')
+            if not old:
+                say('首次部署未完成；已停止本次建立的服務。')
+            elif was_llama:
+                say('原服務狀態已恢復。')
+            else:
+                say('原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。')
         except Exception:
             say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。')
         raise
@@ -1543,12 +1555,13 @@ def main(action, value=None):
 def verify_stream(conf, key):
     payload = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply OK'}],
                'max_tokens': 32, 'stream': True}
-    headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json',
-               'Accept': 'text/event-stream'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
     req = Request(f'http://127.0.0.1:{GATEWAY}/v1/chat/completions',
                   data=json.dumps(payload).encode(), headers=headers)
+    req.add_unredirected_header('Authorization', 'Bearer ' + key)
     saw_data, saw_done = False, False
     reply_limit = limits.limit('RISU_REPLY_LIMIT_SECONDS')
+    require_listeners(GATEWAY)
     with HTTP.open(req, timeout=reply_limit) as response:
         if response.status != 200 or 'text/event-stream' not in response.headers.get('Content-Type', '').lower():
             raise RuntimeError('SSE 回應狀態或 Content-Type 不正確。')
@@ -1574,8 +1587,9 @@ def verify_stream(conf, key):
 
 
 if __name__ == '__main__':
+    atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'stop', 'check', 'check-key', 'dependencies', 'model-source', 'earlier', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:
@@ -1589,6 +1603,10 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         print('\n已中止。', file=sys.stderr)
         sys.exit(130)
+    except subprocess.TimeoutExpired as exc:
+        # 只印程式名稱與秒數：參數裡是整段腳本。
+        print('[ERROR] ' + shown(f'{Path(exc.cmd[0]).name} 在 {exc.timeout:.0f} 秒內沒有結束。'), file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:
         detail = shown(exc)
         sensitive = [os.getenv('CLASS_LLM_API_KEY', ''), os.getenv('OPENAI_API_KEY', '')]

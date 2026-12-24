@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RISU：在 Remote Host 上部署 Basalt（https://github.com/jesdga95/basalt）。
 # 用法：deploy_basalt.sh [deploy|switch|status|verify|restart|stop]
-# 除了 limits，要由 runnable_script() 和 operation.sh 組在一起執行，不能單獨執行。
+# 要由 runnable_script() 和 operation.sh、processes.sh 組在一起執行，不能單獨執行。
 # 設定一律由環境變數傳入；留白代表沿用已保存的設定。
 #   MODEL_SOURCE=local        LOCAL_MODEL_PATH=/abs/model.basalt
 #   MODEL_SOURCE=huggingface  MODEL_REPO=owner/repo  MODEL_FILE=name.basalt  [HF_REVISION=main]
@@ -97,16 +97,14 @@ case "$ACTION" in
   deploy|switch|status|verify|restart|stop|limits) [[ $# -le 1 ]] || fail '此動作不接受額外參數。' ;;
   *) fail '用法：[deploy|switch|status|verify|restart|stop]' ;;
 esac
-# 時間限制（秒）。limit_or <值> <預設>：只接受 1 到 999999；其他（含空字串）一律用預設值，不另外拒絕。
-limit_or() { if [[ "$1" =~ ^[1-9][0-9]{0,5}$ ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+# 時間限制（秒）；limit_or 與停止服務的寬限在 processes.sh。
 LOAD_LIMIT="$(limit_or "${RISU_LOAD_LIMIT_SECONDS:-}" 1800)"
 REPLY_LIMIT="$(limit_or "${RISU_REPLY_LIMIT_SECONDS:-}" 300)"
-ENGINE_GRACE="$(limit_or "${RISU_ENGINE_GRACE_SECONDS:-}" 60)"
-GATEWAY_GRACE="$(limit_or "${RISU_GATEWAY_GRACE_SECONDS:-}" 45)"
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。
 if [[ "$ACTION" == limits ]]; then
   printf '%s\n' "RISU_LOAD_LIMIT_SECONDS=$LOAD_LIMIT" "RISU_REPLY_LIMIT_SECONDS=$REPLY_LIMIT" \
-    "RISU_ENGINE_GRACE_SECONDS=$ENGINE_GRACE" "RISU_GATEWAY_GRACE_SECONDS=$GATEWAY_GRACE"
+    "RISU_ENGINE_GRACE_SECONDS=$(grace_period basalt engine)" \
+    "RISU_GATEWAY_GRACE_SECONDS=$(grace_period basalt gateway)"
   exit 0
 fi
 [[ "$EUID" -eq 0 ]] || fail '請以 root 執行。'
@@ -116,7 +114,10 @@ PLATFORM=linux-x64; SHA="$BASALT_SHA256_AMD64"
 command -v curl >/dev/null || fail '找不到 curl，請先安裝。'
 load_key
 
-if [[ "$ACTION" != deploy && ! -s "$SAVED" ]]; then
+# stop 不要求保存的設定：有殘留的服務也要能停止。
+if [[ "$ACTION" == stop ]]; then
+  risu_has_state basalt || risu_report_no_deployment basalt
+elif [[ "$ACTION" != deploy && ! -s "$SAVED" ]]; then
   fail '尚未完成首次部署。請先執行 risu deploy。'
 fi
 # status 與 stop 在磁碟滿時也要能用：不建立資料夾。
@@ -133,71 +134,65 @@ S_CTX="$(saved CTX)"; S_PORT="$(saved PORT)"; S_PRIVATE="$(saved PRIVATE)"
 # 讀不到一個仍然存在的程序的狀態是錯誤，不等於它已經結束。
 unreadable() { fail "讀不到程序 $1 的狀態；服務可能仍在執行，紀錄已保留。"; }
 
-# recorded_pid <pidfile>：非空的一般檔案、內容是正整數時才有效，放進 RECORDED_PID；其他都當成沒有紀錄。
-# $(cat) 去掉結尾的換行，所以紀錄後面的空行不影響。
-recorded_pid() {
-  RECORDED_PID=''
-  [[ -f "$1" && -s "$1" ]] || return 1
-  # 內容有 NUL 時，做命令替換的 shell 會印警告，所以導向包在指定式外面。
-  { RECORDED_PID=$(cat "$1"); } 2>/dev/null
-  [[ "$RECORDED_PID" =~ ^[1-9][0-9]*$ ]] || { RECORDED_PID=''; return 1; }
-}
-
-# running_pid <pidfile> <程式名稱>：只承認本腳本啟動、而且仍是該程式的 PID，放進 RUNNING_PID。
+# running_pid <pidfile>：紀錄裡的服務是否仍在執行（規則在 processes.sh）；紀錄的 PID 放進 RUNNING_PID。
 running_pid() {
   local rc=0
-  RUNNING_PID=''
-  recorded_pid "$1" || return 1
-  RUNNING_PID=$RECORDED_PID
-  kill -0 "$RUNNING_PID" 2>/dev/null || return 1
-  # grep：0 是相符，1 是不符，2 以上是讀不到。
-  grep -qa -- "$2" "/proc/$RUNNING_PID/cmdline" 2>/dev/null || rc=$?
-  (( rc > 1 )) || return "$rc"
-  kill -0 "$RUNNING_PID" 2>/dev/null && unreadable "$RUNNING_PID"
-  return 1
+  recorded_service basalt "$1" || rc=$?
+  RUNNING_PID=$SERVICE_PID
+  (( rc != 2 )) || unreadable "$RUNNING_PID"
+  return "$rc"
 }
 
-# process_start <pid>：把程序的啟動時間放進 PROCESS_START；程序已經結束時回傳 1。
-# Z、X 只表示主執行緒結束；還有其他執行緒時，port 與記憶體尚未釋放，不算結束。
-process_start() {
-  local -a lines fields
-  local stat
-  if ! mapfile -t lines 2>/dev/null < "/proc/$1/stat" || (( ${#lines[@]} == 0 )); then
-    kill -0 "$1" 2>/dev/null && unreadable "$1"
-    return 1
-  fi
-  # 程式名稱可能含空白、括號與換行：併成一行，取最後一個 ") " 之後的欄位（全是狀態字母與數字）。
-  stat="${lines[*]}"
-  fields=(${stat##*\) })
-  # fields[0] 是狀態，fields[17] 是執行緒數，fields[19] 是啟動時間。
-  [[ "${fields[0]}" == [ZXx] ]] && (( fields[17] <= 1 )) && return 1
-  PROCESS_START="${fields[19]}"
+# still_running <pid> <啟動時間>：就是那個程序，而且還沒結束。
+still_running() {
+  local rc=0
+  same_process "$1" "$2" || rc=$?
+  (( rc != 2 )) || unreadable "$1"
+  return "$rc"
 }
 
-# same_process <pid> <啟動時間>：PID 會被重複使用，兩者都相同才是同一個程序。
-same_process() { process_start "$1" && [[ "$PROCESS_START" == "$2" ]]; }
-
-# stop_one <pidfile> <程式名稱> <寬限秒數>：送 SIGTERM，寬限時間過後仍在就 SIGKILL。
-stop_one() {
-  local pid start left
-  if running_pid "$1" "$2" && pid=$RUNNING_PID && process_start "$pid"; then
-    start=$PROCESS_START
-    kill "$pid" 2>/dev/null || true
-    # 每輪至少 0.5 秒，所以寬限時間不會縮短。
-    for (( left = $3 * 2; left > 0; left-- )); do same_process "$pid" "$start" || break; sleep 0.5; done
-    if same_process "$pid" "$start"; then kill -KILL "$pid" 2>/dev/null || true; fi
-  fi
-  # pidfile 在這期間改記了別的 PID（有人寫了新的有效紀錄）就保留，否則刪除。
-  recorded_pid "$1" && [[ "$RECORDED_PID" != "$RUNNING_PID" ]] || rm -f "$1"
+# record_process <pidfile> <pid>：記下剛啟動的程序與它的啟動時間；已經回收的記 0，之後的檢查當成沒有在執行。
+record_process() {
+  process_start "$2" || true
+  printf '%s %s\n' "$2" "${PROCESS_START:-0}" > "$1"
 }
 
+# 啟動服務之前與 stop：結束這個家族的 Gateway 與引擎（不論有沒有紀錄），再刪除它們的紀錄。
+# 結束不了或無法判斷時紀錄保留，以 1 結束。
 stop_server() {
-  stop_one "$CADDY_PIDFILE" caddy "$GATEWAY_GRACE"
-  stop_one "$PIDFILE" basalt "$ENGINE_GRACE"
+  if ! end_services basalt gateway engine; then
+    [[ "$ACTION" == stop ]] || say '[ERROR] 舊服務沒有停止，沒有啟動新的服務。'
+    exit 1
+  fi
+  # 刪不掉時 rm 說明系統給的原因，照常繼續。
+  rm -f "$CADDY_PIDFILE" "$PIDFILE" || true
 }
 
 # 對 loopback 的請求一律直連：不讀 ~/.curlrc，也不用環境變數裡的 proxy。這個函式只給 loopback 用，下載不用它。
 loopback_curl() { curl -q --noproxy '*' "$@"; }
+
+# own_listeners <port>…：送請求之前，每個 port 都由這個部署的服務監聽才回傳 0；沒有人監聽時回傳 1，
+# 那個 port 放進 SILENT_PORT。
+# 別人在監聽或無法判斷時結束腳本，所以不可在 $( … ) 裡呼叫。
+own_listeners() {
+  local port why
+  for port; do
+    if ! listener basalt "$port"; then
+      why='讀不到監聽中的 port，需要 find 與 awk'
+      [[ -z "$HOLDER" ]] || why="讀不到程序 $HOLDER 的狀態"
+      fail "無法判斷 port $port 由誰監聽（$why），沒有送出請求。"
+    fi
+    case $LISTENER in
+      none) SILENT_PORT=$port; return 1 ;;
+      foreign)
+        [[ -z "$HOLDER" ]] || fail "Port $port 被別的程式占用：$PROGRAM（PID $HOLDER），沒有送出請求。"
+        fail "Port $port 被別的程式占用，這台主機沒有顯示是哪個程式。沒有送出請求。" ;;
+    esac
+  done
+}
+
+# 不再等待服務就緒的請求：沒有人監聽也結束。
+require_listeners() { own_listeners "$@" || fail "Port $SILENT_PORT 沒有這個部署的服務在監聽，沒有送出請求。"; }
 
 # 直接問 loopback 上的 Basalt，不經 Gateway（Gateway 不轉送 /health）。/health 不需要 Key。
 health() { loopback_curl -fsS --max-time 5 "http://127.0.0.1:$1/health" 2>/dev/null; }
@@ -205,23 +200,16 @@ health() { loopback_curl -fsS --max-time 5 "http://127.0.0.1:$1/health" 2>/dev/n
 # show_log <記錄檔> <啟動前的大小> <行數>：只摘錄這次啟動寫下的最後幾行。
 show_log() { tail -c "+$(($2 + 1))" "$1" | tail -n "$3" | hide_keys >&2 || true; }
 
-# 把這次操作寫進紀錄，連同之前的服務狀態：沒有保存的設定是 none，其他看引擎與 Gateway。
+# 把這次操作寫進紀錄，連同之前的服務狀態。
 record_start() {
   local word
-  word=$(
-    exec 2>/dev/null
-    [[ -s "$SAVED" ]] || { echo none; exit; }
-    up=0
-    ! running_pid "$PIDFILE" basalt || up=$((up + 1))
-    ! running_pid "$CADDY_PIDFILE" caddy || up=$((up + 1))
-    case $up in 2) echo running ;; 1) echo partly ;; *) echo stopped ;; esac
-  ) || word=unknown
+  word=$(earlier_state basalt "$SAVED" 2>/dev/null) || word=unknown
   risu_record "$word"
 }
 
 if [[ "$ACTION" == status ]]; then
-  if running_pid "$PIDFILE" basalt; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
-  if running_pid "$CADDY_PIDFILE" caddy; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
+  if running_pid "$PIDFILE"; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
+  if running_pid "$CADDY_PIDFILE"; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
   answer "模型：${S_NAME:-尚未部署}"
   answer "推論引擎：basalt（$S_HOME）"
   answer "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
@@ -230,14 +218,23 @@ fi
 if [[ "$ACTION" == stop ]]; then
   record_start
   stop_server
-  rm -f "$ENGINE_KEY"
+  rm -f "$ENGINE_KEY" || true
   answer '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
 
+# 檢查已保存的與這次要求的 port 沒有被別的程式占用：在檢查 Key 檔、寫操作紀錄與任何安裝之前。
+PORT="${PUBLIC_PORT:-${S_PORT:-18081}}"
+PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
+[[ "$PORT" =~ ^[1-9][0-9]*$ && "$PORT" -le 65535 ]] || fail 'PUBLIC_PORT 必須是 1–65535。'
+[[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
+  || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
+check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
+
 verify() {
-  local port="$1" name="$2" body reply
+  local private="$1" port="$2" name="$3" body reply
   body="{\"model\":\"$name\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ready.\"}],\"max_tokens\":32,\"reasoning_effort\":\"none\"}"
+  require_listeners "$private" "$port"
   # Key 由管線交給 curl：不進參數，也不用 here-string（舊版 Bash 會為它寫暫存檔）。
   reply="$(printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
     | loopback_curl -fsS -K - --max-time "$REPLY_LIMIT" "http://127.0.0.1:$port/v1/chat/completions" \
@@ -246,17 +243,18 @@ verify() {
   if [[ "$reply" != *'"choices"'* ]]; then
     reply="$(shown "$reply")"; fail "驗證失敗：回應不含 choices：${reply:0:300}"
   fi
+  require_listeners "$private" "$port"
   code="$(loopback_curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/v1/models" || true)"
   [[ "$code" == 401 ]] || fail "驗證失敗：未帶 API Key 的請求應得到 401，實際是 $code。"
   answer '本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。'
 }
 
 if [[ "$ACTION" == verify ]]; then
-  running_pid "$PIDFILE" basalt || fail 'basalt 沒有在執行。請先 deploy 或 restart。'
-  running_pid "$CADDY_PIDFILE" caddy || fail 'Gateway（caddy）沒有在執行。請先 deploy 或 restart。'
+  running_pid "$PIDFILE" || fail 'basalt 沒有在執行。請先 deploy 或 restart。'
+  running_pid "$CADDY_PIDFILE" || fail 'Gateway（caddy）沒有在執行。請先 deploy 或 restart。'
   require_key
   [[ "$KEY_STATE" != absent ]] || fail "找不到 API Key 檔：$KEY"
-  verify "$S_PORT" "$S_NAME"
+  verify "$S_PRIVATE" "$S_PORT" "$S_NAME"
   exit 0
 fi
 
@@ -378,8 +376,7 @@ hf = os.path.join(os.path.dirname(sys.executable), "hf")
 os.execv(sys.executable, [sys.executable, hf, *sys.argv[1:]])'
 
 # 模型與設定。
-NAME="${MODEL_NAME:-$S_NAME}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"; PORT="${PUBLIC_PORT:-${S_PORT:-18081}}"
-PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
+NAME="${MODEL_NAME:-$S_NAME}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
 MODEL="$S_MODEL"
 if [[ "$ACTION" != restart ]]; then
   case "${MODEL_SOURCE:-}" in
@@ -413,9 +410,6 @@ fi
 [[ -f "$MODEL" && "$MODEL" == *.basalt ]] || fail "找不到 .basalt 模型檔：$MODEL"
 [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$ ]] || fail 'MODEL_NAME 請用英數、點、底線、連字號，最多 80 字元。'
 [[ "$CTX" =~ ^[1-9][0-9]*$ ]] || fail 'CTX_SIZE 必須是正整數。'
-[[ "$PORT" =~ ^[1-9][0-9]*$ && "$PORT" -le 65535 ]] || fail 'PUBLIC_PORT 必須是 1–65535。'
-[[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
-  || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
 [[ "$MODEL" != *'"'* && "$MODEL" != *\\* ]] || fail '模型路徑不可含引號或反斜線。'
 
 # 建立 Key 與寫設定用的是 Key 檔此刻的內容。
@@ -504,6 +498,8 @@ printf 'BASALT_HOME=%s\nMODEL=%s\nNAME=%s\nCTX=%s\nPORT=%s\nPRIVATE=%s\n' \
 mv -f "$SAVED.tmp" "$SAVED"
 
 stop_server
+# 啟動服務之前它的 port 要是空的，之後的回應才一定來自這次啟動的服務。
+busy="$(port_free basalt "$PRIVATE")" || fail "$busy"
 log_size="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
 say "啟動 basalt serve（loopback port $PRIVATE，模型 $NAME）…"
 # 背景子 shell 以 exec 換成 basalt，$! 才是 basalt 自己的 PID；輸出全部導向記錄檔，
@@ -512,9 +508,12 @@ say "啟動 basalt serve（loopback port $PRIVATE，模型 $NAME）…"
 (
   cd "$HOME_DIR" || exit 1
   export PATH="$(dirname "$UV"):$PATH"
+  export RISU_SERVICE=basalt   # 標記由子程序繼承，processes.sh 以它認出 RISU 啟動的服務
   exec setsid nohup ./bin/basalt serve --config "$CONFIG" --api-key-file "$ENGINE_KEY"
 ) >> "$LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
-echo $! > "$PIDFILE"
+pid=$!
+record_process "$PIDFILE" "$pid"
+started=$PROCESS_START
 
 loaded=0
 waited=0
@@ -524,9 +523,11 @@ while (( waited <= LOAD_LIMIT )); do
   # 每次檢查前先等 1 秒。
   sleep 1
   waited=$((waited + 1))
-  running_pid "$PIDFILE" basalt || { show_log "$LOG" "$log_size" 30; fail "basalt 啟動後隨即結束。請看 $LOG"; }
-  health_status=0
-  reply="$(health "$PRIVATE")" || health_status=$?
+  # 剛啟動時 exec 可能還沒完成：只比 PID 與啟動時間。
+  still_running "$pid" "$started" || { show_log "$LOG" "$log_size" 30; fail "basalt 啟動後隨即結束。請看 $LOG"; }
+  # 引擎還沒監聽時不送請求，繼續等。
+  health_status=1 reply=''
+  if own_listeners "$PRIVATE"; then health_status=0; reply="$(health "$PRIVATE")" || health_status=$?; fi
   if (( health_status == 0 )) && [[ "$reply" =~ \"loaded\"[[:space:]]*:[[:space:]]*true ]]; then loaded=1; break; fi
   if (( health_status == 28 )); then waited=$((waited + 5)); fi
   if (( waited - reported >= 60 )); then say "仍在載入模型…（已等 $waited 秒）"; reported=$waited; fi
@@ -534,16 +535,27 @@ done
 (( loaded )) || fail "等了 $LOAD_LIMIT 秒模型仍未載入完成。請看 $LOG"
 
 say "啟動 Gateway（caddy，port $PORT）…"
+busy="$(port_free basalt "$PORT")" || fail "$busy"
 caddy_log_size="$(stat -c %s "$CADDY_LOG" 2>/dev/null || echo 0)"
-( exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile ) >> "$CADDY_LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
-echo $! > "$CADDY_PIDFILE"
+(
+  export RISU_SERVICE=basalt
+  exec setsid nohup "$CADDY" run --config "$CADDYFILE" --adapter caddyfile
+) >> "$CADDY_LOG" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- &
+pid=$!
+record_process "$CADDY_PIDFILE" "$pid"
+started=$PROCESS_START
 for i in $(seq 1 40); do
   # 每次檢查前先等 0.5 秒。
   sleep 0.5
-  code="$(loopback_curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)"
+  code=000
+  # 引擎的 port 只多容許沒有人監聽：這個請求不帶 Key，引擎是否還在由 verify 查。
+  own_listeners "$PRIVATE" || true
+  ! own_listeners "$PORT" \
+    || code="$(loopback_curl -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+      "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)"
   [[ "$code" == 401 ]] && break
-  running_pid "$CADDY_PIDFILE" caddy || { show_log "$CADDY_LOG" "$caddy_log_size" 20; fail "caddy 啟動後隨即結束。請看 $CADDY_LOG"; }
+  still_running "$pid" "$started" || { show_log "$CADDY_LOG" "$caddy_log_size" 20; fail "caddy 啟動後隨即結束。請看 $CADDY_LOG"; }
 done
 [[ "$code" == 401 ]] || fail "Gateway 沒有就緒（未帶 Key 的請求得到 $code，應為 401）。請看 $CADDY_LOG"
-verify "$PORT" "$NAME"
+verify "$PRIVATE" "$PORT" "$NAME"
 answer "Base URL（經 risu tunnel）：http://127.0.0.1:$PORT/v1　模型名稱：$NAME"

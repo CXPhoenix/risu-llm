@@ -6,9 +6,11 @@ from pathlib import PurePosixPath
 
 import pytest
 
+from deploy_host import vllm_wheels
 from exec_record import snapshot
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, shows_no_key,
+    ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, pids_named,
+    shows_no_key,
 )
 from risu_cli import command_words, risu, ssh_options
 from stand_ins import models
@@ -136,6 +138,15 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     assert "\u202e" not in failed and "/models/gone-[REDACTED]" in failed, failed
     assert gateway_status(container, "/v1/models", key) == "200"
     run("status")
+
+    if engine == "vllm":
+        # 服務中再執行一次 prepare：輸出沒有任何 Key，服務程序不換。
+        for name, content in vllm_wheels().items():
+            in_host(container, "sh", "-c", 'cat > "/opt/risu-test/packages/$1"', "sh", name, input=content)
+        services = [pids_named(container, name) for name in (process, "caddy*")]
+        assert all(services), services
+        run("prepare", "--engine", "vllm")
+        assert [pids_named(container, name) for name in (process, "caddy*")] == services
 
     run("stop")
     assert not listening_ports(container) & {ENGINE_PORT, GATEWAY_PORT}

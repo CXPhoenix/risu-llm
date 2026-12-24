@@ -81,6 +81,15 @@ def ssh_image_2004() -> str:
 
 
 @pytest.fixture(scope="session")
+def ssh_image_git(ssh_image) -> str:
+    """共用的 image 加上真的 git，給 `prepare --from-source`。名稱和共用的 image 明顯不同。"""
+    tag = "risu-prepare-git"
+    install = "apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*"
+    docker("build", "-t", tag, "-", input=f"FROM {ssh_image}\nRUN {install}\n".encode())
+    return tag
+
+
+@pytest.fixture(scope="session")
 def client_key(tmp_path_factory) -> Path:
     return _new_key(tmp_path_factory.mktemp("keys") / "client")
 
@@ -164,13 +173,13 @@ def fresh_host_b(ssh_image, client_key, tmp_path_factory):
 
 @pytest.fixture
 def one_host(client_key, tmp_path_factory):
-    """以指定的 image 與 docker run 選項開一個只給一個測試用的主機，測試結束時移除。"""
+    """以指定的 image 與 docker run 選項開一個只給一個測試用的主機，測試結束時移除。command 同 new_host。"""
     started: list[str] = []
 
-    def start(image: str, *docker_options: str) -> SshHost:
+    def start(image: str, *docker_options: str, command: tuple[str, ...] = ()) -> SshHost:
         name = f"risu-test-own-{uuid.uuid4().hex[:8]}"
         started.append(name)
-        _start_container(name, image, client_key, *docker_options)
+        _start_container(name, image, client_key, *docker_options, command=command)
         return _ssh_host(name, tmp_path_factory.mktemp("own"))
 
     yield start

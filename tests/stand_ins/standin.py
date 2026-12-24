@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import signal
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +35,16 @@ def option(args, name):
     return args[args.index(name) + 1]
 
 
+# 不理會 SIGTERM 的子程序；名稱和引擎不同。
+_WORKER = """
+import ctypes, signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+ctypes.CDLL(None).prctl(15, b"engine-worker")  # PR_SET_NAME
+while True:
+    signal.pause()
+"""
+
+
 def serve(engine, host, port, alias, keys, needs_key, pages):
     """needs_key(path) 決定哪些路徑要帶 Key；pages 是 GET 路徑對應的回應內容。"""
 
@@ -51,7 +62,20 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
         def authorized(self):
             return self.headers.get("Authorization", "") in ["Bearer " + key for key in keys]
 
+        def redirected(self, name):
+            """有行為檔 name 而且請求帶著有效的 Key：回 302 到檔案內容加上原本的路徑。"""
+            target = behaviour(name)
+            if target is None or not self.authorized():
+                return False
+            self.send_response(302)
+            self.send_header("Location", target + self.path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def do_GET(self):
+            if self.path == "/v1/models" and self.redirected("models-redirect"):
+                return
             if self.path == "/health":
                 record(engine, "health", authorization="Authorization" in self.headers)
             if needs_key(self.path) and not self.authorized():
@@ -69,8 +93,14 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
                 return self.reply(404, {})
             stream = bool(json.loads(body).get("stream"))
             record(engine, "chat", stream=stream)
+            if self.redirected("stream-redirect" if stream else "chat-redirect"):
+                return
             delay = behaviour("reply-delay") or (stream and behaviour("stream-delay"))
-            if delay:
+            if delay == "held":
+                # 測試移除行為檔之後才回覆。
+                while behaviour("reply-delay") is not None:
+                    time.sleep(0.1)
+            elif delay:
                 time.sleep(float(delay))
             text = behaviour("reply-text")
             if text is not None:
@@ -85,9 +115,14 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
         def log_message(self, *args):
             pass
 
+    if behaviour("worker") is not None:
+        subprocess.Popen(["/usr/bin/python3", "-c", _WORKER], env={})
     # 永遠不開始監聽；SIGTERM 仍照預設結束程序。
     while behaviour("never-listen") is not None:
         signal.pause()
+    # 測試移除行為檔之後才開始監聽。
+    while behaviour("hold-listen") is not None:
+        time.sleep(0.2)
     server = ThreadingHTTPServer((host, port), Handler)
     record(engine, "listening")
     linger = behaviour("linger")

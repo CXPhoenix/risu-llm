@@ -49,6 +49,11 @@ These fill gaps of the spec.
 - Returning works from the saved settings and needs nothing from the SSH session.
 - After the return, Gateway and Inference Engine use the same key, also when the key file was changed before the
   failed operation.
+- The return writes the Gateway configuration again from the saved settings, and stops a Gateway that it started when the
+  return itself fails.
+- The earlier state is told from the processes of the Remote Host, not only from the process records. A child process whose parent
+  is gone does not count as a running engine.
+- When an old service does not end, `deploy` starts nothing, not even to return to the earlier state (AC-30).
 
 ### Approved differences from the spec
 
@@ -84,3 +89,13 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0002: the last
 item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0007 and the plan of T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
+criterion and no dependency changed.

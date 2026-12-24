@@ -40,6 +40,10 @@ _BASALT = _Stack(
 
 # 操作的鎖；組在每一段操作的文字裡，只放一次。
 _OPERATION = "operation.sh"
+# session 結束時跟著結束的步驟；組在 operation.sh 之後。
+_SESSION = "session.sh"
+# 辨認並結束自己啟動的服務程序；組在部署腳本之前。
+_PROCESSES = "processes.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
 _MODULES = ("limits", "nginx_audit", "supervise_vllm")
@@ -48,11 +52,12 @@ _MODULES = ("limits", "nginx_audit", "supervise_vllm")
 def runnable_script(name: str) -> str:
     """部署腳本與它用到的檔案組成的一段文字；存成檔案可以用 `bash <檔案> <動作>` 執行。"""
     family = _BASALT.family if name == _BASALT.script else _CLASSIC.family
-    return "\n".join([remote_script(_OPERATION), f"risu_family {family}", _script(name)])
+    shared = [remote_script(_OPERATION), remote_script(_PROCESSES)]
+    return "\n".join([*shared, f"risu_family {family}", _script(name)])
 
 
 def _script(name: str) -> str:
-    """部署腳本與它用到的 Python；操作的鎖（operation.sh）由呼叫端組在前面。"""
+    """部署腳本與它用到的 Python；操作的鎖（operation.sh）與 processes.sh 由呼叫端組在前面。"""
     script = remote_script(name)
     if name != _CLASSIC.script:
         return script
@@ -64,6 +69,11 @@ def _script(name: str) -> str:
             f"module.SOURCE = {ascii(remote_script(module + '.py'))}",
             f"exec(compile(module.SOURCE, '{module}.py', 'exec'), module.__dict__)",
         ]
+    # processes.sh 不是 Python：manager.py 只取它的文字，交給 bash 子程序執行。
+    program += [
+        "module = sys.modules['processes'] = types.ModuleType('processes')",
+        f"module.SOURCE = {ascii(remote_script(_PROCESSES))}",
+    ]
     program.append(f"exec(compile({ascii(remote_script('manager.py'))}, 'manager.py', 'exec'))")
     variables = {"LIMITS_PY": remote_script("limits.py"), "RISU_PYTHON": "\n".join(program) + "\n"}
     # 主機可能匯出過同名的變數；先移除，整段程式才不會進到每個子程序的環境。
@@ -146,13 +156,11 @@ def model_settings(
 _REQUIRE_ROOT = "[[ $EUID -eq 0 ]] || { echo '請以 root 登入 Remote Host。' >&2; exit 1; }"
 _NOT_DEPLOYED = "echo '尚未完成首次部署。請先執行 risu deploy。' >&2; exit 1"
 
-# 沒有指定引擎時，由 Remote Host 上哪一種 Deployment 存在來決定；
-# status 看到某個家族的操作正在進行時，那個家族也算有 Deployment。
+# 沒有指定引擎時，由 Remote Host 上哪一個家族有狀態（operation.sh 的 risu_has_state）來決定。
 _DETECT = f"""
-classic={shlex.quote(_CLASSIC.state_file)}; basalt={shlex.quote(_BASALT.state_file)}
 has_classic=''; has_basalt=''
-[[ ! -s $classic && $risu_running != classic ]] || has_classic=1
-[[ ! -s $basalt && $risu_running != basalt ]] || has_basalt=1
+! risu_has_state classic || has_classic=1
+! risu_has_state basalt || has_basalt=1
 if [[ $has_classic && $has_basalt ]]; then
     echo '這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。' >&2; exit 2
 elif [[ $has_basalt ]]; then stack=basalt
@@ -192,7 +200,7 @@ def run_action(
         lines.append("export -n HF_TOKEN HUGGING_FACE_HUB_TOKEN")
     else:
         lines.append(DROP_HUB_TOKENS)
-    lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION)]
+    lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION), remote_script(_PROCESSES)]
     if engine:
         stack = _stack(engine)
         lines += [f"risu_family {stack.family}", _script(stack.script)]
@@ -215,11 +223,15 @@ _FACT = "RISU-FACT\t"
 
 @dataclass(frozen=True)
 class Busy:
-    """Remote Host 上另一個操作正在執行；讀不出是哪一個時三個值都是 None。"""
+    """Remote Host 上另一個操作正在執行；讀不出是哪一個時前三個值都是 None。
+
+    packages 表示它正在安裝系統套件。
+    """
 
     operation: str | None = None
     family: str | None = None
     started: int | None = None
+    packages: bool = False
 
 
 @dataclass(frozen=True)
@@ -229,19 +241,51 @@ class Missing:
     what: str
 
 
-def parse_fact(line: str) -> tuple[str, Busy | Missing | None]:
+@dataclass(frozen=True)
+class PortTaken:
+    """Deployment 要用的 port 被別的程式占用；主機沒有顯示是哪個程式時 pid 是 None、program 是空的。
+
+    gateway 表示這個 Deployment 自己的 Gateway 仍在執行。
+    """
+
+    port: int
+    pid: int | None
+    program: str
+    gateway: bool
+
+
+@dataclass(frozen=True)
+class NoDeployment:
+    """stop 指定的家族在 Remote Host 上沒有 Deployment；other 表示另一個家族有。"""
+
+    family: str
+    other: bool
+
+
+def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | NoDeployment | None]:
     """找出一行輸出裡的事實，回傳它之前的文字（login shell 可能先印出文字）與事實。
 
     不是認得的事實時回傳整行與 None。
     """
     before, marker, rest = line.rstrip("\r\n").partition(_FACT)
     values = rest.split("\t")
+    # 安裝系統套件時多一個值。
+    packages = len(values) == 5 and values[4] == "packages"
+    if packages:
+        values.pop()
     if marker and values == ["busy"]:
         return before, Busy()
     if marker and len(values) == 4 and values[0] == "busy" and re.fullmatch(r"[0-9]{1,10}", values[3]):
-        return before, Busy(values[1], values[2], int(values[3]))
+        return before, Busy(values[1], values[2], int(values[3]), packages)
     if marker and values in (["missing", "flock"], ["missing", "lock"]):
         return before, Missing(values[1])
+    if marker and len(values) == 5 and values[0] == "port" and values[4] in ("", "gateway"):
+        port, pid = values[1], values[2]
+        if re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535 and re.fullmatch(r"[0-9]{0,10}", pid):
+            return before, PortTaken(int(port), int(pid) if pid else None, values[3], values[4] == "gateway")
+    families = ([_CLASSIC.family], [_BASALT.family])
+    if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in ([], ["other"]):
+        return before, NoDeployment(values[1], values[2:] == ["other"])
     return line, None
 
 
@@ -311,5 +355,9 @@ def run_prepare(
     # prepare 不分家族。安裝腳本不接受位置參數，所以執行它之前清掉；
     # 它的輸出都改到 stderr，stdout 只留給 operation.sh 回報事實。
     lines += [_REQUIRE_ROOT, "set -- prepare", remote_script(_OPERATION), "risu_family -"]
-    lines += ["set --", "exec >&2", remote_script(name)]
+    script = remote_script(name)
+    if name != "prepare_linux_server.sh":
+        # 整支腳本在 session 結束時跟著結束；prepare_linux_server.sh 自己分段呼叫 while_connected。
+        script = f"risu_prepare() {{\n{script}\n}}\nwhile_connected risu_prepare"
+    lines += [remote_script(_SESSION), "set --", "exec >&2", script]
     return transport.run_script("\n".join(lines), on_output=on_output)

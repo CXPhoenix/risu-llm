@@ -38,6 +38,11 @@ These fill gaps of the spec.
 - Removes the interim refusal of T-0005.
 - Tests include a `stop` while a `restart` replaces the process.
 - An empty line in the lock file means that the holder is not known yet.
+- `stop` has a lock file of its own since T-0008. Next to a running operation it leaves out the locks of v0.1.0, which that
+  operation holds, and its request names the operation it belongs to.
+- The step that ends old services goes on when the part that started it is ended by force. It looks at the processes again, so it must
+  not reach a service that the next operation has started.
+- A `stop` takes about 146 seconds at most by itself; about 35 of the 180 seconds of AC-31 are left.
 
 ### Approved differences from the spec
 
@@ -76,3 +81,13 @@ last item under "Settled in this ticket". No criterion and no dependency changed
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0005: the last item
 under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0007 and the plan of T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last 2 items under "Settled in this ticket". No
+criterion and no dependency changed.

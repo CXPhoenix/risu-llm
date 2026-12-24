@@ -51,6 +51,7 @@ These fill gaps of the spec.
   first, never the saved path on its own.
 - After a failed `switch`, Gateway and Inference Engine use the same key, also when the key file was changed before
   it (see "Known gaps" of T-0002).
+- The earlier state and AC-30 are handled as in T-0016, also for an engine without a usable process record.
 
 ### Approved differences from the spec
 
@@ -81,3 +82,8 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0002: the last
 item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-24 — additions after T-0008
+
+Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.

@@ -126,3 +126,17 @@ def start_risu(*args: str, env: dict[str, str] | None = None) -> Risu:
 
 def risu(*args: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
     return start_risu(*args, env=env).wait()
+
+
+def risu_without_a_reader(*args: str) -> tuple[int, str]:
+    """執行時 stdout 是讀取端已經關閉的 pipe；回傳 exit status 與 stderr。"""
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        run = subprocess.run(
+            [_RISU, *args], stdin=subprocess.DEVNULL, stdout=write, stderr=subprocess.PIPE,
+            env=_environment(None), timeout=TIME_LIMIT_SECONDS,
+        )
+    finally:
+        os.close(write)
+    return run.returncode, run.stderr.decode("utf-8", "replace")

@@ -34,6 +34,10 @@ class ConnectError(TransportError):
     """連不上 Remote Host，或連線中斷。"""
 
 
+class ConnectionLost(ConnectError):
+    """連線建立之後、腳本還沒結束就中斷。"""
+
+
 class AuthError(TransportError):
     """Remote Host 不接受登入憑證。"""
 
@@ -44,6 +48,10 @@ class HostKeyError(TransportError):
 
 class LocalSetupError(TransportError):
     """Operator 這一端的 SSH 設定無法使用，例如私鑰有密碼保護或設定檔有誤。"""
+
+
+class OutputError(Exception):
+    """輸出（包括收到的遠端輸出）在 Operator 這一端寫不出去；和連線無關。"""
 
 
 class SshTransport:
@@ -128,7 +136,8 @@ class SshTransport:
             ) as process:
                 # 整段放進一個群組：Bash 解析完才執行，不完整的腳本什麼都不做。
                 # 主機可能讓每個 Bash 都印出讀到的內容；關掉它的那一行要在群組之前，群組才不會在解析時被印出來。
-                process.stdin.write(f"set +axv\n{{\n{script}\n}} </dev/null\n")
+                # 同一行也打開主機可能關掉的萬用字元展開：遠端腳本靠它列出程序與紀錄。
+                process.stdin.write(f"set +axvf\n{{\n{script}\n}} </dev/null\n")
                 process.stdin.write_eof()
                 collected: dict[str, list[str]] = {"stdout": [], "stderr": []}
 
@@ -136,7 +145,10 @@ class SshTransport:
                     # 有即時輸出的呼叫端自己處理內容；不再另外累積，長時間的部署才不會吃光記憶體。
                     while chunk := await reader.read(4096):
                         if on_output is not None:
-                            on_output(name, chunk)
+                            try:
+                                on_output(name, chunk)
+                            except OSError as error:
+                                raise OutputError(str(error)) from error
                         else:
                             collected[name].append(chunk)
 
@@ -145,13 +157,15 @@ class SshTransport:
                         pump(process.stdout, "stdout"), pump(process.stderr, "stderr")
                     )
                     await process.wait()
-                except BaseException:
+                except BaseException as error:
                     # 不先中止連線，離開 create_process 會一直等到遠端指令結束。
                     connection.abort()
+                    if isinstance(error, (OSError, asyncssh.Error)):
+                        raise ConnectionLost(str(error) or type(error).__name__) from error
                     raise
                 returncode = process.returncode
         if returncode is None:
-            raise ConnectError("連線在腳本結束前中斷")
+            raise ConnectionLost("連線在腳本結束前中斷")
         return CommandResult(
             exit_status=returncode,
             stdout="".join(collected["stdout"]),
@@ -165,5 +179,8 @@ class SshTransport:
             listener = await connection.forward_local_port(
                 "127.0.0.1", local_port, "127.0.0.1", remote_port
             )
-            on_ready(listener.get_port())
+            try:
+                on_ready(listener.get_port())
+            except OSError as error:
+                raise OutputError(str(error)) from error
             await connection.wait_closed()

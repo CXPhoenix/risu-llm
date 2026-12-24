@@ -26,7 +26,8 @@ behind that call, and the condition that should bring it back. Terms follow
   deploy or switch returns the Remote Host to its earlier state, keeping downloaded files and the Key
   Roster, and the Operator runs the command again.
 - **Known deviation:** [ADR-0006](../docs/adr/0006-agentless-remote-execution.md) requires long
-  operations to survive a dropped connection on their own. RISU does not meet that yet.
+  operations to survive a dropped connection on their own. RISU does not meet that yet. An interrupted `prepare`
+  is completed by running it again (T-0006); it keeps complete downloads and does not continue a partial one.
 - **Revisit when:** the epic that makes deployment results trustworthy has shipped. It becomes its own
   epic.
 
@@ -141,3 +142,11 @@ behind that call, and the condition that should bring it back. Terms follow
 - **Question:** Should one command act on several Remote Hosts?
 - **Why deferred:** The primary Operator prepares one shared service for one class.
 - **Revisit when:** an Operator routinely runs more than a handful of Deployments.
+
+## Who listens behind `risu tunnel`
+
+- **Question:** Should `risu tunnel` check who listens on the port of the Remote Host before it forwards to it?
+- **Why deferred:** The check of T-0007 covers the requests that RISU sends itself. Through the tunnel the Operator's own program sends them, and
+  the port can be any port. A check would need root and the engine family for a command that only forwards.
+- **Revisit when:** requests that others send to the Deployment come into scope, or an Operator shares the Remote Host with people who may start
+  programs there.
