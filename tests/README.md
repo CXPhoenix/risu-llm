@@ -96,6 +96,7 @@ finally:
 | `chat-redirect` | 同 `models-redirect`，用在非串流的對話請求（記下 `chat` 之後） |
 | `stream-redirect` | 同 `models-redirect`，用在串流的對話請求（記下 `chat` 之後） |
 | `reply-text` | 帶有效 Key 的對話請求以 200 回覆這段文字（在 `reply-delay` 之後） |
+| `worker` | 引擎啟動時多開一個不理會 SIGTERM、環境是空的子程序，程序名稱是 `engine-worker`。引擎啟動前設定 |
 | `log-text` | 只有 `basalt`：記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束。引擎啟動前設定 |
 
 事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
@@ -197,21 +198,17 @@ v0.1.0 的部署用 `tests/v010.py`：`v010.held_deploy(container, engine, setti
 | `RISU_REPLY_LIMIT_SECONDS` | 驗證時等回覆 | 300 | 300 |
 | `RISU_ENGINE_GRACE_SECONDS` | 停止引擎的寬限 | 45 | 60 |
 | `RISU_GATEWAY_GRACE_SECONDS` | 停止 Gateway 的寬限 | 45 | 45 |
-| `RISU_VLLM_WORKER_GRACE_SECONDS` | vLLM 工作程序的寬限 | 20 | 無 |
 
-classic 是 `deploy_student_llama.sh`（llama.cpp 與 vLLM），預設值定義在 `limits.py`；Basalt 的定義在 `deploy_basalt.sh`。classic 沒有指定 Gateway 寬限時，實際用 45 與 `shutdown_grace + 15` 中較大的值。vLLM 工作程序的寬限在服務啟動時固定，要在 `deploy` 或 `restart` 之前設定，而且引擎寬限要比它長。
+classic 是 `deploy_student_llama.sh`（llama.cpp 與 vLLM）。兩個停止寬限的預設值定義在 `processes.sh`；其他限制 classic 定義在 `limits.py`，Basalt 定義在 `deploy_basalt.sh`。vLLM 監管程序給子程序的時間等於引擎的停止寬限，在服務啟動時固定，要在 `deploy` 或 `restart` 之前設定。
 
 測試用 `new_host(environment={...})` 縮短限制。兩支腳本都有 `limits` 動作，印出依環境變數與預設值算出的秒數；它只讀環境變數，不需要 Deployment，也不寫任何檔案，CLI 不提供：
 
-classic 的腳本要和它的 Python 組在一起才能執行，用 `runnable_script()`：
+兩支腳本都要和共用的部分組在一起才能執行，用 `runnable_script()`（Basalt 換成 `deploy_basalt.sh`）：
 
 ```bash
 uv run python -c "import sys; from risu.deploy import runnable_script; sys.stdout.buffer.write(runnable_script('deploy_student_llama.sh').encode())" \
   | docker exec -i -e RISU_LOAD_LIMIT_SECONDS=4 <容器> bash -s limits
-docker exec -i -e RISU_LOAD_LIMIT_SECONDS=4 <容器> bash -s limits < src/risu/remote/deploy_basalt.sh
 ```
-
-所以 `limits` 不反映 Deployment 的 `shutdown_grace`。
 
 界線：這些限制與 `HF_ENDPOINT` 不是 Deployment 的選項。RISU 不比較、不儲存它們，也不會出現在印出的指令裡。
 
@@ -236,6 +233,6 @@ uv run python -c "import hashlib,pathlib; print(hashlib.sha256(pathlib.Path('src
 ## 已知限制
 
 - 引擎替身是 Python 程式：`/proc/PID/exe` 是 `/opt/risu-test/engines/<名稱>`，不是啟動時用的腳本路徑。
-- 替身沒有真正引擎那樣的工作程序。
+- 替身預設沒有真正引擎那樣的工作程序；需要時用 `worker` 行為。
 - 測試只涵蓋 x86_64。
 - coverage 不計被 kill 的程序。

@@ -10,6 +10,8 @@ from probes import (
 from risu_cli import risu, start_risu, ssh_options
 
 _CLASSIC_LABEL = "llama.cpp／vLLM"
+# 被拒絕的 stop 也會建立或清空它自己的鎖檔。
+_STOP_LOCK = "/workspace/risu/stop.lock"
 
 
 def _hold_next_engine(container: str, stand_in: str) -> float:
@@ -51,7 +53,7 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         container, "llama-server", "/workspace/student-llm/run/llama.json", host, "deploy", *model
     )
     try:
-        files, services = file_hashes(container), pids_named(container, "llama-server")
+        files, services = file_hashes(container, _STOP_LOCK), pids_named(container, "llama-server")
         assert "/workspace/student-llm/secrets/engine-api-key.txt" in files and services
 
         def kept_out(command: str, *options: str) -> None:
@@ -84,7 +86,7 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
             tunnel.kill()
         assert code == 0, out + err
 
-        assert (file_hashes(container), pids_named(container, "llama-server")) == (files, services)
+        assert (file_hashes(container, _STOP_LOCK), pids_named(container, "llama-server")) == (files, services)
 
         # v0.1.0 的 deploy 也被擋下；它只放上自己固定路徑的那支腳本。
         # 進行中的 deploy 啟動引擎時已經讀過行為檔，清掉之後它仍停在原處。
@@ -94,7 +96,7 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         )
         assert "另一份安裝程式正在執行。" in output, output
         uploaded = "/workspace/risu/deploy_student_llama.sh"
-        assert (file_hashes(container, uploaded), pids_named(container, "llama-server")) == (files, services)
+        assert (file_hashes(container, uploaded, _STOP_LOCK), pids_named(container, "llama-server")) == (files, services)
     finally:
         deploy.kill()
 
@@ -167,6 +169,15 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         # 操作被強制結束後，服務仍在，鎖不留在服務上。
         _end_lock_holders(container, services)
         assert pids_named(container, "basalt") == services
+
+        # 還沒監聽、紀錄也不見了的引擎：restart 啟動新的之前先結束它。
+        in_host(container, "mv", "/workspace/basalt-llm/run/basalt.pid", "/tmp/basalt.pid")
+        clear_behaviour(container, "never-listen")
+        code, out, err = start_risu("restart", *host).wait(90)
+        assert code == 0, out + err
+        (engine,) = pids_named(container, "basalt")
+        assert engine not in services
+
         code, out, err = start_risu("stop", *host).wait(60)
         assert code == 0, out + err
         assert not listening_ports(container) & {ENGINE_PORT, GATEWAY_PORT}
@@ -245,6 +256,118 @@ def test_a_prepare_in_progress_keeps_operations_out(fresh_host_b, client_key):
     assert "請以 root" in err and "鎖" not in err, err
 
 
+def _wait_until_waiting_for_the_engine(run) -> None:
+    """等到 run（一個 risu stop）正在等引擎結束。"""
+    deadline = time.monotonic() + 60
+    while "正在停止引擎" not in run.output()[1]:
+        assert run.process.poll() is None and time.monotonic() < deadline, run.output()
+        time.sleep(0.2)
+
+
+def test_stop_goes_on_next_to_a_prepare(new_host, client_key):
+    # 寬限時間長：暫停中的引擎要等到下面的指令都問完。
+    machine = new_host(environment={"RISU_ENGINE_GRACE_SECONDS": "120"})
+    container, host = machine.container, ssh_options(machine, client_key)
+    code, out, err = risu("deploy", *host, "--model-path", "/models/local.gguf")
+    assert code == 0, out + err
+    stopping = f"risu stop（{_CLASSIC_LABEL}）正在這台主機上執行"
+
+    def kept() -> bytes:
+        app = "/workspace/student-llm"
+        files = ["/models/local.gguf", f"{app}/config.json", f"{app}/secrets/api-key.txt"]
+        return in_host(container, "sha256sum", *files)
+
+    def assert_all_stopped() -> None:
+        assert pids_named(container, "llama-server") == pids_named(container, "caddy*") == []
+        assert not {ENGINE_PORT, GATEWAY_PORT} & listening_ports(container)
+
+    def pause_the_engine() -> int:
+        (engine,) = pids_named(container, "llama-server")
+        send_signal(container, engine, "STOP")
+        return engine
+
+    # 進行中的 prepare：stop 照常停止，不取代它。
+    original = in_host(container, "cat", _NVIDIA_SMI)
+    install(container, _NVIDIA_SMI, f": > {_HELD}\nexec sleep 600")
+    earliest = date(container)
+    prepare = start_risu("prepare", *host)
+    try:
+        deadline = time.monotonic() + 60
+        while not in_host(container, "sh", "-c", 'if [ -e "$1" ]; then echo yes; fi', "sh", _HELD):
+            assert prepare.process.poll() is None and time.monotonic() < deadline, prepare.output()
+            time.sleep(0.2)
+        code, out, of_prepare = risu("key", *host)
+        assert (code, out) == (1, ""), (out, of_prepare)
+        assert_line_with_start_time(
+            container, of_prepare, "risu prepare 正在這台主機上安裝推論引擎，開始時間 ", earliest, "。"
+        )
+        time.sleep(1.1)  # 之後開始的操作，開始時間不同。
+        files, engine, since = kept(), pause_the_engine(), date(container)
+        stop = start_risu("stop", *host)
+        try:
+            _wait_until_waiting_for_the_engine(stop)
+            assert risu("key", *host) == (1, "", of_prepare)
+            code, out, err = risu("status", *host)
+            assert code == 0, out + err
+            assert_line_with_start_time(container, out, "正在安裝推論引擎（risu prepare），開始時間 ", earliest)
+            assert_line_with_start_time(container, out, f"操作進行中：stop（{_CLASSIC_LABEL}），開始時間 ", since)
+            refused(container, host, stopping, since, "stop")
+            send_signal(container, engine, "CONT")
+            code, out, err = stop.wait(60)
+        finally:
+            stop.kill()
+            send_signal(container, engine, "CONT")
+        assert code == 0, out + err
+        assert_all_stopped()
+        assert kept() == files
+        assert prepare.process.poll() is None, prepare.output()
+        assert risu("key", *host) == (1, "", of_prepare)
+    finally:
+        prepare.kill()
+
+    _end_lock_holders(container, [])
+    in_host(container, "sh", "-c", 'cat > "$1"', "sh", _NVIDIA_SMI, input=original)
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+
+    # operation.lock 的持有者起初看不出是誰，後來才知道是 prepare，而且在 stop 途中結束。
+    lock = "/workspace/risu/operation.lock"
+    in_host(container, "sh", "-c", ': > "$1"', "sh", lock)
+    hold_lock(container, lock)
+    files, engine, since = kept(), pause_the_engine(), date(container)
+    stop = start_risu("stop", *host)
+    try:
+        # stop 拿到自己的鎖之後約 2 秒，持有者才寫下自己是誰。
+        deadline = time.monotonic() + 60
+        while not in_host(container, "sh", "-c", "flock -n /workspace/risu/stop.lock true || echo held"):
+            assert stop.process.poll() is None and time.monotonic() < deadline, stop.output()
+            time.sleep(0.2)
+        time.sleep(2)
+        in_host(container, "sh", "-c", 'printf "prepare - %s\\n" "$(date +%s)" > "$1"', "sh", lock)
+        _wait_until_waiting_for_the_engine(stop)
+        _end_lock_holders(container, [])
+        # prepare 結束後，仍在執行的 stop 照樣讓其他指令等它。
+        refused(container, host, stopping, since, "key")
+        refused(container, host, stopping, since, "deploy", "--model-path", "/models/local.gguf")
+        refused(container, host, stopping, since, "prepare")
+        code, out, err = risu("status", *host)
+        assert code == 0, out + err
+        assert_line_with_start_time(container, out, f"操作進行中：stop（{_CLASSIC_LABEL}），開始時間 ", since)
+        assert "prepare" not in out, out
+        send_signal(container, engine, "CONT")
+        code, out, err = stop.wait(60)
+    finally:
+        stop.kill()
+        send_signal(container, engine, "CONT")
+    assert code == 0, out + err
+    assert_all_stopped()
+    assert kept() == files
+    record = _record(container, "classic-stop")
+    assert (record.get("operation"), record.get("outcome")) == ("stop", "completed"), record
+    code, out, err = risu("key", *host)
+    assert code == 0, out + err
+
+
 # v0.1.0 的兩個家族：引擎、替身、主機上的模型、引擎的 PID 紀錄、訊息裡的名稱。
 _V010 = [
     ("llama.cpp", "llama-server", "/models/local.gguf", "/workspace/student-llm/run/llama.json", _CLASSIC_LABEL),
@@ -276,15 +399,15 @@ def test_an_operation_of_v010_in_progress_keeps_operations_out(new_host, client_
             assert file_hashes(container) == files
 
             # 要變更主機的指令最多建立 RISU 自己的鎖檔。
-            lock = "/workspace/risu/operation.lock"
-            files = file_hashes(container, lock)
+            locks = ("/workspace/risu/operation.lock", _STOP_LOCK)
+            files = file_hashes(container, *locks)
             kept_out("prepare")
             kept_out("stop")
             kept_out("deploy", "--model-path", "/models/local.gguf")
             if engine == "llama.cpp":
                 kept_out("switch", "--model-path", model_path)
                 kept_out("restart")
-            assert (file_hashes(container, lock), pids_named(container, stand_in)) == (files, services)
+            assert (file_hashes(container, *locks), pids_named(container, stand_in)) == (files, services)
 
     # v0.1.0 只有 manager.lock 被持有時一樣擋下。
     manager_lock = "/workspace/student-llm/run/manager.lock"
@@ -488,13 +611,16 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
         "switch", "running", "failed",
     ), record
 
-    # 讀不到服務程序的狀態時，紀錄寫 unknown，同一個錯誤只說一次。用讀環境與參數時失敗的 grep 造出這個情形。
+    # 讀不到服務程序的狀態時，紀錄寫 unknown，每個這樣的程序說一次。用讀環境與參數時失敗的 grep 造出這個情形。
     broken = 'case "$*" in */cmdline*|*/environ*) exit 2 ;; esac\nexec /usr/bin/grep "$@"'
     install(container, "/usr/local/bin/grep", broken)
+    engine, gateway = services()
     code, out, err = risu("stop", *host)
     in_host(container, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
-    assert len([line for line in err.splitlines() if "讀不到程序" in line]) == 1, err
+    assert sorted(line for line in err.splitlines() if "讀不到程序" in line) == sorted(
+        f"[ERROR] 讀不到程序 {pid} 的狀態；服務可能仍在執行，紀錄已保留。" for pid in engine + gateway
+    ), err
     record = _record(container, "basalt-stop")
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == ("stop", "unknown", "failed"), record
 
@@ -509,6 +635,27 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     record = _record(container, "basalt-stop")
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
         "stop", "running", "completed",
+    ), record
+
+    # 保存的設定與程序紀錄不見、也沒有系統 python3：殘留的服務照樣停得掉。
+    # 主機的環境檔帶著家族標記，stop 自己的程序也帶著它，不算在服務裡。
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    away = """cd /workspace/basalt-llm && mv risu.env run/*.pid /root/ && mv "$1" /root/python3.away &&
+        echo RISU_SERVICE=basalt >> /etc/environment"""
+    back = """mv /root/risu.env /workspace/basalt-llm/ && mv /root/python3.away "$1" &&
+        sed -i '/^RISU_SERVICE=basalt$/d' /etc/environment"""
+    in_host(container, "sh", "-c", away, "sh", python)
+    try:
+        code, out, err = risu("stop", *host)
+    finally:
+        in_host(container, "sh", "-c", back, "sh", python)
+    assert code == 0, out + err
+    assert services() == ([], [])
+    assert not {ENGINE_PORT, GATEWAY_PORT} & listening_ports(container)
+    record = _record(container, "basalt-stop")
+    assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == (
+        "stop", "none", "completed",
     ), record
 
     # 執行操作的 Bash 被 SIGTERM 結束：紀錄沒有結果。

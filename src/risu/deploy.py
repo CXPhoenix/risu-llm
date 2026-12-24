@@ -42,7 +42,7 @@ _BASALT = _Stack(
 _OPERATION = "operation.sh"
 # session 結束時跟著結束的步驟；組在 operation.sh 之後。
 _SESSION = "session.sh"
-# 辨認自己啟動的服務程序；組在部署腳本之前。
+# 辨認並結束自己啟動的服務程序；組在部署腳本之前。
 _PROCESSES = "processes.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
@@ -156,13 +156,11 @@ def model_settings(
 _REQUIRE_ROOT = "[[ $EUID -eq 0 ]] || { echo '請以 root 登入 Remote Host。' >&2; exit 1; }"
 _NOT_DEPLOYED = "echo '尚未完成首次部署。請先執行 risu deploy。' >&2; exit 1"
 
-# 沒有指定引擎時，由 Remote Host 上哪一種 Deployment 存在來決定；
-# status 看到某個家族的操作正在進行時，那個家族也算有 Deployment。
+# 沒有指定引擎時，由 Remote Host 上哪一個家族有狀態（operation.sh 的 risu_has_state）來決定。
 _DETECT = f"""
-classic={shlex.quote(_CLASSIC.state_file)}; basalt={shlex.quote(_BASALT.state_file)}
 has_classic=''; has_basalt=''
-[[ ! -s $classic && $risu_running != classic ]] || has_classic=1
-[[ ! -s $basalt && $risu_running != basalt ]] || has_basalt=1
+! risu_has_state classic || has_classic=1
+! risu_has_state basalt || has_basalt=1
 if [[ $has_classic && $has_basalt ]]; then
     echo '這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。' >&2; exit 2
 elif [[ $has_basalt ]]; then stack=basalt
@@ -256,7 +254,15 @@ class PortTaken:
     gateway: bool
 
 
-def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | None]:
+@dataclass(frozen=True)
+class NoDeployment:
+    """stop 指定的家族在 Remote Host 上沒有 Deployment；other 表示另一個家族有。"""
+
+    family: str
+    other: bool
+
+
+def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | NoDeployment | None]:
     """找出一行輸出裡的事實，回傳它之前的文字（login shell 可能先印出文字）與事實。
 
     不是認得的事實時回傳整行與 None。
@@ -277,6 +283,9 @@ def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | None]:
         port, pid = values[1], values[2]
         if re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535 and re.fullmatch(r"[0-9]{0,10}", pid):
             return before, PortTaken(int(port), int(pid) if pid else None, values[3], values[4] == "gateway")
+    families = ([_CLASSIC.family], [_BASALT.family])
+    if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in ([], ["other"]):
+        return before, NoDeployment(values[1], values[2:] == ["other"])
     return line, None
 
 

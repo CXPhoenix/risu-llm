@@ -154,7 +154,9 @@ def _command(args: argparse.Namespace, name: str) -> str:
     return f"risu {name} {_host_words(args)}{engine}"
 
 
-def _report_fact(args: argparse.Namespace, fact: deploy.Busy | deploy.Missing | deploy.PortTaken) -> None:
+def _report_fact(
+    args: argparse.Namespace, fact: deploy.Busy | deploy.Missing | deploy.PortTaken | deploy.NoDeployment
+) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
     if isinstance(fact, deploy.PortTaken):
@@ -163,6 +165,12 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Busy | deploy.Missing | 
             refusal = f"Port {fact.port} 被別的程式占用：{clean_value(fact.program)}（PID {fact.pid}）。"
         if fact.gateway:
             refusal += f"\n這個部署的 Gateway 仍在執行，要停止它：{_command(args, 'stop')}"
+        report = refusal
+    elif isinstance(fact, deploy.NoDeployment):
+        refusal = "尚未完成首次部署。請先執行 risu deploy。"
+        if fact.other:
+            option = "--engine basalt。" if fact.family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
+            refusal = f"{_FAMILIES[fact.family]} 尚未完成首次部署。\n這台主機有另一種部署，要操作它請加 {option}"
         report = refusal
     elif isinstance(fact, deploy.Missing):
         report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"

@@ -69,7 +69,8 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
         assert code == 1, (write_record.__name__, out + err)
         assert "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
         run("stop")
-        # 紀錄還在：不必先清理就能啟動。
+        # 紀錄還在：不必先清理就能啟動。stop 會刪掉紀錄，所以再放一次。
+        write_record()
         run("restart")
         state = in_host(name, "sh", "-c", 'cat /tmp/other.log 2>/dev/null; kill -0 "$1" && echo alive', "sh", other)
         assert state == b"alive\n", (write_record.__name__, state)
@@ -89,8 +90,9 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
     code, out, err = risu("stop", *host)
     in_host(name, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
-    (gateway,) = services[1]
-    assert f"[ERROR] 讀不到程序 {gateway} 的狀態；服務可能仍在執行，紀錄已保留。" in err.splitlines(), out + err
+    (engine,), (gateway,) = services
+    for pid in (gateway, engine):
+        assert f"[ERROR] 讀不到程序 {pid} 的狀態；服務可能仍在執行，紀錄已保留。" in err.splitlines(), out + err
     assert (pids_named(name, "llama-server"), pids_named(name, "caddy*")) == services
     in_host(name, "test", "-s", _RECORD, "-a", "-s", "/workspace/student-llm/run/caddy.json")
 
@@ -165,17 +167,13 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
     run("deploy", *model)
 
     if engine == "vllm":
-        # 監管程序被強制結束，它的子程序仍在監聽：還是這個部署的服務，但啟動新的引擎之前 port 要是空的。
+        # 監管程序被強制結束，它的子程序仍在監聽：還是這個部署的服務，啟動新的引擎之前先結束它。
         _kill(name, _supervisor(name))
         (child,) = pids_named(name, process)
         run("verify")
-        before = events(name, process)
-        code, out, err = risu("restart", *host)
-        assert code == 1, out + err
-        assert f"[ERROR] Port 18080 仍由 vllm（PID {child}）使用，沒有啟動新的服務。" in err.splitlines(), out + err
-        assert [e for e in events(name, process) if e["event"] == "started"] == [
-            e for e in before if e["event"] == "started"
-        ]
+        run("deploy", *model)
+        (engine_after,) = pids_named(name, process)
+        assert engine_after != child
 
     # 引擎被強制結束，它的 port 被占住，自己的 Gateway 還在。
     engines = pids_named(name, process)
@@ -201,7 +199,7 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         finally:
             run_held.kill()
         assert code == 1, out + err
-        assert "原服務狀態已恢復。" in err.splitlines(), out + err
+        assert "原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。" in err.splitlines(), out + err
         report = json.loads(in_host(name, "cat", f"{app}/logs/startup-check.json"))
         assert (report["kind"], report["outcome"]) == ("vllm", "process_exited"), report
         assert GATEWAY_PORT in listening_ports(name), out + err
@@ -571,3 +569,70 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
             assert code == 1, out + err
             absent = "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。"
             assert absent in err.splitlines(), out + err
+
+
+def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, client_key):
+    machine = new_host()
+    name, host = machine.container, ssh_options(machine, client_key)
+    key_file = "/workspace/student-llm/secrets/api-key.txt"
+    basalt_settings = "/workspace/basalt-llm/risu.env"
+    none_deployed = "尚未完成首次部署。請先執行 risu deploy。"
+
+    def services() -> list[int]:
+        return sorted(pids_named(name, "vllm") + pids_named(name, "caddy*"))
+
+    def files() -> str:
+        return file_hashes(name, "/workspace/risu/operation.lock", "/workspace/risu/stop.lock")
+
+    def leave_services_behind() -> None:
+        """部署後監管程序被強制結束，保存的設定與程序紀錄移走：只剩服務程序。"""
+        code, out, err = risu("deploy", *host, "--engine", "vllm", "--model-path", "/models/local-transformers")
+        assert code == 0, out + err
+        _kill(name, _supervisor(name))
+        move = "cd /workspace/student-llm && mkdir -p /root/away && mv -f config.json run/*.json /root/away/"
+        in_host(name, "sh", "-c", move)
+        assert len(services()) == 2
+
+    def all_stopped() -> None:
+        assert services() == []
+        assert not {18080, GATEWAY_PORT} & listening_ports(name)
+
+    leave_services_behind()
+    key = in_host(name, "cat", key_file)
+    code, out, err = risu("stop", *host)
+    assert code == 0, out + err
+    all_stopped()
+    assert in_host(name, "cat", key_file) == key
+
+    before = files()
+    code, out, err = risu("stop", *host)
+    assert code == 1, out + err
+    assert none_deployed in err.splitlines(), out + err
+    assert files() == before
+
+    # 另一個家族有保存的設定（v0.1.0 的格式）。
+    leave_services_behind()
+    saved = "BASALT_HOME=/opt/basalt\\nMODEL=/models/local.basalt\\nNAME=class-llm\\nCTX=4096\\nPORT=18091\\nPRIVATE=18090\\n"
+    lay_out = 'mkdir -p "${1%/*}" && printf "$2" > "$1"'
+    in_host(name, "sh", "-c", lay_out, "sh", basalt_settings, saved)
+    other_settings, running = in_host(name, "cat", basalt_settings), services()
+    code, out, err = risu("stop", *host)
+    assert code == 1, out + err
+    assert "--engine" in err, out + err
+    assert services() == running
+
+    code, out, err = risu("stop", *host, "--engine", "vllm")
+    assert code == 0, out + err
+    all_stopped()
+    assert in_host(name, "cat", key_file) == key
+    assert in_host(name, "cat", basalt_settings) == other_settings
+
+    before = files()
+    code, out, err = risu("stop", *host, "--engine", "vllm")
+    assert code == 1, out + err
+    assert err.splitlines() == [
+        "llama.cpp／vLLM 尚未完成首次部署。",
+        "這台主機有另一種部署，要操作它請加 --engine basalt。",
+        "這次的 stop 沒有執行，主機上沒有任何變更。",
+    ], out + err
+    assert files() == before

@@ -13,7 +13,6 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -44,10 +43,6 @@ HIDDEN = [HUB_TOKEN] if HUB_TOKEN else []  # 訊息裡遮蔽的值；啟動時�
 CONFIG = APP / 'config.json'
 HTTP = build_opener(ProxyHandler({}))  # localhost checks must not use a proxy
 BACKEND, GATEWAY = 18080, 18081
-
-
-
-GATEWAY_STOP_TIMEOUT = limits.limit('RISU_GATEWAY_GRACE_SECONDS')
 
 
 def shown(message):
@@ -343,6 +338,22 @@ printf '%s\t%s\t%s\n' "$LISTENER" "$HOLDER" "$PROGRAM"
 '''
 
 
+# 接在 processes.sh 之後的呼叫：參數是要結束的類（gateway、engine），原因由它寫到 stderr。
+END_SERVICES = r'''
+set -Eeuo pipefail
+end_services classic "$@"
+'''
+
+
+def end_services(*kinds):
+    """結束這個家族這些類的服務程序，不論有沒有紀錄；有程序結束不了或無法判斷時丟出例外。"""
+    command = ['bash', '-p', '-c', processes.SOURCE + END_SERVICES, 'risu', *kinds]
+    # 逾時要大於它可能等的時間（每一類是寬限時間加 10 秒）；寬限的預設值只定義在 processes.sh，600 秒容得下。
+    timeout = 600 + sum(limits.given(f'RISU_{kind.upper()}_GRACE_SECONDS') or 0 for kind in kinds)
+    if subprocess.run(command, stdin=subprocess.DEVNULL, timeout=timeout, env=clean_env()).returncode:
+        raise RuntimeError('舊服務沒有停止，沒有啟動新的服務。')
+
+
 def require_listeners(port, engine_may_be_absent=False):
     """送往 port 的請求之前：由這個部署的服務監聽才回傳。Gateway 會轉給引擎，送往它時兩個 port 都查。
 
@@ -411,6 +422,8 @@ def spawn(kind, cmd, environment=None):
     environment = dict(environment if environment is not None else clean_env(), RISU_SERVICE='classic')
     if kind == 'vllm':
         environment['SPT_NOENV'] = '1'  # 改自己標題的程序保留環境，標記才讀得到。
+    # 啟動之前，同家族同類的程序一個都不留，不論有沒有紀錄、有沒有監聽。
+    end_services('engine' if is_engine(kind) else 'gateway')
     require_free(BACKEND if is_engine(kind) else GATEWAY)
     with (APP / f'logs/{kind}.log').open('ab') as log, open(os.devnull, 'rb') as devnull:
         process = subprocess.Popen(cmd, stdin=devnull, stdout=log, stderr=log,
@@ -430,21 +443,6 @@ def spawn(kind, cmd, environment=None):
 
 def is_engine(kind):
     return kind in ('llama', 'vllm')
-
-
-def stop(kind):
-    data = owned(kind)
-    if not data:
-        return
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(data['pid'], signal.SIGTERM)
-    grace = limits.limit('RISU_ENGINE_GRACE_SECONDS') if is_engine(kind) else GATEWAY_STOP_TIMEOUT
-    deadline = time.monotonic() + grace
-    while owned(kind):
-        if time.monotonic() > deadline:
-            raise RuntimeError(f'{kind} 尚未結束；未強制 kill，請查看日誌。')
-        time.sleep(.2)
-    (APP / f'run/{kind}.json').unlink(missing_ok=True)
 
 
 def request(port, route, key=None, payload=None, timeout=10, engine_may_be_absent=False):
@@ -526,12 +524,6 @@ def vllm_backend_key():
     return key
 
 
-def stop_backends():
-    stop('llama')
-    stop('vllm')
-    ENGINE_KEY.unlink(missing_ok=True)
-
-
 VLLM_MEMORY_SETTINGS = (
     ('vllm_kv_cache_bytes', '--kv-cache-memory-bytes'),
     ('vllm_memory_utilization', '--gpu-memory-utilization'),
@@ -550,8 +542,14 @@ def start_backend(conf):
             env = clean_env()
             env['PATH'] = str(Path(conf['binary']).parent) + os.pathsep + env.get('PATH', os.defpath)
             env.update(VLLM_API_KEY=vllm_backend_key(), HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
+            # 監管程序給子程序的時間等於引擎的停止寬限；它只定義在 processes.sh。
+            grace = subprocess.run(['bash', '-p', '-c', processes.SOURCE + 'grace_period classic engine'],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                   env=clean_env())
+            if grace.returncode or not grace.stdout:
+                raise RuntimeError(f'讀不到引擎的停止寬限：{grace.stderr.strip()}')
             cmd = [sys.executable, '-I', '-c', supervise_vllm.SOURCE,
-                   str(limits.limit('RISU_VLLM_WORKER_GRACE_SECONDS')),
+                   grace.stdout,
                    conf['binary'], 'serve', conf['path'], '--served-model-name', conf['name'],
                    '--host', '127.0.0.1', '--port', str(BACKEND), '--load-format', 'safetensors',
                    '--max-model-len', str(conf['context']), '--max-num-seqs', str(conf['parallel'])]
@@ -829,11 +827,8 @@ def runtime_config(conf, use_overrides=False):
 
 
 def activate_runtime(conf):
-    global BACKEND, GATEWAY, GATEWAY_STOP_TIMEOUT
+    global BACKEND, GATEWAY
     BACKEND, GATEWAY = conf['private_port'], conf['public_port']
-    # 指定的寬限時間照用；沒有指定時取預設值，且至少比 Gateway 自己的 shutdown_grace 多 15 秒。
-    GATEWAY_STOP_TIMEOUT = limits.given('RISU_GATEWAY_GRACE_SECONDS') or max(
-        limits.DEFAULTS['RISU_GATEWAY_GRACE_SECONDS'], conf['shutdown_grace'] + 15)
 
 
 def live_gateways():
@@ -1217,9 +1212,13 @@ def gateway_config(conf, rows, candidate=False):
     return destination
 
 
-def stop_gateways():
-    for kind in ('nginx', 'caddy'):
-        stop(kind)
+def stop_services(backends=True):
+    """停止 Gateway，backends 時連同引擎；刪除它們的紀錄與引擎讀的 Key 副本。"""
+    end_services('gateway', *(['engine'] if backends else []))
+    for kind in ('nginx', 'caddy', *(('llama', 'vllm') if backends else ())):
+        (APP / f'run/{kind}.json').unlink(missing_ok=True)
+    if backends:
+        ENGINE_KEY.unlink(missing_ok=True)
 
 
 def start_gateway(conf, audit=True):
@@ -1239,8 +1238,7 @@ def start_gateway(conf, audit=True):
 
 
 def restore_state(old, rows, was_llama, was_gateway, snapshots):
-    stop_gateways()
-    stop_backends()
+    stop_services()
     for path, content in snapshots.items():
         if content is None:
             path.unlink(missing_ok=True)
@@ -1384,8 +1382,7 @@ def change_keys(action, value, old, rows):
     snapshots = gateway_snapshots()
     say('新 Gateway 設定已驗證；現在更新金鑰並重新載入，進行中的請求會中斷。')
     try:
-        stop_gateways()
-        stop_backends()
+        stop_services()
         store_keys(changed)
         candidate.replace(gateway_path(old))
         start_backend(old)
@@ -1395,8 +1392,7 @@ def change_keys(action, value, old, rows):
     except BaseException:
         say('新金鑰設定未通過；嘗試恢復原金鑰與服務……')
         # Stop new readers before restoring the two private key files.
-        with contextlib.suppress(Exception): stop_gateways()
-        with contextlib.suppress(Exception): stop_backends()
+        with contextlib.suppress(Exception): stop_services()
         store_keys(rows)
         try:
             restore_state(old, rows, was_llama, was_gateway, snapshots)
@@ -1432,11 +1428,6 @@ def main(action, value=None):
             if CLASSROOM:
                 answer(f'學生金鑰數：{len(read_keys())-1}；未顯示金鑰內容。')
         return
-    if action == 'earlier':
-        # 給操作紀錄用：這次操作之前的服務狀態，依引擎與 Gateway 是否在執行。
-        up = [any(owned(kind) for kind in kinds) for kinds in (('llama', 'vllm'), ('nginx', 'caddy'))]
-        print('none' if not saved else 'running' if all(up) else 'partly' if any(up) else 'stopped')
-        return
     if action == 'check':
         # 在安裝依賴與下載之前：已保存的與這次要求的 port。
         check_ports(old, runtime_config(saved, use_overrides=True))
@@ -1451,11 +1442,6 @@ def main(action, value=None):
         # 在安裝依賴與下載之前檢查：不能用的 Key 檔讓動作在這裡結束。首次部署沒有 Key 檔時留到之後建立。
         if old or KEY.exists():
             read_keys()
-        return
-    if action == 'stop':
-        stop_gateways()
-        stop_backends()
-        answer('本腳本管理的服務已停止；模型、設定與金鑰均保留。')
         return
     if action != 'deploy' and not old:
         raise RuntimeError('請先完成首次部署。')
@@ -1543,9 +1529,7 @@ def main(action, value=None):
     try:
         if was_gateway or (restart_backend and was_llama):
             say('模型與 Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。')
-        stop_gateways()
-        if restart_backend:
-            stop_backends()
+        stop_services(restart_backend)
         candidate.replace(gateway_path(target))
         activate_runtime(target)
         start_backend(target)
@@ -1556,7 +1540,12 @@ def main(action, value=None):
         say('新設定未通過，嘗試恢復原設定與服務狀態……')
         try:
             restore_state(old, rows, was_llama, was_gateway, snapshots)
-            say('原服務狀態已恢復。' if old else '首次部署未完成；已停止本次建立的服務。')
+            if not old:
+                say('首次部署未完成；已停止本次建立的服務。')
+            elif was_llama:
+                say('原服務狀態已恢復。')
+            else:
+                say('原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。')
         except Exception:
             say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。')
         raise
@@ -1600,7 +1589,7 @@ def verify_stream(conf, key):
 if __name__ == '__main__':
     atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'stop', 'check', 'check-key', 'dependencies', 'model-source', 'earlier', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:

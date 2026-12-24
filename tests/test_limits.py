@@ -7,14 +7,13 @@ import pytest
 from risu.deploy import runnable_script
 from risu_cli import risu
 
-# 規格的預設值（秒）；vLLM worker 的 20 秒不在規格內，沿用現值，T-0008 會改。
+# 規格的預設值（秒）。
 _DEFAULTS = {
     "deploy_student_llama.sh": {
         "RISU_LOAD_LIMIT_SECONDS": "900",
         "RISU_REPLY_LIMIT_SECONDS": "300",
         "RISU_ENGINE_GRACE_SECONDS": "45",
         "RISU_GATEWAY_GRACE_SECONDS": "45",
-        "RISU_VLLM_WORKER_GRACE_SECONDS": "20",
     },
     "deploy_basalt.sh": {
         "RISU_LOAD_LIMIT_SECONDS": "1800",

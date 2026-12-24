@@ -132,6 +132,13 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
     assert shown("\x1b]0;title" + fact) == ("", busy)
     assert shown(f"RISU-FACT\tbusy\tswi\x1b[31mtch\tot\x07her\t{started}\n") == ("", refused("risu switch（other）"))
     assert shown("RISU-FACT\tbusy\n") == ("", refused("另一個 risu 指令", "開始時間不明"))
+    # 指定的家族沒有 Deployment；另一個家族有的時候多一個值。
+    unchanged = "這次的 restart 沒有執行，主機上沒有任何變更。\n"
+    assert shown("RISU-FACT\tno-deployment\tclassic\n") == ("", "尚未完成首次部署。請先執行 risu deploy。\n" + unchanged)
+    assert shown("RISU-FACT\tno-deployment\tbasalt\tother\n") == ("", (
+        "Basalt 尚未完成首次部署。\n"
+        "這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n" + unchanged
+    ))
     # prepare 安裝系統套件時，那一行多一個值。
     installing = "risu prepare 正在這台主機上安裝系統套件，要等它做完"
     assert shown(f"RISU-FACT\tbusy\tprepare\t-\t{started}\tpackages\n") == (
