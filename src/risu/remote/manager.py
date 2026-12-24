@@ -583,16 +583,15 @@ def files_state(conf):
     vllm = conf.get('engine') == 'vllm'  # path 是模型目錄
     folder = path if vllm else path.parent
     try:
-        # v0.1.0 的設定沒有檔案紀錄：目錄空了也看得出來。
-        if vllm and not (path / 'config.json').is_file():
-            return 'missing'
+        if vllm and not recorded:
+            transformers_directory(path)  # 沒有紀錄可以比對：目錄要通過首次部署的檢查
         for file in [*([] if vllm else [path]), *(folder / name for name in recorded)]:
             if not file.is_file():
                 return 'missing'
             with file.open('rb') as handle:
                 handle.read(1)
         changed = any(file_facts(folder / name) != facts for name, facts in recorded.items())
-    except OSError:
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError):  # 後四種來自目錄檢查，例如奇怪的 JSON
         return 'missing'
     return 'changed' if changed else 'intact'
 

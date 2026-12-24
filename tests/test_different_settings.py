@@ -392,9 +392,9 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     run("deploy", "--engine", "vllm")
     (engine_pid,) = pids_named(name, "vllm")
 
-    # 保存的設定沒有檔案紀錄、模型目錄是空的：執行中的引擎不停；只剩 Gateway 時在停止它之前拒絕。
+    # 保存的設定沒有檔案紀錄、模型目錄少了權重：執行中的引擎不停；只剩 Gateway 時在停止它之前拒絕。
     write(_CONFIG, json.dumps({key: value for key, value in saved().items() if key != "model_files"}))
-    in_host(name, "sh", "-c", 'mv "$1" /root/folder.away && mkdir "$1"', "sh", folder)
+    in_host(name, "sh", "-c", 'mv "$1"/*.safetensors /root/', "sh", folder)
     set_behaviour(name, "reply-text", "x")
     fails_and_keeps_the_engine("vllm", "--engine", "vllm")
     clear_behaviour(name, "reply-text")

@@ -138,6 +138,8 @@ criteria and order do not change.
 - The location of a v0.1.0 Basalt model is not recorded; `deploy` says that it could not compare it.
 - The list of differences hides the key that the key file holds now and every key in the format of RISU, no others. The check for
   the Hugging Face token covers the options of the run, not values that were saved earlier.
+- For Basalt, that a requested path is not given to another program covers the comparison of `deploy`. The step that saves the
+  settings is as on `main`.
 - When the saved executable is there but cannot run, `deploy` stops no service and gives the reason, but does not name `prepare`
   and `switch`. T-0014 (`restart`) and T-0016 (`deploy`) handle this.
 - When neither the saved nor the newly named model file can be read, the printed `stop` succeeds and the `switch` after it is
@@ -207,7 +209,7 @@ b916eed, the same product code except for one comment: 119 passed. The full run 
 | Equal settings and kept values, llama.cpp and vLLM (rows 6, 7) | `classic` | as above | AC-06, AC-09; decision 2 | The real Hugging Face Hub |
 | Basalt without a system-wide Python (row 9) | `basalt` | as above | AC-01, AC-06, AC-67; AC-46 for the arguments of processes | **Less than the approved plan:** the running model equals the requested one but not the saved one: the comparison does not look at processes; an open Gateway of its own while the settings differ: T-0017 |
 | Equal settings and kept values, Basalt (row 10) | `basalt` | as above | AC-09; decision 2 | The real Hugging Face Hub |
-| Saved files not intact (row 11) | `classic`; `basalt` | as above | AC-59; decision 3 | An executable that is there but cannot run, for Basalt: T-0017. The empty vLLM folder was added after the committee |
+| Saved files not intact (row 11) | `classic`; `basalt` | as above | AC-59; decision 3 | An executable that is there but cannot run, for Basalt: T-0017. The incomplete vLLM folder was added after the committee |
 | v0.1.0 (row 12) | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 engines | as above | AC-06; last criterion | A v0.1.0 Deployment of a model on the Remote Host |
 | Record of the model files (row 13) | `classic` | as above | "Settled" | none |
 
@@ -294,7 +296,7 @@ advance acceptance of 2026-12-24.
 | Finding | Disposition |
 |---|---|
 | The comparison of a requested Basalt path (AC-46) | Corrected, at the root after the second look: the path is not an argument of any process, whether the file exists or not; the record of processes in `basalt` proves it. Red first |
-| A saved vLLM model folder without a record of its files counted as intact when it was empty, and the Gateway was stopped before the start failed | Corrected, at the root after the second look: a folder without `config.json` is *missing*. The refusal comes before a service is stopped, and recovery leaves a running engine alone. `classic` proves both. Red first |
+| A saved vLLM model folder without a record of its files counted as intact when it was empty, and the Gateway was stopped before the start failed | Corrected, at the root after the second look: a folder without a record of its files gets the check of a first `deploy`, and is *missing* when it fails. The refusal comes before a service is stopped, and recovery leaves a running engine alone. `classic` proves both. Red first |
 | A `deploy` that starts no engine said that the model had been checked | Corrected: it names only the Gateway |
 | The advice for a missing Basalt program did not say that `switch` downloads it | Corrected |
 | The refusal without a model could treat "cannot be told" about the other Deployment as "none" | No change: it cannot be reached. `risu_select` calls `risu_refuse_other_running` first (`settings.sh`, lines 115 and 55), which ends the command in that case |
@@ -304,5 +306,6 @@ advance acceptance of 2026-12-24.
 | The security report claimed more about keys in the environment than is true; README on another engine without a model | Corrected |
 
 After these changes, Windows, two processes: `test_different_settings`, `test_parse`, `test_right_deployment`, `test_v010`,
-`test_cli`, `test_basalt`, `test_deployment` and `test_key`: 85 passed, exit 0. The line numbers of the coverage table are those of
+`test_cli`, `test_basalt`, `test_deployment` and `test_key`: 85 passed, exit 0; after the last change of the
+check of a vLLM folder, `test_different_settings` and `test_v010` again: 6 passed, exit 0. The line numbers of the coverage table are those of
 2c67aba. Linux and the full run follow in the final gate.
