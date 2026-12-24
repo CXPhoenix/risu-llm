@@ -1,5 +1,7 @@
 """三種 Inference Engine 的首次部署：真的 risu、sshd 與 Caddy，引擎與模型下載站是替身。"""
 
+import json
+import posixpath
 import re
 import shlex
 
@@ -17,6 +19,31 @@ def _assert_answer(out: str, *expected: str) -> None:
     patterns = [re.escape(line).replace(re.escape("{pid}"), r"\d+") for line in expected]
     lines = out.splitlines()
     assert len(lines) == len(patterns) and all(map(re.fullmatch, patterns, lines)), out
+
+
+def _size_and_time(container: str, path: str) -> list[int]:
+    return [int(value) for value in in_host(container, "stat", "-L", "-c", "%s %Y", path).split()]
+
+
+# T-0010、T-0012 之後改經指令檢查。
+def _assert_saved_facts(container: str, engine: str, repo: str, file: str | None) -> None:
+    """保存的來源、版本、大小與修改時間和主機上的檔案相符。"""
+    if engine == "basalt":
+        lines = in_host(container, "cat", "/workspace/basalt-llm/risu.env").decode().splitlines()
+        saved = dict(line.split("=", 1) for line in lines)
+        facts = [saved.get(key) for key in ("SOURCE", "REPO", "FILE", "REVISION", "COMMIT")]
+        assert facts == ["huggingface", repo, file, "main", models.NEWER], saved
+        assert saved["LOCATION"] == in_host(container, "realpath", saved["MODEL"]).decode().strip()
+        assert [int(saved["SIZE"]), int(saved["MTIME"])] == _size_and_time(container, saved["MODEL"])
+        return
+    saved = json.loads(in_host(container, "cat", "/workspace/student-llm/config.json"))
+    facts = [saved.get(key) for key in ("model_source", "repo", "file", "revision", "commit")]
+    assert facts == ["huggingface", repo, file, "main", models.NEWER], saved
+    if engine == "vllm":
+        folder, names = saved["path"], ("config.json", "tokenizer.json", "model.safetensors")
+    else:
+        folder, names = posixpath.dirname(saved["path"]), (file,)
+    assert saved["model_files"] == {name: _size_and_time(container, f"{folder}/{name}") for name in names}
 
 
 @pytest.mark.parametrize(
@@ -125,6 +152,8 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     # weights 是模型目錄裡的權重檔；單檔模型的路徑就是檔案本身。
     loaded = f"{path}/{weights}" if weights else path
     assert in_host(name, "cat", loaded) == models.REPOS[repo][models.NEWER][weights or file]
+
+    _assert_saved_facts(name, engine, repo, file)
 
     assert gateway_status(name, "/v1/models") == "401"
     assert gateway_status(name, "/v1/models", "sk-wrong-key") == "401"

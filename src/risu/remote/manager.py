@@ -534,6 +534,17 @@ def vllm_memory_options(conf):
     return [(flag, str(conf[field])) for field, flag in VLLM_MEMORY_SETTINGS if conf.get(field) is not None]
 
 
+def model_files(conf):
+    """模型檔的大小與修改時間（秒），跟著連結。vLLM 取模型目錄第一層的設定、tokenizer 與權重檔。"""
+    path = Path(conf['path'])
+    files = [path]
+    if conf.get('engine') == 'vllm':
+        suffixes = ('.json', '.model', '.txt', '.tiktoken', '.jinja', '.safetensors')
+        files = [file for file in path.iterdir() if file.name.endswith(suffixes) and file.is_file()]
+    stats = {file.name: file.stat() for file in files}
+    return {name: [info.st_size, info.st_mtime_ns // 10**9] for name, info in stats.items()}
+
+
 def start_backend(conf):
     if conf.get('engine') == 'vllm':
         if not owned('vllm'):
@@ -555,6 +566,7 @@ def start_backend(conf):
                    '--max-model-len', str(conf['context']), '--max-num-seqs', str(conf['parallel'])]
             for flag, value in vllm_memory_options(conf):
                 cmd.extend((flag, value))
+            conf['model_files'] = model_files(conf)
             spawn('vllm', cmd, environment=env)
         wait_for('vllm', BACKEND, '/health', 200)
         return
@@ -572,6 +584,7 @@ def start_backend(conf):
     log_start = log_path.stat().st_size if spec != 'off' and log_path.exists() else 0
     if not CLASSROOM:  # 教師版的 Key 檔一行一把，引擎直接讀它
         write_private(ENGINE_KEY, usable_key() + '\n')
+    conf['model_files'] = model_files(conf)
     spawn('llama', cmd)
     wait_for('llama', BACKEND, '/health', 200)
     # b12864 can serve ordinary completions after rejecting a drafter.

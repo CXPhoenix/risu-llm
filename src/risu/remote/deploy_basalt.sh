@@ -369,11 +369,15 @@ os.execv(sys.executable, [sys.executable, hf, *sys.argv[1:]])'
 # 模型與設定。
 NAME="${MODEL_NAME:-$S_NAME}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
 MODEL="$S_MODEL"
+# 模型的來源；這次沒有給模型就沿用紀錄裡的，空值代表不知道。
+SOURCE="$(saved SOURCE)"; REPO="$(saved REPO)"; FILE="$(saved FILE)"
+REVISION="$(saved REVISION)"; COMMIT="$(saved COMMIT)"
 if [[ "$ACTION" != restart ]]; then
   case "${MODEL_SOURCE:-}" in
     local)
       MODEL="${LOCAL_MODEL_PATH:-}"
       [[ "$MODEL" == /* ]] || fail 'LOCAL_MODEL_PATH 必須是絕對路徑。'
+      SOURCE=local REPO='' FILE='' REVISION='' COMMIT=''
       ;;
     huggingface)
       [[ "${MODEL_REPO:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || fail 'MODEL_REPO 請填 owner/repo。'
@@ -393,6 +397,10 @@ if [[ "$ACTION" != restart ]]; then
           2>&1 | hide_keys >&2 || fail '模型下載失敗。'
       fi
       MODEL="$target/$MODEL_FILE"
+      SOURCE=huggingface REPO=$MODEL_REPO FILE=$MODEL_FILE REVISION=${HF_REVISION:-main} COMMIT=''
+      # hub 函式庫在下載的檔案旁記下 commit；讀不到不是錯誤。
+      { IFS= read -r COMMIT < "$target/.cache/huggingface/download/$MODEL_FILE.metadata"; } 2>/dev/null || true
+      [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || COMMIT=''
       ;;
     '') [[ -n "$MODEL" ]] || fail '首次部署需要指定模型（--model-path，或 --repo 加 --file）。' ;;
     *) fail 'MODEL_SOURCE 只接受 local 或 huggingface。' ;;
@@ -402,6 +410,14 @@ fi
 [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$ ]] || fail 'MODEL_NAME 請用英數、點、底線、連字號，最多 80 字元。'
 [[ "$CTX" =~ ^[1-9][0-9]*$ ]] || fail 'CTX_SIZE 必須是正整數。'
 [[ "$MODEL" != *'"'* && "$MODEL" != *\\* ]] || fail '模型路徑不可含引號或反斜線。'
+# v0.1.0 的紀錄沒有來源：放在下載位置 models/<owner>--<repo>/ 的是下載的，其他是主機上的模型。
+if [[ -z "$SOURCE" ]]; then
+  SOURCE=local rest=${MODEL#"$APP/models/"}
+  dir=${rest%%/*}
+  if [[ "$MODEL" == "$APP/models/"* && "$rest" == */?* && "$dir" == ?*--?* ]]; then
+    SOURCE=huggingface REPO=${dir%%--*}/${dir#*--} FILE=${rest#*/}
+  fi
+fi
 
 # 建立 Key 與寫設定用的是 Key 檔此刻的內容。
 load_key; require_key
@@ -484,8 +500,13 @@ export XDG_DATA_HOME="$APP/data" XDG_CONFIG_HOME="$APP/caddy"
 printf '%s\n' "$API_KEY" > "$ENGINE_KEY.tmp" && mv -f "$ENGINE_KEY.tmp" "$ENGINE_KEY" \
   || fail "寫不出引擎要讀的 API Key 副本：$ENGINE_KEY。服務沒有停止。"
 
+# 解開連結後的位置，以及這次要載入的檔案的大小與修改時間。
+LOCATION="$(realpath -- "$MODEL")"
+facts="$(stat -L -c '%s %Y' -- "$MODEL")"
 printf 'BASALT_HOME=%s\nMODEL=%s\nNAME=%s\nCTX=%s\nPORT=%s\nPRIVATE=%s\n' \
   "$HOME_DIR" "$MODEL" "$NAME" "$CTX" "$PORT" "$PRIVATE" > "$SAVED.tmp"
+printf 'SOURCE=%s\nREPO=%s\nFILE=%s\nREVISION=%s\nCOMMIT=%s\nLOCATION=%s\nSIZE=%s\nMTIME=%s\n' \
+  "$SOURCE" "$REPO" "$FILE" "$REVISION" "$COMMIT" "$LOCATION" "${facts% *}" "${facts#* }" >> "$SAVED.tmp"
 mv -f "$SAVED.tmp" "$SAVED"
 
 stop_server

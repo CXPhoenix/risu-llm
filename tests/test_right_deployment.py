@@ -1,5 +1,6 @@
 """指令作用在對的 Deployment 上，否則清楚拒絕、什麼都不改。"""
 
+import json
 import shlex
 from contextlib import contextmanager
 from functools import partial
@@ -202,6 +203,25 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     assert loaded_model(name, "llama.cpp", key.decode().strip())[1] == "/models/other.gguf"
     assert in_host(name, "cat", _CLASSIC_KEY) == key
 
+    # 保存的大小與修改時間是引擎載入時的：沒有啟動引擎的 deploy 保留原值。T-0010 之後改經指令檢查。
+    def saved_facts() -> dict:
+        return json.loads(in_host(name, "cat", _CLASSIC_SETTINGS))["model_files"]
+
+    def file_facts() -> dict:
+        size, mtime = in_host(name, "stat", "-L", "-c", "%s %Y", "/models/other.gguf").split()
+        return {"other.gguf": [int(size), int(mtime)]}
+
+    loaded = saved_facts()
+    assert loaded == file_facts()
+    engine = pids_named(name, "llama-server")
+    in_host(name, "touch", "-d", "2001-02-03 04:05:06", "/models/other.gguf")
+    run("deploy", *chosen)
+    assert pids_named(name, "llama-server") == engine
+    assert saved_facts() == loaded
+    run("stop", *chosen)
+    run("switch", "--model-path", "/models/other.gguf")
+    assert saved_facts() == file_facts() != loaded
+
     # stop 不需要讀得到設定。
     broken = cut_in_half()
     run("stop")
@@ -210,6 +230,38 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
 
     in_host(name, "mv", _CLASSIC_SETTINGS, "/root/config.json.unreadable")
     run("deploy", *basalt_model)
+
+    # 紀錄裡的來源。T-0010、T-0012 之後改經指令檢查。
+    six = in_host(name, "cat", _BASALT_SETTINGS).decode().splitlines()[:6]
+    origin = ("SOURCE", "REPO", "FILE", "REVISION", "COMMIT")
+
+    def restart_with(model: str, *more: str) -> dict[str, str]:
+        """紀錄換成原來的六行加 more、模型是 model，restart；六行不變，回傳之後各行的值。"""
+        lines = [f"MODEL={model}" if line.startswith("MODEL=") else line for line in six]
+        write_record("".join(f"{line}\n" for line in [*lines, *more]))
+        run("restart", "--engine", "basalt")
+        after = in_host(name, "cat", _BASALT_SETTINGS).decode().splitlines()
+        assert after[:6] == lines, after
+        added = dict(line.split("=", 1) for line in after[6:])
+        assert list(added) == [*origin, "LOCATION", "SIZE", "MTIME"], after
+        size, mtime = in_host(name, "stat", "-L", "-c", "%s %Y", model).decode().split()
+        assert (added["SIZE"], added["MTIME"]) == (size, mtime), after
+        return added
+
+    # v0.1.0 的六行紀錄：下載位置裡的模型由路徑推導，其他是主機上的模型。
+    downloaded = "/workspace/basalt-llm/models/some-owner--some--repo/quant/model.basalt"
+    link = 'mkdir -p "${1%/*}" && ln -s /models/local.basalt "$1"'
+    in_host(name, "sh", "-c", link, "sh", downloaded)
+    added = restart_with(downloaded)
+    assert [added[key] for key in origin] == ["huggingface", "some-owner/some--repo", "quant/model.basalt", "", ""]
+    assert added["LOCATION"] == "/models/local.basalt"
+    added = restart_with("/models/local.basalt")
+    assert [added[key] for key in origin] == ["local", "", "", "", ""]
+    # 紀錄裡已經有來源時保留它。
+    known = ["huggingface", "owner/repo", "model.basalt", "v2", "3" * 40]
+    added = restart_with("/models/local.basalt", *(f"{key}={value}" for key, value in zip(origin, known)))
+    assert [added[key] for key in origin] == known
+
     write_record("")
     for command in ("status", "key", "restart"):
         assert refused(command) == basalt_unreadable, command

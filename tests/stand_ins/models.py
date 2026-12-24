@@ -27,7 +27,7 @@ def _basalt(tag: str) -> bytes:
 
 REPOS = {
     "risu-test/llama": {c: {"model.gguf": _gguf(c[0])} for c in (OLDER, NEWER)},
-    "risu-test/vllm": {c: _transformers(c[0]) for c in (OLDER, NEWER)},
+    "risu-test/vllm": {c: {**_transformers(c[0]), "README.md": b"risu test"} for c in (OLDER, NEWER)},
     "risu-test/basalt": {c: {"model.basalt": _basalt(c[0])} for c in (OLDER, NEWER)},
 }
 
