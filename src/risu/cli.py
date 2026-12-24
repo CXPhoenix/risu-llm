@@ -188,7 +188,9 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
     elif isinstance(fact, deploy.Unreadable):
         refusal = (
             f"讀不到已保存的設定：{fact.path}\n"
-            "把這個檔案移到別處之後，可以重新執行首次 deploy；那次 deploy 會先停止這個家族還在執行的舊引擎與 Gateway。"
+            "剛改過它的話，改回原來的內容即可。\n"
+            "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次模型與原本的選項。"
+            "那次 deploy 會先停止這種部署還在執行的舊引擎與 Gateway。"
         )
         report = refusal
     elif isinstance(fact, deploy.NoDeployment):
@@ -197,7 +199,7 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
             refusal = f"{_FAMILIES[fact.family]} 尚未完成首次部署。"
         if fact.leftover:
             engine = "basalt" if fact.family == "basalt" else "llama.cpp"
-            refusal += f"\n這個家族還有 RISU 啟動的服務在執行。停止它們：{_command(args, 'stop', engine)}"
+            refusal += f"\n這種部署還有 RISU 啟動的服務在執行。停止它們：{_command(args, 'stop', engine)}"
         if fact.other:
             option = "--engine basalt。" if fact.family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
             refusal += f"\n這台主機有另一種部署，要操作它請加 {option}"

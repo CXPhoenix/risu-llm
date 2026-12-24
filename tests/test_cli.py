@@ -320,5 +320,7 @@ def test_the_commands_in_messages_can_be_pasted_into_a_shell(fresh_host_b, clien
             for shell, command in runs:
                 assert _paste(command, shell=shell) == (1, "", message), (folder_name, shell, command)
 
-        _, rest = key_with("it's")
-        assert rest == ["執行：對同一台主機、用同樣的連線選項執行 risu 的 restart"], rest
+        # 直引號與彎引號。
+        for folder_name in ("it's", "it\u2019s"):
+            _, rest = key_with(folder_name)
+            assert rest == ["執行：對同一台主機、用同樣的連線選項執行 risu 的 restart"], (folder_name, rest)

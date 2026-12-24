@@ -64,7 +64,7 @@ risu_relay() {
     trap 'exit 143' TERM HUP INT
 }
 
-# 首次 deploy 到寫操作紀錄時才建立自己家族的 run 資料夾、取得它的舊鎖，在那之前被拒絕不留下任何東西。
+# 首次 deploy 到寫操作紀錄時才建立自己家族的 run 資料夾、取得它的舊鎖，在那之前被拒絕不建立部署的資料夾，也不改權限。
 # 判斷之後到這裡可能已經出現另一個部署：再看一次。另一個家族的在建立資料夾之前看，拒絕時才不留下它。
 # risu_refuse_other_running 在 settings.sh。
 risu_first_deploy() {

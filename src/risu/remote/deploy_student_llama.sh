@@ -101,13 +101,13 @@ if [[ "$ACTION" == stop ]]; then
   echo '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
-# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不留下任何東西。
+# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不建立部署的資料夾，也不改權限。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
   mkdir -p "$APP"/{secrets,logs,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models
   chmod 755 "$APP" "$APP/logs" "$APP/tmp"
   chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
 elif [[ "$ACTION" == verify ]]; then
-  # verify 只寫 logs/inference-test.json：資料夾不見時建立它，不改任何權限。
+  # verify 只在 logs/ 不見時建立它（放驗證結果），不改資料夾與 API Key 檔的權限。
   mkdir -p "$APP/logs"
 fi
 # 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。

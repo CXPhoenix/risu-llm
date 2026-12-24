@@ -257,8 +257,8 @@ def _start_until_file_appears(container: str, path: str, *command: str):
     return run
 
 
-def _fails_before_the_foreign_hears_anything(container: str, run, port: int, line: str) -> None:
-    """run 以 exit 1 結束並印出 line；占住 port 的外來程序沒有收到任何請求。"""
+def _fails_before_the_foreign_hears_anything(container: str, run, port: int, line: str) -> list[str]:
+    """run 以 exit 1 結束並印出 line；占住 port 的外來程序沒有收到任何請求。回傳 stderr 各行。"""
     try:
         code, out, err = run.wait(120)
     finally:
@@ -266,6 +266,7 @@ def _fails_before_the_foreign_hears_anything(container: str, run, port: int, lin
     assert foreign_received(container, port) == [], out + err
     assert code == 1, out + err
     assert f"[ERROR] {line}" in err.splitlines(), out + err
+    return err.splitlines()
 
 
 def _not_sent(port: int, pid: int) -> str:
@@ -286,7 +287,8 @@ def test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing(new_host, clie
     set_behaviour(name, "hold-listen")
     run = _start_until_engine_starts(name, "llama-server", *deploy)
     foreign = start_foreign(name, 18080, body='{"loaded": true}')
-    _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    lines = _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    assert "部署沒有完成；這種部署現在沒有服務在執行。" in lines, lines
     assert ended_children(name, "llama-server", "bash", "python3", "caddy*") == []
     end_foreign(name, foreign)
 
@@ -599,9 +601,12 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
     key = in_host(name, "cat", key_file)
     # 沒有保存的設定、只剩服務時，其他指令說明沒有部署並給停止指令，不動任何東西，也不給 Key。
     before, running = workspace_state(name), services()
-    hint_start = "這個家族還有 RISU 啟動的服務在執行。停止它們："
-    for command in ("verify", "status", "key"):
-        code, out, err = risu(command, *host)
+    hint_start = "這種部署還有 RISU 啟動的服務在執行。停止它們："
+    for command, options in (
+        ("verify", ()), ("status", ()), ("key", ()),
+        ("switch", ("--engine", "vllm", "--model-path", "/models/local-transformers")), ("restart", ()),
+    ):
+        code, out, err = risu(command, *host, *options)
         assert (code, out) == (1, ""), (command, out, err)
         assert "llama.cpp／vLLM 尚未完成首次部署。" in err.splitlines(), (command, err)
         (hint,) = [line for line in err.splitlines() if line.startswith(hint_start)]
@@ -628,7 +633,7 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
     in_host(name, "sh", "-c", lay_out, "sh", basalt_settings, saved)
     other_settings, running = in_host(name, "cat", basalt_settings), services()
     # 只剩服務的家族也算有狀態：另一個家族有設定時，verify 和 stop 一樣要求指定。
-    for command in ("verify", "stop"):
+    for command in ("verify", "status", "key", "stop"):
         code, out, err = risu(command, *host)
         assert code == 1, (command, out, err)
         assert "--engine" in err, (command, out, err)

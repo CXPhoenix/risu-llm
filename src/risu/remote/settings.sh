@@ -65,6 +65,7 @@ risu_select() {
         risu_has_state basalt || basalt=$?
         # stop 把無法判斷當成有。
         [[ $risu_action != stop ]] || { classic=${classic/2/0} basalt=${basalt/2/0}; }
+        # 兩碼依序是 classic、basalt：0 有、1 沒有、2 無法判斷。
         case $classic$basalt in
             00) printf 'RISU-FACT\tengine-needed\n'; exit 1 ;;
             01) family=classic ;;

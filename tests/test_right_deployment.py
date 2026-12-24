@@ -26,7 +26,7 @@ echo $! > /tmp/arrived
 while flock -n {_CLASSIC_RUN}/setup.lock true; do sleep 0.1; done"""
 _OTHER_SERVICE = f"""RISU_SERVICE=basalt setsid sleep 300 {_ALONE} &
 echo $! > /tmp/arrived
-sleep 0.5"""
+while ! grep -qz '^RISU_SERVICE=basalt$' "/proc/$!/environ"; do sleep 0.1; done"""
 # 腳本呼叫這個指令、這個條件成立時出現：建立 run 資料夾時，或更早、第一次檢查 port 時。
 _AT_THE_RUN_FOLDER = ("mkdir", f'[ "$*" = "-p {_CLASSIC_RUN}" ]')
 _BEFORE_THAT = ("python3", '[ "$*" = "/dev/stdin check" ]')
@@ -148,9 +148,13 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     chosen = ("--engine", "llama.cpp")
     basalt_model = ("--engine", "basalt", "--model-path", "/models/local.basalt")
     record = "BASALT_HOME=/opt/basalt\nMODEL=/models/local.basalt\nNAME=class-llm\nCTX=4096\nPORT=18091\nPRIVATE=18090\n"
-    advice = "把這個檔案移到別處之後，可以重新執行首次 deploy；那次 deploy 會先停止這個家族還在執行的舊引擎與 Gateway。"
-    unreadable = [f"讀不到已保存的設定：{_CLASSIC_SETTINGS}", advice]
-    basalt_unreadable = [f"讀不到已保存的設定：{_BASALT_SETTINGS}", advice]
+    advice = (
+        "剛改過它的話，改回原來的內容即可。\n"
+        "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次模型與原本的選項。"
+        "那次 deploy 會先停止這種部署還在執行的舊引擎與 Gateway。"
+    )
+    unreadable = [f"讀不到已保存的設定：{_CLASSIC_SETTINGS}", *advice.split("\n")]
+    basalt_unreadable = [f"讀不到已保存的設定：{_BASALT_SETTINGS}", *advice.split("\n")]
     services = partial(_services, name)
     refused = partial(_refused, name, host)
 
@@ -168,6 +172,11 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
 
     run("deploy", *classic_model)
     key = in_host(name, "cat", _CLASSIC_KEY)
+    # 開頭有 BOM 的設定照常可讀。
+    add_bom = 'cp "$1" /root/config.json.saved && { printf "\\357\\273\\277"; cat /root/config.json.saved; } > "$1"'
+    in_host(name, "sh", "-c", add_bom, "sh", _CLASSIC_SETTINGS)
+    run("status", *chosen)
+    in_host(name, "sh", "-c", 'cat /root/config.json.saved > "$1"', "sh", _CLASSIC_SETTINGS)
     cut_in_half()
     for command, options in (
         ("deploy", classic_model), ("switch", classic_model), ("restart", ()), ("verify", ()), ("key", ()),

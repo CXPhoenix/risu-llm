@@ -249,7 +249,7 @@ fi
 # ---------- deploy / switch / restart ----------
 require_key
 record_start
-# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不留下任何東西。
+# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不建立部署的資料夾，也不改權限。
 mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}
 chmod 700 "$APP/secrets" "$APP/caddy"
 
@@ -409,7 +409,7 @@ fi
 [[ -f "$MODEL" && "$MODEL" == *.basalt ]] || fail "找不到 .basalt 模型檔：$MODEL"
 [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$ ]] || fail 'MODEL_NAME 請用英數、點、底線、連字號，最多 80 字元。'
 [[ "$CTX" =~ ^[1-9][0-9]*$ ]] || fail 'CTX_SIZE 必須是正整數。'
-[[ "$MODEL" != *'"'* && "$MODEL" != *\\* ]] || fail '模型路徑不可含引號或反斜線。'
+[[ "$MODEL" != *'"'* && "$MODEL" != *\\* && "$MODEL" != *$'\n'* ]] || fail '模型路徑不可含引號、反斜線或換行。'
 # v0.1.0 的紀錄沒有來源：放在下載位置 models/<owner>--<repo>/ 的是下載的，其他是主機上的模型。
 if [[ -z "$SOURCE" ]]; then
   SOURCE=local rest=${MODEL#"$APP/models/"}

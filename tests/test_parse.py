@@ -148,10 +148,14 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
         family = "Basalt" if values.startswith("basalt") else "llama.cpp／vLLM"
         assert shown(f"RISU-FACT\tno-deployment\t{values}\n") == ("", (
             f"{family} 尚未完成首次部署。\n"
-            f"這個家族還有 RISU 啟動的服務在執行。停止它們：risu stop gpu --engine {engine}\n{another}{unchanged}"
+            f"這種部署還有 RISU 啟動的服務在執行。停止它們：risu stop gpu --engine {engine}\n{another}{unchanged}"
         ))
     # 保存的設定讀不到：檔案位置由家族決定。
-    advice = "把這個檔案移到別處之後，可以重新執行首次 deploy；那次 deploy 會先停止這個家族還在執行的舊引擎與 Gateway。"
+    advice = (
+        "剛改過它的話，改回原來的內容即可。\n"
+        "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次模型與原本的選項。"
+        "那次 deploy 會先停止這種部署還在執行的舊引擎與 Gateway。"
+    )
     for family, path in (
         ("classic", "/workspace/student-llm/config.json"), ("basalt", "/workspace/basalt-llm/risu.env"),
     ):

@@ -65,7 +65,7 @@ def answer(message):
 def write_json(path, data):
     # 暫存檔名帶 PID：同時寫同一個檔案的兩個程序互不干擾。
     temp = path.with_suffix(f'{path.suffix}.{os.getpid()}.tmp')
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+    temp.write_text(json.dumps(data, indent=2) + '\n')
     os.chmod(temp, 0o600)
     temp.replace(path)
 
@@ -78,7 +78,7 @@ def collect_ended_children():
 
 
 def config():
-    return json.loads(CONFIG.read_text()) if CONFIG.exists() else None
+    return json.loads(CONFIG.read_bytes()) if CONFIG.exists() else None
 
 
 def ask(name, label, default=''):
@@ -539,8 +539,9 @@ def model_files(conf):
     path = Path(conf['path'])
     files = [path]
     if conf.get('engine') == 'vllm':
-        suffixes = ('.json', '.model', '.txt', '.tiktoken', '.jinja', '.safetensors')
-        files = [file for file in path.iterdir() if file.name.endswith(suffixes) and file.is_file()]
+        suffixes = ('.json', '.model', '.tiktoken', '.jinja', '.safetensors')
+        files = [file for file in path.iterdir()
+                 if (file.name.endswith(suffixes) or file.name in ('vocab.txt', 'merges.txt')) and file.is_file()]
     stats = {file.name: file.stat() for file in files}
     return {name: [info.st_size, info.st_mtime_ns // 10**9] for name, info in stats.items()}
 
@@ -1310,7 +1311,6 @@ def read_keys(create=False):
             store_keys([('teacher', 'sk-' + secrets.token_urlsafe(32))])
         rows = [('teacher', usable_key())]
         validate_rows(rows)
-        KEY.chmod(0o600)
         return rows
     if KEY.exists() != ROSTER.exists():
         raise ValueError('api-keys.txt 與 student-keys.csv 只有一份存在；不覆寫既有金鑰，請檢查備份。')
@@ -1526,6 +1526,7 @@ def main(action, value=None):
     elif not Path(target['path']).is_file():
         raise RuntimeError('原模型檔不存在；請重新下載／部署。')
     rows = read_keys(create=not old)
+    KEY.chmod(0o600)  # 只有改變部署的動作收緊權限；verify 與被拒絕的指令不改。
     if CLASSROOM and old and os.getenv('STUDENT_COUNT') and os.getenv('STUDENT_COUNT') != str(len(rows)-1):
         say('既有金鑰數保持不變；新增學生請用 add-students。')
     candidate = gateway_config(target, rows, candidate=True)
@@ -1551,17 +1552,18 @@ def main(action, value=None):
         verify(target, rows)
         write_json(CONFIG, target)
     except BaseException:
-        say('新設定未通過，嘗試恢復原設定與服務狀態……')
+        say('新設定未通過，嘗試恢復原設定與服務狀態……' if old else '部署沒有完成，正在停止服務……')
         try:
             restore_state(old, rows, was_llama, was_gateway, snapshots)
             if not old:
-                say('首次部署未完成；已停止本次建立的服務。')
+                say('部署沒有完成；這種部署現在沒有服務在執行。')
             elif was_llama:
                 say('原服務狀態已恢復。')
             else:
                 say('原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。')
         except Exception:
-            say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。')
+            say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。' if old
+                else '服務沒有全部停止，可能仍在執行；API Key 仍保留。')
         raise
     announce(target, rows)
 

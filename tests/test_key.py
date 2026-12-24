@@ -182,6 +182,16 @@ def test_the_services_and_risu_key_use_the_key_without_the_blanks_around_it(new_
         assert _deploy(machine, client_key, engine) == _PLAIN
         assert [gateway_status(container, "/v1/models", key) for key in (_PLAIN, before)] == ["200", "401"]
         before = _PLAIN
+    # verify 不改 Key 檔的權限；下面的 restart 收回成只有 root 能讀寫。
+    mode = ("stat", "-c", "%a", f"{app}/secrets/api-key.txt")
+    in_host(container, "chmod", "640", f"{app}/secrets/api-key.txt")
+    code, out, err = risu("verify", *host)
+    assert code == 0, out + err
+    assert in_host(container, *mode) == b"640\n"
+    if engine == "vllm":
+        # 模型目錄裡有不是 UTF-8 的檔名時照常 restart。
+        make = '''printf '{}' > "$(printf '/models/local-transformers/\\244\\244.json')"'''
+        in_host(container, "sh", "-c", make)
     padded = b"\r\n  \n \t" + _DIGITS.encode() + b" \t\r\n"
     _overwrite(machine, f"{app}/secrets/api-key.txt", padded)
 
@@ -189,6 +199,7 @@ def test_the_services_and_risu_key_use_the_key_without_the_blanks_around_it(new_
     assert code == 0, out + err
     assert shows_no_key(out + err, _DIGITS, before), out + err
     assert _read(machine, f"{app}/secrets/api-key.txt") == padded
+    assert in_host(container, *mode) == b"600\n"
 
     refused = (None, "sk-wrong-key", before)
     assert gateway_status(container, "/v1/models", _DIGITS) == "200"

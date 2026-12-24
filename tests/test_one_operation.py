@@ -71,6 +71,9 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         code, out, err = risu("status", *host)
         assert code == 0, out + err
         assert_line_with_start_time(container, out, f"操作進行中：deploy（{_CLASSIC_LABEL}），開始時間 ", earliest)
+        # 指定家族時同樣只回報進行中的操作，不建議停止它。
+        code, out, err = risu("status", *host, "--engine", "llama.cpp")
+        assert code == 0 and "risu stop" not in out + err, out + err
 
         # 另一個家族有保存的設定時，還沒有設定的首次部署仍算有部署。
         lay_out = 'mkdir -p "${1%/*}" && printf "$2" > "$1"'
