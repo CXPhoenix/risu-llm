@@ -136,9 +136,15 @@ criteria and order do not change.
   `switch` names the path. After it, the earlier `deploy --repo` counts as another source, and the `switch` printed then has no
   revision and loads the current `main`.
 - The location of a v0.1.0 Basalt model is not recorded; `deploy` says that it could not compare it.
-- The list of differences hides the key that the key file holds now and every key in the format of RISU. An older key of another
-  format, typed as the value of an option, is listed.
-- A token that an earlier version saved as a setting stays visible.
+- The list of differences hides the key that the key file holds now and every key in the format of RISU, no others. The check for
+  the Hugging Face token covers the options of the run, not values that were saved earlier.
+- When neither the saved nor the newly named model file can be read, the printed `stop` succeeds and the `switch` after it is
+  refused. The message says that the service is gone until a `switch` completes.
+- When the saved path leads elsewhere now, and `deploy` names the file that it led to before, the printed `switch` names the saved
+  path. The message says that it loads what this path leads to now.
+- The saved files are checked once. An Inference Engine that ends between this check and the start loads the file that is there.
+- When the files are not intact and the engine ends or hangs during a `deploy` with equal settings, recovery starts it again or
+  waits for it again. Only an engine that runs is certain to be left alone.
 - A v0.1.0 Basalt record says nothing about its source. When the model was given as a path inside the download folder of RISU,
   the first equal `deploy` or `restart` records it as a download; a later `deploy` with that path is then listed as different,
   and the printed `switch` accepts it.
@@ -187,12 +193,12 @@ ticket affects: 248 passed, exit 0. The full run is the final gate. Left out unt
 
 | Seam | Tests | Measured coverage | Acceptance criterion | Uncovered, and why |
 |---|---|---|---|---|
-| CLI before a connection (row 1) | `test_a_revision_without_a_repository_is_rejected_before_connecting`, 2 commands | `cli.py` 97 %, `deploy.py` 97 % | AC-09 | none |
-| Messages of the CLI (rows 2, 3) | the 8 new tests of `test_parse.py`; `test_the_commands_in_messages_can_be_pasted_into_a_shell` | as above | AC-06, AC-59, AC-64 | cmd.exe: the hint is text, no test runs cmd |
+| CLI before a connection (row 1; token, added at stage 6) | `test_a_revision_without_a_repository_is_rejected_before_connecting`, 2 commands; `test_a_value_holding_the_hugging_face_token_is_rejected_before_connecting`, 2 commands with 5 options | `cli.py` 97 %, `deploy.py` 97 % | AC-09 | none |
+| Messages of the CLI (rows 2, 3) | the 8 new tests of `test_parse.py`; `test_the_commands_in_messages_can_be_pasted_into_a_shell` | as above | AC-06, AC-59, AC-64 | cmd.exe runs only on Windows, not in the Linux part of the gate |
 | First `deploy` (row 4) | `classic`; `basalt`; `test_deployment.py`, 3 engines | remote scripts have no number | AC-01, AC-02, AC-67 | The host's variables are proved with the name, model, context, port and parallel slots, not with all 27 |
 | Different settings, llama.cpp and vLLM (rows 5, 8) | `classic` | as above | AC-06, AC-67 | It cannot be told whether a service runs: only the message has a test |
 | Equal settings and kept values, llama.cpp and vLLM (rows 6, 7) | `classic` | as above | AC-06, AC-09; decision 2 | The real Hugging Face Hub |
-| Basalt without a system-wide Python (row 9) | `basalt` | as above | AC-01, AC-06, AC-67 | A link target with a line break that is moved later: known limit |
+| Basalt without a system-wide Python (row 9) | `basalt` | as above | AC-01, AC-06, AC-67 | **Less than the approved plan:** the running model equals the requested one but not the saved one: the comparison does not look at processes; an open Gateway of its own while the settings differ: T-0017 |
 | Equal settings and kept values, Basalt (row 10) | `basalt` | as above | AC-09; decision 2 | The real Hugging Face Hub |
 | Saved files not intact (row 11) | `classic`; `basalt` | as above | AC-59; decision 3 | An executable that is there but cannot run, for Basalt: T-0017 |
 | v0.1.0 (row 12) | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 engines | as above | AC-06; last criterion | A v0.1.0 Deployment of a model on the Remote Host |
@@ -206,9 +212,12 @@ already made them true:
 
 - Row 3, the paste test: proved with a temporary change that breaks the quoting.
 - Row 12 for Basalt, the older file is still loaded: proved afterwards with the older script.
-- Not proved by a failure: rows 7 and 13; for llama.cpp and vLLM, the open Gateway and the other engine of row 8, a running
-  engine with a changed file and the saved vLLM executable of row 11, and that `main` stays saved when the commit is given (row 6);
-  for Basalt, the missing model, the path with the key, the stopped services and `--parallel` of row 9.
+- Row 6 (`main` stays saved when the commit is given, and another revision is a difference; also for Basalt, row 10), row 7 and
+  row 13: proved at stage 6, each with one temporary change of the script; all six changes made the test fail.
+- Not proved by a failure: for llama.cpp and vLLM, the open Gateway and the other engine of row 8, the saved vLLM executable of
+  row 11, a download named by its path, the host's `PARALLEL`; for Basalt, the missing model, the port before the missing model, an
+  unusable key file, only the Gateway running, the path with the key, the stopped services and `--parallel` of row 9.
+- The engine that recovery leaves alone (stage 6) has a test for llama.cpp, not for vLLM; both use the same code.
 
 ### 2026-12-24 — stages 6 and 7, findings and dispositions
 
@@ -240,3 +249,16 @@ them. Security report: [security-T-0010.md](../../.proj.specs/0001-trustworthy-d
 | Size and time as the only comparison; reads that wait for the storage; `main` stays saved when the commit is given | Kept: "Settled" and AC-09 |
 | Empty values count as not given; long file names that look like a key are hidden; settings without context or parallel slots | Kept: as on `main`, or not written by any version |
 | Notes on names, parameter lists and repeated lines; one sentence in the message of commit 37f7168 | Kept |
+
+### 2026-12-25 — second review of the corrections
+
+One fresh read-only reviewer read 32790c0..b916eed: nothing high; one medium finding, that the coverage table was not updated yet.
+
+| Finding | Disposition |
+|---|---|
+| The coverage table did not name what this section and stage 6 say about it (medium) | Corrected above |
+| The test of an engine that recovery leaves alone did not show that recovery ran | Assertion added |
+| Two sentences of the security report did not match its content | Corrected |
+| An engine that ends or hangs during such a recovery; both model files unreadable; a saved link that leads elsewhere; one check of the files | Known limits |
+| The word "changed" in the line that names `stop` after the file came back | Kept: approved text, and the first line sends the Operator to the new message |
+| Known limits that described more than guaranteed behaviour | Reworded |

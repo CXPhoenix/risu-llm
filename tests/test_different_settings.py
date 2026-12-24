@@ -185,7 +185,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
         engine = pids_named(name, "llama-server")
         code, out, err = risu("deploy", *host)
         assert (code, pids_named(name, "llama-server")) == (1, engine) and engine, out + err
-        assert "服務恢復失敗" not in out + err and pids_named(name, "caddy*"), out + err
+        assert "原服務狀態已恢復。" in err.splitlines() and pids_named(name, "caddy*"), out + err
 
     set_behaviour(name, "reply-text", "x")
     in_host(name, "mv", weights, away)

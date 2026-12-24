@@ -626,7 +626,7 @@ def model_difference(conf):
     downloaded = conf.get('model_source', 'huggingface') == 'huggingface'
     if source == 'huggingface':
         # 和保存時（required）一樣去掉前後空白。
-        # vLLM 沒有檔名：保存的是沒有這一項。
+        # vLLM 沒有檔名，保存的設定裡沒有這一項。
         repo, file = os.getenv('MODEL_REPO', '').strip(), os.getenv('MODEL_FILE', '').strip() or None
         revision = os.getenv('HF_REVISION', '').strip()
         requested = model_options(repo, file, revision)
