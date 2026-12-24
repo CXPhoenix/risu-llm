@@ -257,6 +257,8 @@ host (`mkdir`, `python3`, `grep`) to fix a moment or a cause that the CLI cannot
 **Known limits.**
 
 - If the folder of a family exists without its v0.1.0 lock files, a refused command creates these empty files.
+- A refused command can also leave RISU's own folder `/workspace/risu` with its lock files (T-0005). The comparisons of "unchanged"
+  leave them out.
 - A first `deploy` holds off v0.1.0 from the moment it writes the record.
 - Services of the other family that start after the second look are not noticed.
 - The remote part was run on Ubuntu 24.04, for `status` and `stop` also on 20.04. Not tried: Bash 4.4, ARM64, real engines, a real host.
@@ -270,8 +272,10 @@ them. Security report: [security-T-0009.md](../../.proj.specs/0001-trustworthy-d
 
 Asked by the master and answered: "cannot be told" is handled apart from "no" by every caller, and 567 combinations of command,
 settings, answers and `--engine` give the same result on Bash 4.4, 5.0 and 5.2; settings written by v0.1.0 pass the new check,
-compared rule by rule; while a first model loads, no command suggests `risu stop`. When a `deploy` without saved settings fails, no
-service of llama.cpp or vLLM is left; Basalt writes its settings before it stops the old services and does not end an engine that
+compared rule by rule; while a first model loads, no command suggests `risu stop`. When a `deploy` without saved settings fails
+after it began to stop the old services, no service of llama.cpp or vLLM is left, or the message says that some may still run. When it
+fails before that, for example because the model is not found or the download fails, the services that ran go on and that message does
+not appear. Basalt writes its settings before it stops the old services and does not end an engine that
 does not finish loading, as before this ticket.
 
 | Finding | Severity | Correction |
@@ -294,6 +298,11 @@ S-09, S-10, S-13 to S-16, which have no effect in practice, are as before this t
 
 **More known limits.**
 
+- When the Remote Host has no usable Python, the settings of llama.cpp and vLLM cannot be checked, and `key` reads the key file as
+  usual. This is the approved design: what cannot be checked is not taken for broken. The key goes only to an Operator who can already
+  log in as root.
+- `stop` without `--engine` takes a kind of deployment about which it cannot tell for present, so it can say that the Remote Host has
+  both kinds. With `--engine` it gives the real reason, and it does not stop the other kind.
 - Without the `run` folder of an existing Deployment, `switch` and `restart` do not hold off v0.1.0.
 - Some messages of the remote scripts name a `risu` command without the connection options.
 - `status`, `key` and `verify` without `--engine` read the environments of other processes. While a process of the Remote Host is stuck in
@@ -352,3 +361,16 @@ After 5b98be7 the vLLM scenario and the three upgrades from v0.1.0 were run agai
 four were not repeated; that commit changes for them one message, comments and how JSON is written.
 
 Not covered end to end: real engines and GPUs, a real Remote Host, ARM64, and an Operator on macOS or Linux.
+
+### 2026-12-24 — review committee, round 1
+
+On d85f771: two members agree, Codex agrees after changes (four items). Decided by the master under the user's advance acceptance of
+2026-12-22; the user has not reviewed it. Only text changes; `src` and `tests` stay as they are in 5b98be7, so no test was repeated.
+
+| Item | Disposition |
+|---|---|
+| `key` when the settings cannot be checked | The security report was too broad and is corrected; known limit added. Approved design, no one new can get the key |
+| What a refused command can leave | The folder `/workspace/risu` is named too |
+| A failed `deploy` without saved settings | The statement here and N-1 in the security report hold only after the old services began to be stopped |
+| `stop` without `--engine` when one kind cannot be told | Known limit added; raised by two members |
+| `grep` that ends with 2 is not taken for "cannot be told" | Not changed: decided and written down in T-0008, because the other way `stop` would fail on normal hosts |
