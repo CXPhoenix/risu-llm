@@ -309,3 +309,17 @@ After these changes, Windows, two processes: `test_different_settings`, `test_pa
 `test_cli`, `test_basalt`, `test_deployment` and `test_key`: 85 passed, exit 0; after the last change of the
 check of a vLLM folder, `test_different_settings` and `test_v010` again: 6 passed, exit 0. The line numbers of the coverage table are those of
 2c67aba. Linux and the full run follow in the final gate.
+
+### 2026-12-25 — final gate
+
+Clean tree, commit ed9fd05c1977af8b0d29a9853eafb4e728814b4d, two processes on each side because of the free memory:
+
+- Linux, all tests: `uv run pytest -n 2 --cov=risu --cov-report=term-missing`: 274 passed, exit 0. Coverage: `cli.py` 98 %,
+  `deploy.py` 97 %, `transport.py` 98 %, `preflight.py` and `terminal.py` 100 %, total 98 %.
+- Windows, the Operator's side: `uv run pytest -n 2` with `test_cli.py`, `test_core.py`, `test_parse.py`, `test_remote_text.py` and
+  `test_terminal.py`: 180 passed, exit 0.
+
+A short test on a rented machine, run by the master at 8369b25 (Ubuntu 22.04, RTX 5090): llama.cpp and Basalt updated from v0.1.0,
+and a first `deploy` of vLLM, all passed. The changes made after 8369b25 were not run on a real machine.
+
+READY TO MERGE at ed9fd05c1977af8b0d29a9853eafb4e728814b4d
