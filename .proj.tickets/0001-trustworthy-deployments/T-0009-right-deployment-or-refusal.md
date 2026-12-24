@@ -304,7 +304,7 @@ S-09, S-10, S-13 to S-16, which have no effect in practice, are as before this t
 - If the key file cannot be used and the other family cannot be told, `key` speaks of the key file only.
 - The reason for "cannot be told" names the process, not the kind of deployment.
 - `verify` of vLLM restores its copy of the internal key when that is missing, and its permissions.
-- Settings written under a language setting other than UTF-8 with other than ASCII characters in the path are not readable.
+- Settings that v0.1.0 wrote under a language setting other than UTF-8, with other than ASCII characters in the path, are not readable.
 - When a `deploy` without saved settings fails and the earlier file of the Gateway cannot be put back, the message says that services
   may still run although they have ended.
 
@@ -317,7 +317,22 @@ code, Windows, one process: 89 passed in 2127 s, exit 0 (`test_right_deployment`
 
 **Review of 320691f..8bcbac4**, one round by one fresh read-only context: nothing high or medium, seven low (R-01 to R-07). It found
 the four corrections with a test of their own effective, the messages after a failed first `deploy` true, and the order of the
-refusals and the three answers unchanged. Its dispositions are recorded once the master has decided them.
+refusals and the three answers unchanged. Decided by the master under the user's
+advance acceptance of 2026-12-22; the user has not reviewed them. No further review: this difference goes to the global review.
+
+| Finding | Disposition |
+|---|---|
+| R-02 | Corrected: Chinese text in the saved settings and in the record of the inference test is written as it is |
+| R-03 | Corrected: the comments say that a command refused before the record is written leaves folders and permissions alone |
+| R-04 | Corrected: the message about unreadable settings names `--engine` too |
+| R-06 | Corrected in part: a test guards that `merges.txt` is recorded. No test: the single line of a Basalt model path, and two of the three messages after a failed first `deploy` |
+| R-07 | Corrected in part: `SOURCES.md`. Not changed: a waiting loop in a test without a limit |
+| R-01 | Not changed: the folder of the key is closed to others before a download starts |
+| R-05 | Not changed. That `LOCATION` can take two lines goes to T-0010 |
+
+Corrected in 5b98be7. Seen red: Chinese text and `merges.txt`, and a file name that is not UTF-8, each with its correction alone
+missing. Affected tests on that code, Windows, one process: 60 passed in 932 s, exit 0 (`test_parse`, `test_cli`,
+`test_right_deployment`, `test_key`, `test_deployment`, `test_v010`, `test_own_processes`).
 
 **End to end**, 8bcbac4. Surface: the CLI, installed from the built wheel on Windows, over SSH against throw-away local containers
 (Ubuntu 24.04) with stand-in engines, a real Caddy and real files. Eight scenarios passed:
@@ -332,5 +347,8 @@ refusals and the three answers unchanged. Its dispositions are recorded once the
 
 The scenario with both kinds failed in its first run, because the check itself pasted the same `stop` twice and the second one was
 rightly refused. It pasted that command once, into PowerShell, in the second run. No product code was changed in between.
+
+After 5b98be7 the vLLM scenario and the three upgrades from v0.1.0 were run again with a wheel built from it: 4 passed. The other
+four were not repeated; that commit changes for them one message, comments and how JSON is written.
 
 Not covered end to end: real engines and GPUs, a real Remote Host, ARM64, and an Operator on macOS or Linux.
