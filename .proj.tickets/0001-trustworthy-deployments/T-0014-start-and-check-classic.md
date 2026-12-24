@@ -203,3 +203,25 @@ Decided by the master under the user's advance acceptance of 2026-12-24. Scope a
 - Observed by the master on a real host with vLLM 0.24.0: the model list gives the saved path unchanged and the API model name;
   there is no `/props`; the listener is the child of the supervisor and its arguments show context and parallel slots;
   `reasoning_effort: "none"` works; a restart took about 57 seconds. The answers while loading were not observed.
+
+### 2026-12-24 — plan adjusted to the plans of the other tickets
+
+Decided by the master under the user's advance acceptance of 2026-12-24, after an independent challenger had compared the plans of
+T-0010 to T-0019. Scope and criteria do not change. Where this entry differs from the ones above, it applies.
+
+- **Record of the operation.** Only the refusals of AC-67 leave no record. Steps 2 to 5 are now: 2 look for an open Gateway (if
+  found, stop everything, then record; if it cannot be told, record, then exit 1 with the services untouched); 3 record the
+  operation; 4 key file and, for a first `deploy`, the inputs that cost no time; 5 saved model intact, saved executable there and
+  able to run. The state before is read once, before anything is stopped. `deploy` and `switch` record before the check of the key
+  file too. A first `deploy` that ends at step 4 leaves an empty `run` folder, which is not a Deployment.
+- **Refusal at step 5.** The Remote Host reports the saved settings first, so that the CLI knows the Inference Engine. The commands
+  come from the function of T-0010; `restart` adds its first sentence, which says that no service was stopped or started. An
+  executable that cannot run counts as missing. One that lists no GPU does not: that is reported by itself at step 8, because
+  `risu prepare` does not help there.
+- **After a failure** the earlier Gateway configuration is not put back, because every start writes it again.
+- Step 11 makes the process check for the port of the Inference Engine only.
+- **Known limit added:** until T-0016, when a `deploy` with equal settings meets a busy Inference Engine, the Gateway opens only
+  after the reply check, up to 300 seconds later.
+- **Tests.** 2 new containers instead of 3: A (first `deploy`) and B (`restart`), which starts from a v0.1.0 Deployment and runs
+  row 10 first, then rows 7, 8, 9 and 11. Row 7 also expects `--engine` in the printed commands and a record of the failed
+  operation. The open Gateway uses the helper of T-0012.
