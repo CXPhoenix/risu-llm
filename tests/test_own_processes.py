@@ -10,7 +10,7 @@ import pytest
 
 from probes import (
     GATEWAY_PORT, clear_behaviour, clock, end_foreign, ended_children, events, file_hashes, foreign_received, in_host,
-    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone,
+    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone, workspace_state,
 )
 from risu_cli import command_words, risu, start_risu, ssh_options
 
@@ -127,8 +127,6 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
     model = [*chosen, "--model-path", model_path]
     basalt = engine == "basalt"
     saved = f"{app}/{'risu.env' if basalt else 'config.json'}"
-    # 首次 deploy 取得 v0.1.0 的鎖時會建立空的鎖檔。
-    locks = [f"{app}/run/{lock}" for lock in (["setup.lock"] if basalt else ["setup.lock", "manager.lock"])]
 
     def services() -> tuple[list[int], list[int]]:
         return pids_named(name, process), pids_named(name, "caddy*")
@@ -137,13 +135,12 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         code, out, err = risu(command, *host, *options)
         assert code == 0, (command, out + err)
 
-    def turned_away(port: int, holder: str, command: str, *options: str, stop=None, locks=()) -> None:
-        """command 因為別的程式占住 port 而被拒絕：主機上的檔案、服務與那個程式都沒有被碰。
+    def turned_away(port: int, holder: str, command: str, *options: str, stop=None) -> None:
+        """command 因為別的程式占住 port 而被拒絕：主機上的檔案、資料夾、權限、服務與那個程式都沒有被碰。
 
         holder 是訊息第一行在「占用」之後的部分；stop 是停止指令應有的選項，None 表示不該提到它。
         """
-        left_out = ("/workspace/risu/operation.lock", *locks)
-        before = file_hashes(name, *left_out), services()
+        before = workspace_state(name), services()
         code, out, err = risu(command, *host, *options)
         assert (code, out) == (1, ""), (command, out, err)
         first, *hint, last = err.splitlines()
@@ -156,12 +153,13 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
             assert line.startswith(_STOP_HINT), err
             program, *words = shlex.split(line.removeprefix(_STOP_HINT))
             assert (program, words) == ("risu", command_words(machine, client_key, "stop", *stop)), line
-        assert (file_hashes(name, *left_out), services()) == before, command
+        assert (workspace_state(name), services()) == before, command
         assert foreign_received(name, port) == [], command
 
-    # 首次部署之前。
+    # 首次部署之前。已經存在的資料夾，權限不是部署會設的值。
+    in_host(name, "install", "-d", "-m", "750", f"{app}/secrets")
     foreign = start_foreign(name, 18080, *marked)
-    turned_away(18080, f"：python3（PID {foreign}）。", "deploy", *model, locks=locks)
+    turned_away(18080, f"：python3（PID {foreign}）。", "deploy", *model)
     in_host(name, "test", "!", "-e", saved)
     end_foreign(name, foreign)
     run("deploy", *model)
@@ -259,8 +257,8 @@ def _start_until_file_appears(container: str, path: str, *command: str):
     return run
 
 
-def _fails_before_the_foreign_hears_anything(container: str, run, port: int, line: str) -> None:
-    """run 以 exit 1 結束並印出 line；占住 port 的外來程序沒有收到任何請求。"""
+def _fails_before_the_foreign_hears_anything(container: str, run, port: int, line: str) -> list[str]:
+    """run 以 exit 1 結束並印出 line；占住 port 的外來程序沒有收到任何請求。回傳 stderr 各行。"""
     try:
         code, out, err = run.wait(120)
     finally:
@@ -268,6 +266,7 @@ def _fails_before_the_foreign_hears_anything(container: str, run, port: int, lin
     assert foreign_received(container, port) == [], out + err
     assert code == 1, out + err
     assert f"[ERROR] {line}" in err.splitlines(), out + err
+    return err.splitlines()
 
 
 def _not_sent(port: int, pid: int) -> str:
@@ -288,7 +287,8 @@ def test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing(new_host, clie
     set_behaviour(name, "hold-listen")
     run = _start_until_engine_starts(name, "llama-server", *deploy)
     foreign = start_foreign(name, 18080, body='{"loaded": true}')
-    _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    lines = _fails_before_the_foreign_hears_anything(name, run, 18080, _not_sent(18080, foreign))
+    assert "部署沒有完成；這種部署現在沒有服務在執行。" in lines, lines
     assert ended_children(name, "llama-server", "bash", "python3", "caddy*") == []
     end_foreign(name, foreign)
 
@@ -599,6 +599,22 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
 
     leave_services_behind()
     key = in_host(name, "cat", key_file)
+    # 沒有保存的設定、只剩服務時，其他指令說明沒有部署並給停止指令，不動任何東西，也不給 Key。
+    before, running = workspace_state(name), services()
+    hint_start = "這種部署還有 RISU 啟動的服務在執行。停止它們："
+    for command, options in (
+        ("verify", ()), ("status", ()), ("key", ()),
+        ("switch", ("--engine", "vllm", "--model-path", "/models/local-transformers")), ("restart", ()),
+    ):
+        code, out, err = risu(command, *host, *options)
+        assert (code, out) == (1, ""), (command, out, err)
+        assert "llama.cpp／vLLM 尚未完成首次部署。" in err.splitlines(), (command, err)
+        (hint,) = [line for line in err.splitlines() if line.startswith(hint_start)]
+        program, *words = shlex.split(hint.removeprefix(hint_start))
+        assert (program, words) == ("risu", command_words(machine, client_key, "stop", "--engine", "llama.cpp")), hint
+        assert key.decode().strip() not in err, command
+    assert (workspace_state(name), services()) == (before, running)
+
     code, out, err = risu("stop", *host)
     assert code == 0, out + err
     all_stopped()
@@ -616,10 +632,12 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
     lay_out = 'mkdir -p "${1%/*}" && printf "$2" > "$1"'
     in_host(name, "sh", "-c", lay_out, "sh", basalt_settings, saved)
     other_settings, running = in_host(name, "cat", basalt_settings), services()
-    code, out, err = risu("stop", *host)
-    assert code == 1, out + err
-    assert "--engine" in err, out + err
-    assert services() == running
+    # 只剩服務的家族也算有狀態：另一個家族有設定時，verify 和 stop 一樣要求指定。
+    for command in ("verify", "status", "key", "stop"):
+        code, out, err = risu(command, *host)
+        assert code == 1, (command, out, err)
+        assert "--engine" in err, (command, out, err)
+        assert services() == running, command
 
     code, out, err = risu("stop", *host, "--engine", "vllm")
     assert code == 0, out + err

@@ -139,13 +139,48 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
         "Basalt 尚未完成首次部署。\n"
         "這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n" + unchanged
     ))
+    # 這個家族還有服務在執行時多一行停止指令；另一個家族也有時，排在它前面。
+    for values, engine, another in (
+        ("classic\tleftover", "llama.cpp", ""),
+        ("basalt\tleftover", "basalt", ""),
+        ("basalt\tother\tleftover", "basalt", "這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n"),
+    ):
+        family = "Basalt" if values.startswith("basalt") else "llama.cpp／vLLM"
+        assert shown(f"RISU-FACT\tno-deployment\t{values}\n") == ("", (
+            f"{family} 尚未完成首次部署。\n"
+            f"這種部署還有 RISU 啟動的服務在執行。停止它們：risu stop gpu --engine {engine}\n{another}{unchanged}"
+        ))
+    # 保存的設定讀不到：檔案位置由家族決定。
+    advice = (
+        "剛改過它的話，改回原來的內容即可。\n"
+        "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次 --engine、模型與原本的選項。"
+        "那次 deploy 會先停止這種部署還在執行的舊引擎與 Gateway。"
+    )
+    for family, path in (
+        ("classic", "/workspace/student-llm/config.json"), ("basalt", "/workspace/basalt-llm/risu.env"),
+    ):
+        assert shown(f"RISU-FACT\tunreadable\t{family}\n") == (
+            "", f"讀不到已保存的設定：{path}\n{advice}\n{unchanged}"
+        )
+    # 兩種部署都在而沒有指定；另一個家族的服務在執行時給出停止它的指令。
+    needed = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。\n"
+    assert shown("RISU-FACT\tengine-needed\n") == ("", needed + unchanged)
+    for family, running, engine in (("basalt", "Basalt", "basalt"), ("classic", "llama.cpp／vLLM", "llama.cpp")):
+        assert shown(f"RISU-FACT\tother-running\t{family}\n") == (
+            "", f"{running} 的服務正在這台主機上執行。先停止它：risu stop gpu --engine {engine}\n{unchanged}"
+        )
     # prepare 安裝系統套件時，那一行多一個值。
     installing = "risu prepare 正在這台主機上安裝系統套件，要等它做完"
     assert shown(f"RISU-FACT\tbusy\tprepare\t-\t{started}\tpackages\n") == (
         "", f"{installing}，開始時間 {when}。\n這次的 restart 沒有執行，主機上沒有任何變更。\n"
     )
     # 不認得的名稱與值的數目不對，當作一般文字清理後顯示。
-    for values in ("port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra", "unknown\tflock"):
+    for values in (
+        "port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra", "unknown\tflock",
+        "engine-needed\textra", "other-running", "other-running\tvllm", "other-running\tbasalt\textra",
+        "no-deployment\tclassic\tleftover\tother", "no-deployment\tbasalt\tleftover\textra",
+        "unreadable", "unreadable\tvllm", "unreadable\tclassic\t/etc/passwd",
+    ):
         assert shown(f"\x1b[31mRISU-FACT\t{values}\x1b[0m\n") == (f"RISU-FACT\t{values}\n", "")
 
 

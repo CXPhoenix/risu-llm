@@ -12,6 +12,13 @@ _DEPLOYMENTS = {
     "llama.cpp": ("/workspace/student-llm/config.json", "/workspace/student-llm/secrets/api-key.txt"),
     "basalt": ("/workspace/basalt-llm/risu.env", "/workspace/basalt-llm/secrets/api-key.txt"),
 }
+# v0.1.0 保存的設定。
+_SAVED = {
+    "llama.cpp": b'{"name": "class-llm", "path": "/models/local.gguf"}\n',
+    "basalt": (
+        b"BASALT_HOME=/opt/basalt\nMODEL=/models/local.basalt\nNAME=class-llm\nCTX=4096\nPORT=18081\nPRIVATE=18080\n"
+    ),
+}
 
 _KEY = "sk-risu-7Hq2mVx9RtB4nLc8JdW3pZs6YfK1aQe5"
 # (說明, Key 檔的內容, risu key 印出的值)
@@ -48,7 +55,7 @@ def _write(machine, path: str, content: bytes) -> None:
 @pytest.mark.parametrize("engine", _DEPLOYMENTS)
 def test_key_prints_the_trimmed_key_and_nothing_else(fresh_host_b, client_key, engine):
     state_file, key_file = _DEPLOYMENTS[engine]
-    _write(fresh_host_b, state_file, b"saved\n")
+    _write(fresh_host_b, state_file, _SAVED[engine])
 
     for index, (case, content, key) in enumerate(_USABLE):
         _write(fresh_host_b, key_file, content)
@@ -60,7 +67,7 @@ def test_key_prints_the_trimmed_key_and_nothing_else(fresh_host_b, client_key, e
 
 def test_key_refuses_an_unusable_or_unreadable_key_file(fresh_host_b, client_key):
     state_file, key_file = _DEPLOYMENTS["llama.cpp"]
-    _write(fresh_host_b, state_file, b"saved\n")
+    _write(fresh_host_b, state_file, _SAVED["llama.cpp"])
     cases = [(case, lambda content=content: _write(fresh_host_b, key_file, content)) for case, content in _UNUSABLE_CONTENTS]
     cases += [(case, lambda make=make: _put(fresh_host_b, key_file, make)) for case, make in _UNUSABLE_OTHERS]
 
@@ -86,7 +93,7 @@ def test_key_without_saved_settings_reports_no_deployment(fresh_host_b, client_k
     state_file, key_file = _DEPLOYMENTS["llama.cpp"]
     # 只有另一個家族部署過。
     other_state, other_key = _DEPLOYMENTS["basalt"]
-    _write(fresh_host_b, other_state, b"saved\n")
+    _write(fresh_host_b, other_state, _SAVED["basalt"])
     _write(fresh_host_b, other_key, f"{_KEY}\n".encode())
 
     for present in (False, True):
@@ -110,7 +117,7 @@ def test_key_without_saved_settings_reports_no_deployment(fresh_host_b, client_k
 
 def test_key_with_text_from_the_login_shell(fresh_host_b, client_key):
     state_file, key_file = _DEPLOYMENTS["llama.cpp"]
-    _write(fresh_host_b, state_file, b"saved\n")
+    _write(fresh_host_b, state_file, _SAVED["llama.cpp"])
     _write(fresh_host_b, key_file, f"{_KEY}\n".encode())
 
     _write(fresh_host_b, "/root/.bashrc", b"printf 'Welcome to the GPU box'\n")
@@ -175,6 +182,16 @@ def test_the_services_and_risu_key_use_the_key_without_the_blanks_around_it(new_
         assert _deploy(machine, client_key, engine) == _PLAIN
         assert [gateway_status(container, "/v1/models", key) for key in (_PLAIN, before)] == ["200", "401"]
         before = _PLAIN
+    # verify 不改 Key 檔的權限；下面的 restart 收回成只有 root 能讀寫。
+    mode = ("stat", "-c", "%a", f"{app}/secrets/api-key.txt")
+    in_host(container, "chmod", "640", f"{app}/secrets/api-key.txt")
+    code, out, err = risu("verify", *host)
+    assert code == 0, out + err
+    assert in_host(container, *mode) == b"640\n"
+    if engine == "vllm":
+        # 模型目錄裡有中文與不是 UTF-8 的檔名時照常 restart。
+        make = '''cd /models/local-transformers; for name in 中文 "$(printf '\\244\\244')"; do printf '{}' > "$name.json"; done'''
+        in_host(container, "sh", "-c", make)
     padded = b"\r\n  \n \t" + _DIGITS.encode() + b" \t\r\n"
     _overwrite(machine, f"{app}/secrets/api-key.txt", padded)
 
@@ -182,6 +199,10 @@ def test_the_services_and_risu_key_use_the_key_without_the_blanks_around_it(new_
     assert code == 0, out + err
     assert shows_no_key(out + err, _DIGITS, before), out + err
     assert _read(machine, f"{app}/secrets/api-key.txt") == padded
+    assert in_host(container, *mode) == b"600\n"
+    if engine == "vllm":
+        # 保存的設定是給人看的：中文照原樣寫。
+        assert '"中文.json"'.encode() in _read(machine, f"{app}/config.json")
 
     refused = (None, "sk-wrong-key", before)
     assert gateway_status(container, "/v1/models", _DIGITS) == "200"

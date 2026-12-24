@@ -2,7 +2,7 @@
 
 import argparse
 import os
-import shlex
+import re
 import sys
 from contextlib import closing
 from datetime import datetime
@@ -48,6 +48,10 @@ _ENGINE_CHECKS = {
 
 _FAMILIES = {"classic": "llama.cpp／vLLM", "basalt": "Basalt"}
 _MISSING = {"flock": "這台主機缺少 flock（套件 util-linux）", "lock": "這台主機的 /workspace 不支援檔案鎖"}
+# 貼到 shell 不需要引號的值。
+_PLAIN = re.compile(r"[A-Za-z0-9._/:@+=-]+")
+# 直的與彎的引號；PowerShell 把彎引號也當成引號。
+_QUOTES = re.compile("['\"\u2018-\u201f]")
 
 
 def _version() -> str:
@@ -139,38 +143,66 @@ def _transport(args: argparse.Namespace) -> SshTransport:
     )
 
 
-def _host_words(args: argparse.Namespace) -> str:
-    """把這次用的連線參數還原成可以直接貼上的文字。"""
+def _command(args: argparse.Namespace, name: str, engine: str | None = None, *options: str) -> str:
+    """訊息裡可以直接貼上的 risu 指令：同一組連線參數，engine 有值時加 --engine，再接 options。
+
+    指令要排在那一行的最後。有值含引號時不組指令，改用一句話說明要執行什麼。
+    """
+    chosen = [*(["--engine", engine] if engine else []), *options]
     words = [args.host]
     for flag, value in (("-p", args.port), ("-i", args.identity), ("--known-hosts", args.known_hosts)):
         if value is not None:
+            # Windows 的路徑改用斜線；PowerShell 與 cmd.exe 都認得。
+            if sys.platform == "win32" and flag != "-p":
+                value = value.replace("\\", "/")
             words += [flag, str(value)]
-    return shlex.join(words)
+    words += chosen
+    if any(_QUOTES.search(word) for word in words):
+        said = f"對同一台主機、用同樣的連線選項執行 risu 的 {name}"
+        return f"{said}，加上 {' '.join(chosen)}" if chosen else said
+    text = " ".join(["risu", name, *(word if _PLAIN.fullmatch(word) else f"'{word}'" for word in words)])
+    if sys.platform == "win32" and "'" in text:
+        text += "\n在 cmd.exe 執行時，把單引號換成雙引號。"
+    return text
 
 
-def _command(args: argparse.Namespace, name: str) -> str:
-    """可以直接貼上的 risu 指令：同一組連線參數，args.engine 有值才帶上 --engine。"""
-    engine = f" --engine {args.engine}" if args.engine else ""
-    return f"risu {name} {_host_words(args)}{engine}"
-
-
-def _report_fact(
-    args: argparse.Namespace, fact: deploy.Busy | deploy.Missing | deploy.PortTaken | deploy.NoDeployment
-) -> None:
+def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
-    if isinstance(fact, deploy.PortTaken):
+    # status 的拒絕和其他指令一樣寫到 stderr。
+    on_stderr = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable)
+    stream = sys.stderr if isinstance(fact, on_stderr) else sys.stdout
+    if isinstance(fact, deploy.EngineNeeded):
+        report = refusal = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
+    elif isinstance(fact, deploy.OtherRunning):
+        engine = "basalt" if fact.family == "basalt" else "llama.cpp"
+        refusal = f"{_FAMILIES[fact.family]} 的服務正在這台主機上執行。先停止它：{_command(args, 'stop', engine)}"
+        report = refusal
+    elif isinstance(fact, deploy.PortTaken):
         refusal = f"Port {fact.port} 被別的程式占用，這台主機沒有顯示是哪個程式。"
         if fact.pid is not None:
             refusal = f"Port {fact.port} 被別的程式占用：{clean_value(fact.program)}（PID {fact.pid}）。"
         if fact.gateway:
-            refusal += f"\n這個部署的 Gateway 仍在執行，要停止它：{_command(args, 'stop')}"
+            refusal += f"\n這個部署的 Gateway 仍在執行，要停止它：{_command(args, 'stop', args.engine)}"
+        report = refusal
+    elif isinstance(fact, deploy.Unreadable):
+        refusal = (
+            f"讀不到已保存的設定：{fact.path}\n"
+            "剛改過它的話，改回原來的內容即可。\n"
+            "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次 --engine、模型與原本的選項。"
+            "那次 deploy 會先停止這種部署還在執行的舊引擎與 Gateway。"
+        )
         report = refusal
     elif isinstance(fact, deploy.NoDeployment):
         refusal = "尚未完成首次部署。請先執行 risu deploy。"
+        if fact.other or fact.leftover:
+            refusal = f"{_FAMILIES[fact.family]} 尚未完成首次部署。"
+        if fact.leftover:
+            engine = "basalt" if fact.family == "basalt" else "llama.cpp"
+            refusal += f"\n這種部署還有 RISU 啟動的服務在執行。停止它們：{_command(args, 'stop', engine)}"
         if fact.other:
             option = "--engine basalt。" if fact.family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
-            refusal = f"{_FAMILIES[fact.family]} 尚未完成首次部署。\n這台主機有另一種部署，要操作它請加 {option}"
+            refusal += f"\n這台主機有另一種部署，要操作它請加 {option}"
         report = refusal
     elif isinstance(fact, deploy.Missing):
         report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"
@@ -194,7 +226,7 @@ def _report_fact(
             report, refusal = f"操作進行中：{who.removeprefix('risu ')}", f"{who}正在這台主機上執行"
         report, refusal = f"{report}，{when}", f"{refusal}，{when}。"
     if command == "status":
-        print(report, flush=True)
+        print(report, file=stream, flush=True)
     else:
         print(f"{refusal}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
 
@@ -298,8 +330,8 @@ def _deploy(args: argparse.Namespace) -> int:
             )
         return EXIT_FAILED
     print(
-        f"\n完成。要顯示 API Key：{_command(args, 'key')}"
-        f"\n在自己的電腦使用：risu tunnel {_host_words(args)}"
+        f"\n完成。要顯示 API Key：{_command(args, 'key', args.engine)}"
+        f"\n在自己的電腦使用：{_command(args, 'tunnel')}"
         "\nBase URL 為 http://127.0.0.1:18081/v1"
     )
     return EXIT_OK
@@ -313,7 +345,7 @@ def _prepare(args: argparse.Namespace) -> int:
     if result.exit_status != 0:
         print(f"\nprepare 沒有完成（遠端腳本以 {result.exit_status} 結束）。", file=sys.stderr)
         return EXIT_FAILED
-    print(f"\n完成。接著執行：risu preflight {_host_words(args)} --engine {args.engine}")
+    print(f"\n完成。接著執行：{_command(args, 'preflight', args.engine)}")
     return EXIT_OK
 
 
@@ -323,7 +355,7 @@ def _action(args: argparse.Namespace) -> int:
     if result.exit_status != 0:
         return EXIT_FAILED
     if args.command == "restart":
-        print(f"\n要顯示 API Key：{_command(args, 'key')}")
+        print(f"\n要顯示 API Key：{_command(args, 'key', args.engine)}")
     return EXIT_OK
 
 
@@ -335,7 +367,7 @@ def _key(args: argparse.Namespace) -> int:
         if error.unreadable:
             print(f"讀不到 API Key 檔：{path}", file=sys.stderr)
         else:
-            print(f"API Key 檔不存在或內容不能用：{path}\n執行：{_command(args, 'restart')}", file=sys.stderr)
+            print(f"API Key 檔不存在或內容不能用：{path}\n執行：{_command(args, 'restart', args.engine)}", file=sys.stderr)
         return EXIT_FAILED
     sys.stderr.write(clean_text(result.stderr))
     if result.exit_status != 0:
@@ -377,12 +409,12 @@ _HANDLERS = {
 
 def _interrupted(args: argparse.Namespace, what: str) -> None:
     if args.command == "prepare":
-        source = " --from-source" if args.from_source else ""
-        follow = f"安裝可能沒有完成。請等一分鐘，再執行一次：{_command(args, 'prepare')}{source}"
+        source = ["--from-source"] if args.from_source else []
+        follow = f"安裝可能沒有完成。請等一分鐘，再執行一次：{_command(args, 'prepare', args.engine, *source)}"
     else:
-        if args.command in ("preflight", "tunnel"):
-            args.engine = None  # preflight 的 --engine 是要檢查的條件，不是主機上的部署。
-        follow = f"遠端的工作可能仍在進行；執行 {_command(args, 'status')} 查看。"
+        # preflight 的 --engine 是要檢查的條件，不是主機上的部署；tunnel 沒有這個選項。
+        engine = None if args.command in ("preflight", "tunnel") else args.engine
+        follow = f"遠端的工作可能仍在進行。查看進度：{_command(args, 'status', engine)}"
     print(f"\n{what}。{follow}", file=sys.stderr)
 
 

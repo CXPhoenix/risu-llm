@@ -29,6 +29,18 @@ def file_hashes(container: str, *left_out: str) -> str:
     return "\n".join(line for line in lines if line.split(maxsplit=1)[1] not in left_out)
 
 
+# RISU 自己的資料夾與兩個鎖檔：被拒絕的指令也可以建立它們。
+_RISU_OWN = ("/workspace/risu", "/workspace/risu/operation.lock", "/workspace/risu/stop.lock")
+
+
+def workspace_state(container: str) -> str:
+    """「沒有變更」比對的內容：file_hashes()，加上每個檔案與資料夾的權限。logs 與 RISU 自己的資料夾、鎖檔不算。"""
+    find = "find /workspace -name logs -prune -o -exec stat -c '%a %n' {} + | sort -k 2"
+    modes = in_host(container, "sh", "-c", find).decode().splitlines()
+    kept = [line for line in modes if line.split(maxsplit=1)[1] not in _RISU_OWN]
+    return "\n".join([file_hashes(container, *_RISU_OWN), *kept])
+
+
 def install(container: str, path: str, script: str) -> None:
     """在容器裡放一支 shell 腳本指令。"""
     write = 'cat > "$1" && chmod 755 "$1"'

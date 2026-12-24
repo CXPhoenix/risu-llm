@@ -10,6 +10,12 @@ risu_beside_prepare=''                     # stop 在 prepare 旁邊執行，ope
 risu_running=''   # status 看到的進行中操作屬於哪個家族
 risu_unlocked=''  # 鎖不能用而指令照常進行
 risu_record_file=''  # 這次操作的紀錄；空的表示結束時不寫
+risu_old_held=''   # 已經取得 v0.1.0 鎖的家族
+risu_had_state=''  # deploy 開始時自己的家族已經有部署
+risu_unknown=()    # 無法判斷的服務程序（PID → 類）；grep 不能執行時在 0
+# 兩個家族保存設定的位置。
+risu_config=/workspace/student-llm/config.json
+risu_env=/workspace/basalt-llm/risu.env
 
 # 回報另一個操作正在執行：操作、家族、開始時間，安裝系統套件時再加 packages；讀不出是哪一個時不帶值。
 risu_report_busy() {
@@ -58,11 +64,32 @@ risu_relay() {
     trap 'exit 143' TERM HUP INT
 }
 
+# 首次 deploy 到寫操作紀錄時才建立自己家族的 run 資料夾、取得它的舊鎖，在那之前被拒絕不建立部署的資料夾，也不改權限。
+# 判斷之後到這裡可能已經出現另一個部署：再看一次。另一個家族的在建立資料夾之前看，拒絕時才不留下它。
+# risu_refuse_other_running 在 settings.sh。
+risu_first_deploy() {
+    local app=/workspace/student-llm
+    [[ $risu_kind != basalt ]] || app=/workspace/basalt-llm
+    risu_refuse_other_running "$risu_kind"
+    (umask 077 && mkdir -p "$app/run") || exit 1
+    risu_old_locks "$risu_kind"
+    [[ -z $risu_had_state ]] || return 0
+    local rc=0
+    risu_has_state "$risu_kind" || rc=$?
+    (( rc != 2 )) || risu_refuse_unknown
+    if (( rc == 0 )); then
+        echo '這段時間這台主機出現了另一個部署，這次的 deploy 沒有執行。請再執行一次。' >&2
+        exit 1
+    fi
+}
+
 # 記下這次操作的開始：<之前的服務狀態：none、running、partly、stopped、unknown>。
 # 先寫暫存檔再改名，紀錄不會只有一半。寫不下時 stop 照常停止，其他操作停下。
 risu_record() {
     local file=/workspace/risu/$risu_kind-change
     [[ $risu_action != stop ]] || file=/workspace/risu/$risu_kind-stop
+    # 看的是這次有沒有取得舊鎖，不是 run 資料夾在不在：它可能在途中由別人建立。
+    [[ $risu_action != deploy || $risu_old_held == *"$risu_kind"* ]] || risu_first_deploy
     if (umask 077 && printf 'operation=%s\nstarted=%s\nearlier=%s\n' "$risu_action" "$risu_started" "$1" > "$file.tmp") &&
         mv -f "$file.tmp" "$file"; then
         risu_record_file=$file
@@ -121,8 +148,10 @@ risu_old_locks() {
     if [[ $1 == classic && -d /workspace/student-llm/run ]]; then
         risu_old_lock 4 classic /workspace/student-llm/run/setup.lock
         risu_old_lock 5 classic /workspace/student-llm/run/manager.lock
+        risu_old_held+=$1
     elif [[ $1 == basalt && -d /workspace/basalt-llm/run ]]; then
         risu_old_lock 6 basalt /workspace/basalt-llm/run/setup.lock
+        risu_old_held+=$1
     fi
 }
 
@@ -178,36 +207,65 @@ risu_look_stop() {
     exec 7<&-
 }
 
-# risu_has_state <家族>：有保存的設定、進行中的操作屬於它，或（只有 stop）有它的服務程序時回傳 0；
-# 無法判斷有沒有程序也算有。list_services 在 processes.sh，只有 stop 會走到。
-risu_has_state() {
-    local state=/workspace/student-llm/config.json
-    [[ $1 != basalt ]] || state=/workspace/basalt-llm/risu.env
-    [[ ! -s $state && $risu_running != "$1" ]] || return 0
-    [[ $risu_action == stop ]] || return 1
-    local -a MEMBERS=() UNKNOWN=()
-    list_services "$1"
-    (( ${#MEMBERS[@]} + ${#UNKNOWN[@]} ))
+# risu_saved <家族>：保存設定的位置上有東西時回傳 0；讀不讀得到由 settings.sh 判斷。
+risu_saved() {
+    local state=$risu_config
+    [[ $1 != basalt ]] || state=$risu_env
+    [[ -e $state || -L $state ]]
 }
 
-# stop 指定的家族沒有狀態：回報事實後結束；另一個家族有狀態時多一個值。
+# risu_services <家族>：0 有它的服務程序、1 沒有、2 無法判斷（原因記在 risu_unknown）。
+# list_services 在 processes.sh。
+risu_services() {
+    local pid
+    local -a MEMBERS=() UNKNOWN=()
+    list_services "$1"
+    (( ! ${#MEMBERS[@]} )) || return 0
+    (( ${#UNKNOWN[@]} )) || return 1
+    for pid in "${!UNKNOWN[@]}"; do risu_unknown[pid]=${UNKNOWN[pid]}; done
+    return 2
+}
+
+# risu_has_state <家族>：0 有、1 沒有、2 無法判斷；呼叫端要分開處理 2。
+# 保存的設定、屬於它的進行中操作、它的服務程序都算有。
+risu_has_state() {
+    ! risu_saved "$1" && [[ $risu_running != "$1" ]] || return 0
+    risu_services "$1"
+}
+
+# 不影響這次指令的那個家族無法判斷時說一聲，不當成沒有：risu_note_unknown <家族>。
+risu_note_unknown() {
+    local label='llama.cpp／vLLM'
+    [[ $1 != basalt ]] || label=Basalt
+    echo "無法判斷 $label 的服務是否正在執行。" >&2
+}
+
+# 無法判斷而不能往下走：說出原因後結束。
+risu_refuse_unknown() {
+    local pid
+    for pid in "${!risu_unknown[@]}"; do
+        if (( pid )); then say_unreadable "$pid"; else say_no_grep "${risu_unknown[0]}"; fi
+    done
+    exit 1
+}
+
+# 要操作的家族沒有 Deployment：回報事實後結束。
+# 另一個家族確定有狀態時多 other，這個家族還有服務程序時多 leftover；無法判斷有沒有時只說原因。
 risu_report_no_deployment() {
-    local other=basalt extra=''
+    local other=basalt extra='' rc=0
     [[ $1 != basalt ]] || other=classic
-    ! risu_has_state "$other" || extra=$'\tother'
+    risu_services "$1" || rc=$?
+    (( rc != 2 )) || risu_refuse_unknown
+    (( rc )) || extra=$'\tleftover'
+    rc=0
+    risu_has_state "$other" || rc=$?
+    case $rc in 0) extra=$'\tother'$extra ;; 2) risu_note_unknown "$other" ;; esac
     printf 'RISU-FACT\tno-deployment\t%s%s\n' "$1" "$extra"
     exit 1
 }
 
 # 家族確定後立刻記下這次的操作，給被拒絕的指令與 status 看。
 risu_family() {
-    local app=/workspace/student-llm state=config.json
-    [[ $1 != basalt ]] || { app=/workspace/basalt-llm; state=risu.env; }
-    # 其他的鎖都取得了，deploy 才建立自己家族的 run 資料夾並取得它的鎖；被拒絕時不留下空資料夾。
-    if [[ $risu_action == deploy && ! -d $app/run ]]; then
-        (umask 077 && mkdir -p "$app/run") || exit 1
-        risu_old_locks "$1"
-    fi
     case $risu_action in
         deploy|switch|restart|stop|prepare)
             risu_kind=$1
@@ -215,7 +273,7 @@ risu_family() {
             risu_note ;;
         status)
             # 這個家族的首次部署還在進行、沒有設定可以回報：只說明進行中的操作。
-            [[ $1 != "$risu_running" || -s $app/$state ]] || exit 0 ;;
+            [[ $1 != "$risu_running" ]] || risu_saved "$1" || exit 0 ;;
     esac
 }
 

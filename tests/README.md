@@ -126,7 +126,8 @@ if behaviour("health-error") is not None and self.path == "/health":
 
 - `probes.shows_no_key(output, *keys)`：`output` 裡沒有任何一把 Key 的連續 12 個字元（開頭的 `sk-risu-` 或 `sk-` 不算）；較短的 Key 看整把。
 - `probes.gateway_status()` 與 `probes.engine_status()`：帶或不帶 Key 向 Gateway 或引擎的 port 送 GET，回傳 HTTP status；Key 由 stdin 傳給容器裡的 `curl`。
-- `risu_cli.command_words()`：`risu` 訊息裡應該給出的指令。
+- `risu_cli.command_words()`：`risu` 訊息裡應該給出的指令，拆成字詞；`command_text()` 是它在訊息裡的寫法（引號規則）。
+- `probes.workspace_state()`：`/workspace` 底下每個檔案的雜湊，加上檔案與資料夾的權限；`logs` 與 RISU 自己的資料夾、鎖檔不算。被拒絕的指令前後各取一次來比對。
 - 含 Key 的文字與檔案一律由 stdin 傳進容器，不放在指令參數。
 
 ## 模型下載站替身

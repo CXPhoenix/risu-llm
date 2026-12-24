@@ -71,6 +71,20 @@ def test_a_first_deploy_in_progress_keeps_other_operations_out(new_host, client_
         code, out, err = risu("status", *host)
         assert code == 0, out + err
         assert_line_with_start_time(container, out, f"操作進行中：deploy（{_CLASSIC_LABEL}），開始時間 ", earliest)
+        # 指定家族時同樣只回報進行中的操作，不建議停止它。
+        code, out, err = risu("status", *host, "--engine", "llama.cpp")
+        assert code == 0 and "risu stop" not in out + err, out + err
+
+        # 另一個家族有保存的設定時，還沒有設定的首次部署仍算有部署。
+        lay_out = 'mkdir -p "${1%/*}" && printf "$2" > "$1"'
+        saved = "BASALT_HOME=/opt/basalt\\nMODEL=/models/local.basalt\\nNAME=class-llm\\nCTX=4096\\nPORT=18091\\nPRIVATE=18090\\n"
+        in_host(container, "sh", "-c", lay_out, "sh", "/workspace/basalt-llm/risu.env", saved)
+        code, out, err = risu("status", *host)
+        assert code == 1, out + err
+        assert_line_with_start_time(container, out, f"操作進行中：deploy（{_CLASSIC_LABEL}），開始時間 ", earliest)
+        assert "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。" in err.splitlines(), out + err
+        kept_out("key")
+        in_host(container, "rm", "/workspace/basalt-llm/risu.env")
 
         code, out, err = risu("preflight", *host)
         assert code == 0, out + err
@@ -624,10 +638,61 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     record = _record(container, "basalt-stop")
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == ("stop", "unknown", "failed"), record
 
-    # 主機沒有系統 python3 時，stop 照常完成並留下紀錄。
+    # 主機沒有系統 python3 時，status、key、restart 照常成功，stop 照常完成並留下紀錄。
     python = in_host(container, "sh", "-c", 'command -v python3').decode().strip()
     in_host(container, "mv", python, "/root/python3.away")
     try:
+        code, out, err = risu("status", *host)
+        assert code == 0, out + err
+        code, key, err = risu("key", *host)
+        assert code == 0 and key.strip(), err
+        # restart 記下模型檔現在的大小與修改時間。T-0010、T-0012 之後改經指令檢查。
+        in_host(container, "touch", "-d", "2001-02-03 04:05:06", "/models/local.basalt")
+        code, out, err = risu("restart", *host)
+        assert code == 0, out + err
+        size, mtime = in_host(container, "stat", "-L", "-c", "%s %Y", "/models/local.basalt").decode().split()
+        saved = in_host(container, "cat", "/workspace/basalt-llm/risu.env").decode().splitlines()
+        assert f"SIZE={size}" in saved and f"MTIME={mtime}" in saved, saved
+
+        # 再沒有 grep：無法判斷另一個家族的服務。只回答的指令照樣回答，要啟動服務的停下。
+        grep = in_host(container, "sh", "-c", 'command -v grep').decode().strip()
+        in_host(container, "mv", grep, "/root/grep.away")
+        try:
+            code, out, err = risu("key", *host)
+            assert (code, out) == (0, key), (out, err)
+            assert "無法判斷 llama.cpp／vLLM 的服務是否正在執行。" in err.splitlines(), err
+            running = services()
+            reason = "[ERROR] 不能執行 grep（exit 127），無法判斷服務是否仍在執行；紀錄已保留。"
+            for options in ([], ["--engine", "basalt"]):
+                code, out, err = risu("restart", *host, *options)
+                assert code == 1, (options, out, err)
+                assert reason in err.splitlines(), (options, out, err)
+                assert services() == running, options
+            # 沒有哪個家族確定有部署時說原因，不說沒有部署。
+            saved = "/workspace/basalt-llm/risu.env"
+            in_host(container, "mv", saved, "/root/risu.env")
+            try:
+                code, out, err = risu("status", *host)
+            finally:
+                in_host(container, "mv", "/root/risu.env", saved)
+            assert (code, out) == (1, ""), (out, err)
+            assert reason in err.splitlines(), err
+            assert "尚未完成首次部署" not in err, err
+        finally:
+            in_host(container, "mv", "/root/grep.away", grep)
+
+        # 一個家族只剩服務程序、另一個無法判斷時也是說原因。用只在找 llama.cpp／vLLM 的服務時失敗的 grep 造出這個情形。
+        broken = 'case "$*" in *RISU_SERVICE=classic*) exit 3 ;; esac\nexec /usr/bin/grep "$@"'
+        install(container, "/usr/local/bin/grep", broken)
+        in_host(container, "mv", saved, "/root/risu.env")
+        try:
+            code, out, err = risu("status", *host)
+        finally:
+            in_host(container, "mv", "/root/risu.env", saved)
+            in_host(container, "rm", "/usr/local/bin/grep")
+        assert (code, out) == (1, ""), (out, err)
+        assert "[ERROR] 不能執行 grep（exit 3），無法判斷服務是否仍在執行；紀錄已保留。" in err.splitlines(), err
+        assert "尚未完成首次部署" not in err, err
         code, out, err = risu("stop", *host)
     finally:
         in_host(container, "mv", "/root/python3.away", python)

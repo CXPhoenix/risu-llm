@@ -1,14 +1,20 @@
 """以子程序執行安裝後的 risu，對真正的 sshd 容器驗證輸出與 exit code。"""
 
 import hashlib
-import shlex
+import os
+import shutil
 import subprocess
+import sys
+import tempfile
 from importlib.resources import files
+from pathlib import Path
 
 import pytest
 
-from probes import hold_lock, in_host
-from risu_cli import command_words, risu, risu_without_a_reader, ssh_options
+from probes import hold_lock, in_host, workspace_state
+from risu_cli import (
+    command_text, command_words, environment_with_risu, risu, risu_without_a_reader, ssh_options,
+)
 
 
 def test_preflight_passes_on_a_host_that_meets_every_condition(host_b, client_key):
@@ -169,8 +175,8 @@ def test_vllm_deploy_reaches_the_script_which_reports_vllm_missing(fresh_host_b,
 def _assert_output_could_not_be_written(machine, client_key, code: int, err: str) -> None:
     """指令因為輸出寫不出去而中斷：和按下 Ctrl+C 一樣請 Operator 查看狀態，不說成連線的問題。"""
     assert code == 2, err
-    follow = shlex.join(["risu", *command_words(machine, client_key, "status")])
-    assert "無法寫出輸出，指令已中斷。" in err and f"執行 {follow} 查看。" in err, err
+    follow = command_text(["risu", *command_words(machine, client_key, "status")])
+    assert "無法寫出輸出，指令已中斷。" in err and f"查看進度：{follow}" in err, err
     for wrong in ("無法連到", "連線", "Traceback", "Exception ignored"):
         assert wrong not in err, err
 
@@ -235,3 +241,86 @@ def test_every_third_party_script_is_recorded_as_obtained_and_as_shipped():
     for name, hashes in third_party.items():
         shipped = remote.joinpath(name).read_bytes().replace(b"\r\n", b"\n")
         assert hashes == [_AS_OBTAINED[name], hashlib.sha256(shipped).hexdigest()], name
+
+
+def _paste(command: str, *, shell: str) -> tuple[int, str, list[str]]:
+    """在 shell 執行一行指令；回傳 exit status、stdout 與 stderr 的各行。"""
+    run = {
+        "powershell": ["powershell", "-NoProfile", "-Command", f"{command}; exit $LASTEXITCODE"],
+        "cmd": command,
+        "sh": ["sh", "-c", command],
+    }[shell]
+    done = subprocess.run(
+        run, shell=shell == "cmd", env=environment_with_risu(), stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=120,
+    )
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace").splitlines()
+
+
+def test_the_commands_in_messages_can_be_pasted_into_a_shell(fresh_host_b, client_key, tmp_path):
+    container = fresh_host_b.container
+    options = ssh_options(fresh_host_b, client_key)
+    windows = sys.platform == "win32"
+
+    # 空的主機。/workspace 先建好，才比對得出被拒絕的指令沒有留下別的東西。
+    in_host(container, "mkdir", "-p", "/workspace")
+    before = workspace_state(container)
+    for command, chosen in (
+        ("switch", ["--model-path", "/models/x.gguf"]), ("restart", []), ("verify", []), ("key", []),
+    ):
+        code, out, err = risu(command, *options, *chosen)
+        assert (code, out) == (1, ""), (command, out, err)
+        assert "尚未完成首次部署。請先執行 risu deploy。" in err.splitlines(), (command, err)
+    assert workspace_state(container) == before
+
+    # 有設定而沒有 Key 檔：key 的訊息給出 restart 指令。
+    write = 'mkdir -p "${1%/*}" && cat > "$1"'
+    saved = b'{"name": "class-llm", "path": "/models/local.gguf"}\n'
+    in_host(container, "sh", "-c", write, "sh", "/workspace/student-llm/config.json", input=saved)
+
+    # 第一種情形要只含安全字元的路徑；暫存資料夾不是的話另外建一個。
+    plain = command_text([tmp_path.as_posix()]) == tmp_path.as_posix()
+    with tempfile.TemporaryDirectory(dir=tmp_path if plain else os.environ.get("PUBLIC", "/tmp")) as folder:
+        base = Path(folder)
+        known_hosts = base / "known_hosts"
+        shutil.copy(fresh_host_b.known_hosts, known_hosts)
+
+        def key_with(folder_name: str) -> tuple[Path, list[str]]:
+            """以放在 folder_name 裡的私鑰執行 risu key；回傳私鑰路徑與訊息裡 Key 檔那一行之後的各行。"""
+            identity = base / folder_name / "client"
+            identity.parent.mkdir()
+            shutil.copy(client_key, identity)
+            code, out, err = risu(
+                "key", "root@127.0.0.1", "--port", str(fresh_host_b.port),
+                "--identity", str(identity), "--known-hosts", str(known_hosts),
+            )
+            assert (code, out) == (1, ""), err
+            first, *rest = err.splitlines()
+            assert first == "API Key 檔不存在或內容不能用：/workspace/student-llm/secrets/api-key.txt", err
+            return identity, rest
+
+        note = ["在 cmd.exe 執行時，把單引號換成雙引號。"] if windows else []
+        # (資料夾, 指令裡的值要不要引號)
+        for folder_name, quoted in (("plain", False), ("金鑰 資料夾", True), ("a,b", True)):
+            identity, rest = key_with(folder_name)
+            words = [
+                "risu", "restart", "root@127.0.0.1", "-p", str(fresh_host_b.port),
+                "-i", identity.as_posix(), "--known-hosts", known_hosts.as_posix(),
+            ]
+            expected = command_text(words)
+            assert ("'" in expected) == quoted, expected
+            assert rest == [f"執行：{expected}", *(note if quoted else [])], (folder_name, rest)
+
+            # 貼到 shell 換成 key 執行，得到一樣的訊息：連線選項都完整傳到。
+            pasted = expected.replace("risu restart", "risu key", 1)
+            runs = [("sh", pasted)]
+            if windows:
+                runs = [("powershell", pasted), ("cmd", pasted.replace("'", '"'))]
+            message = ["API Key 檔不存在或內容不能用：/workspace/student-llm/secrets/api-key.txt", *rest]
+            for shell, command in runs:
+                assert _paste(command, shell=shell) == (1, "", message), (folder_name, shell, command)
+
+        # 直引號與彎引號。
+        for folder_name in ("it's", "it\u2019s"):
+            _, rest = key_with(folder_name)
+            assert rest == ["執行：對同一台主機、用同樣的連線選項執行 risu 的 restart"], (folder_name, rest)
