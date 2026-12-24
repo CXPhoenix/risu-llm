@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from functools import partial
 
 from probes import (
-    end_foreign, events, gateway_status, in_host, install, listening_ports, loaded_model, pids_named, refused_unchanged, send_signal,
-    service_pids, start_foreign, wait_until_gone, workspace_state,
+    clear_behaviour, end_foreign, events, gateway_status, in_host, install, listening_ports, loaded_model, pids_named,
+    refused_unchanged, send_signal, service_pids, set_behaviour, start_foreign, wait_until_gone, workspace_state,
 )
 from risu_cli import command_text, command_words, risu, ssh_options
 from stand_ins import models
@@ -72,7 +72,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     # 主機自己匯出的同名變數不是這次要求的設定。
     machine = new_host(environment={
         "MODEL_NAME": "host-name", "CTX_SIZE": "4096", "PUBLIC_PORT": "19081",
-        "MODEL_SOURCE": "local", "LOCAL_MODEL_PATH": "/models/local.gguf",
+        "MODEL_SOURCE": "local", "LOCAL_MODEL_PATH": "/models/local.gguf", "PARALLEL": "5",
     })
     name, host = machine.container, ssh_options(machine, client_key)
     refused = partial(refused_unchanged, name, host)
@@ -87,7 +87,10 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     end_foreign(name, foreign)
     assert refused("deploy") == [_NO_MODEL]
     write("/workspace/basalt-llm/risu.env", "MODEL=/models/local.basalt\n")
-    assert refused("deploy") == [_NO_MODEL, "這台主機有另一種部署，要操作它請加 --engine basalt。"]
+    assert refused("deploy") == [
+        _NO_MODEL.replace("這台主機還沒有部署", "llama.cpp／vLLM 尚未完成首次部署"),
+        "這台主機有另一種部署，要操作它請加 --engine basalt。",
+    ]
     in_host(name, "rm", "/workspace/basalt-llm/risu.env")
 
     # 首次部署的預設由遠端腳本填。
@@ -175,6 +178,24 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     assert pids_named(name, "llama-server") == engine
     write(_CONFIG, kept)
 
+    # 不必重啟引擎的 deploy 沒通過驗證，保存的模型檔又不完好：引擎照常服務，不停也不重啟。
+    weights, away = "/models/local.gguf", "/root/local.gguf.away"
+
+    def fails_and_keeps_the_engine() -> None:
+        engine = pids_named(name, "llama-server")
+        code, out, err = risu("deploy", *host)
+        assert (code, pids_named(name, "llama-server")) == (1, engine) and engine, out + err
+        assert "服務恢復失敗" not in out + err and pids_named(name, "caddy*"), out + err
+
+    set_behaviour(name, "reply-text", "x")
+    in_host(name, "mv", weights, away)
+    fails_and_keeps_the_engine()
+    in_host(name, "mv", away, weights)
+    in_host(name, "touch", "-d", "2001-02-03 04:05:06", weights)
+    fails_and_keeps_the_engine()
+    clear_behaviour(name, "reply-text")
+    run("deploy")
+
     # 設定相同的 deploy 沿用保存的模型：main 已經移到新版也不查下載站，引擎不換。
     downloaded = ("--repo", "risu-test/llama", "--file", "model.gguf")
     older = ("--revision", models.OLDER)
@@ -185,6 +206,15 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
         run("deploy", *downloaded, *revision)
         assert pids_named(name, "llama-server") == engine
     assert len(events(name, "hub")) == asked
+    # 保存時去掉的前後空白，比對時也去掉。
+    run("deploy", "--repo", "risu-test/llama ", "--file", " model.gguf")
+
+    # 不同的 revision、用路徑指同一個檔，都是不同的模型。
+    saved_download = f"  模型：已保存 {' '.join(downloaded)} --revision {models.OLDER}；這次要求 "
+    newer = (*downloaded, "--revision", "main")
+    differs(newer, [saved_download + " ".join(newer)], newer)
+    by_path = ("--model-path", loaded_model(name, "llama.cpp", key)[1])
+    differs(by_path, [saved_download + " ".join(by_path)], by_path)
 
     # 主機的環境檔指向另一個 llama-server：仍用保存的那一個。
     server, env_file = "/usr/local/bin/llama-server", "/workspace/llama-cpp-env.sh"
@@ -201,8 +231,8 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     run("deploy")
     assert pids_named(name, "llama-server") == engine
     run("stop")
-    unusable = "這次要求的設定和已保存的相同，但啟動推論引擎需要的檔案已經變了或不在。"
-    changed = "已保存的模型檔在載入之後換過。"
+    unusable = "這次要求的設定和已保存的相同，但要啟動推論引擎，而它需要的檔案和載入時不同，或不在。"
+    changed = "已保存的模型檔，大小或修改時間和載入時不同。"
     reload = switch_line(*downloaded, *older).replace("執行這個變更", "重新載入模型")
     # 這個拒絕寫下操作紀錄；紀錄以外的都不變。
     recorded = partial(refused, left_out=("/workspace/risu/classic-change",))
@@ -225,13 +255,13 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
         (line,) = [line for line in err.splitlines() if message in line]
         return line
 
-    # 引擎在執行、Key 檔改過要重啟，保存的模型檔卻換過。
+    # 引擎在執行、Key 檔改過要重啟，保存的模型檔卻換過：在停止任何服務之前拒絕。
     run("restart")
     in_host(name, "touch", "-d", "2002-03-04 05:06:07", weights)
     usable = in_host(name, "cat", _KEY).decode()
     write(_KEY, "Class_room-2026\n")
-    line = stops_nothing("服務沒有停止")
-    assert "risu stop" in line and "risu switch" in line, line
+    stop_llama = command_text(["risu", *command_words(machine, client_key, "stop", "--engine", "llama.cpp")])
+    assert recorded("deploy") == [unusable, changed, f"先停止服務：{stop_llama}", reload]
     write(_KEY, usable)
 
     # 只剩 Gateway：啟動引擎之前，保存的執行檔要通過和首次部署相同的檢查，別處的 llama-server 不能代替它。
@@ -271,8 +301,10 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     _follow(words)
     assert kept_settings() == ["course", 8192, 3, "main", models.NEWER]
     engine = pids_named(name, "llama-server")
-    run("deploy", *downloaded, "--revision", "main")
-    assert pids_named(name, "llama-server") == engine
+    # 保存的名稱與保存的 commit 都算相同。
+    for revision in ("main", models.NEWER):
+        run("deploy", *downloaded, "--revision", revision)
+        assert pids_named(name, "llama-server") == engine
     assert "部署完成；Model：other；" in run("switch", *downloaded, "--name", "other")
 
     # 換引擎：沒給模型時沒有指令；給了模型時印出的指令照貼可完成，之後同樣的 deploy 算相同。
@@ -299,7 +331,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     assert lines[:-1] == [
         _DIFFERS,
         f"  模型：已保存 {same_path}；這次要求 {same_path}",
-        "已保存的模型檔在載入之後換過。switch 會載入這個路徑現在的檔案。",
+        "已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。",
         f"先停止服務：{stop}",
     ]
     assert lines[-1].startswith("執行這個變更："), lines
@@ -318,10 +350,19 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     stop_and_switch = partial(_stop_and_switch, refused, ("--model-path", link), moved_to)
 
     in_host(name, "touch", "-d", "2001-02-03 04:05:06", first)
-    stop_and_switch("已保存的模型檔在載入之後換過。switch 會載入這個路徑現在的檔案。")
-    in_host(name, "ln", "-sfn", second, link)
-    stop_and_switch("已保存的模型路徑現在通到別的位置，或已經不見。switch 會載入這個路徑現在的檔案。")
+    stop_and_switch("已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。")
+    # 連結改指新檔、舊檔刪掉：讀得到，通到的位置不同。
+    in_host(name, "sh", "-c", 'ln -sfn "$1" "$2" && rm "$3"', "sh", second, link, first)
+    stop_and_switch("已保存的模型路徑現在通到別的位置。switch 會載入這個路徑現在的檔案。")
     assert loaded_model(name, "llama.cpp", key) == ("other", second)
+
+    # 連結刪掉、目標還在：從保存的路徑讀不到。
+    in_host(name, "rm", link)
+    assert refused("deploy", "--model-path", link)[:3] == [
+        _DIFFERS, moved_to, "從已保存的路徑讀不到模型檔。請先讓檔案恢復，再執行一次同樣的指令，照那時的說明做。",
+    ]
+    in_host(name, "ln", "-s", second, link)
+    run("deploy", "--model-path", link)
 
     # 被拒絕的 deploy 不動正在執行的服務，包括換過設定的 Gateway。
     (gateway,) = pids_named(name, "caddy*")
@@ -378,6 +419,10 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
             in_host(name, "mv", "/root/python3.away", python)
 
     local = ("--model-path", "/models/local.basalt")
+    # 沒給模型而 port 被占住：先說 port。
+    foreign = start_foreign(name, 18080)
+    assert refused("deploy", *engine) == [f"Port 18080 被別的程式占用：python3（PID {foreign}）。"]
+    end_foreign(name, foreign)
     with without_python():
         assert refused("deploy", *engine) == [_NO_MODEL]
     run("deploy", *engine, *local)
@@ -391,6 +436,13 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
             (*engine, "--name", "course"), ["  名稱：已保存 class-llm；這次要求 course"], (*local, "--name", "course")
         )
         differs((*engine, *context), [context_differs], (*local, *context))
+
+    # Key 檔同時不能用時，說的是設定不同。
+    key_file = f"{_BASALT_APP}/secrets/api-key.txt"
+    usable = in_host(name, "cat", key_file)
+    write(key_file, "two\nlines\n")
+    differs((*engine, *context), [context_differs], (*local, *context))
+    write(key_file, usable.decode())
 
     other = ("--model-path", "/models/other.basalt")
     in_host(name, "cp", "/models/local.basalt", "/models/other.basalt")
@@ -417,11 +469,13 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
         "要執行這個變更，請對同一台主機、用同樣的連線選項執行 risu switch，加上這次 deploy 的選項。",
     ]
 
-    # 含這次的 Hugging Face token 時也一樣遮蔽。
-    token = "hf_madeup_operator"
-    named = (*engine, *repository, "--name", f"at-{token}")
-    code, out, err = risu("deploy", *host, *named, env={"HF_TOKEN": token})
-    assert (code, "這次要求 at-[REDACTED]" in err, token in out + err) == (1, True, False), out + err
+    # 引擎結束、只剩 Gateway 時同樣拒絕，Gateway 不動。
+    (engine_pid,) = pids_named(name, "basalt")
+    send_signal(name, engine_pid, "KILL")
+    wait_until_gone(name, engine_pid)
+    assert pids_named(name, "caddy*")
+    with without_python():
+        differs((*engine, *context), [context_differs], (*local, *context))
 
     # 服務停止時同樣拒絕。
     run("stop", *engine)
@@ -429,6 +483,21 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
         differs((*engine, *context), [context_differs], (*local, *context))
     # --parallel 對 Basalt 不算差異。
     run("deploy", *engine, "--parallel", "4")
+
+    # 主機上的模型檔搬走再連回來：讀得到，通到的位置不同。檔案不在：讀不到。
+    weights = "/models/local.basalt"
+    stop = command_text(["risu", *command_words(machine, client_key, "stop", *engine)])
+    unusable = "這次要求的設定和已保存的相同，但要啟動推論引擎，而它需要的檔案和載入時不同，或不在。"
+    reload = [f"先停止服務：{stop}", switch_line(*local).replace("執行這個變更", "重新載入模型")]
+    recorded = partial(refused, left_out=("/workspace/risu/basalt-change",))
+    in_host(name, "sh", "-c", 'mv "$1" /root/moved.basalt && ln -s /root/moved.basalt "$1"', "sh", weights)
+    assert recorded("deploy", *engine) == [
+        unusable, "已保存的模型路徑現在通到別的位置。switch 會載入這個路徑現在的檔案。", *reload,
+    ]
+    in_host(name, "rm", weights)
+    assert recorded("deploy", *engine)[:2] == [unusable, "從已保存的路徑讀不到模型檔。請先讓檔案恢復，再執行一次同樣的指令，照那時的說明做。"]
+    in_host(name, "mv", "/root/moved.basalt", weights)
+    run("deploy", *engine)
 
     # 本機模型檔換過、連結改指別處：先停止再 switch，兩個指令照貼可完成。
     link, first, second = "/models/link.basalt", "/models/first.basalt", "/models/second.basalt"
@@ -442,9 +511,9 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
     in_host(name, "touch", "-d", "2001-02-03 04:05:06", first)
     with without_python():
         refused("deploy", *linked)
-    stop_and_switch("已保存的模型檔在載入之後換過。switch 會載入這個路徑現在的檔案。")
+    stop_and_switch("已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。")
     in_host(name, "ln", "-sfn", second, link)
-    stop_and_switch("已保存的模型路徑現在通到別的位置，或已經不見。switch 會載入這個路徑現在的檔案。")
+    stop_and_switch("已保存的模型路徑現在通到別的位置。switch 會載入這個路徑現在的檔案。")
     assert [saved()[item] for item in ("MODEL", "LOCATION")] == [link, second]
 
     # 連結的目標名稱有換行：保存的位置是一行，同樣的 deploy 仍算相同。
@@ -479,6 +548,10 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
         assert saved()["SOURCE"] == "huggingface"
     assert len(events(name, "hub")) == asked
 
+    newer = (*downloaded, "--revision", "main")
+    saved_download = f"  模型：已保存 {' '.join(downloaded)} --revision {models.OLDER}；這次要求 "
+    differs((*engine, *newer), [saved_download + " ".join(newer)], newer)
+
     # 印出的指令照貼：仍是舊版，沒有改的項目與保存的 revision 不變。同一個倉庫與檔案沒給 revision 時也一樣。
     printed_switch = partial(_printed_switch, refused)
     _follow(printed_switch(*engine, "--context", "8192"))
@@ -493,7 +566,9 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
     assert words[words.index("--revision") + 1] == models.NEWER, words
     _follow(words)
     assert kept_settings() == ["course", "4096", "main", models.NEWER]
-    run("deploy", *engine, *downloaded, "--revision", "main")
+    # 保存的名稱與保存的 commit 都算相同。
+    for revision in ("main", models.NEWER):
+        run("deploy", *engine, *downloaded, "--revision", revision)
     assert "模型名稱：other" in run("switch", *engine, *downloaded, "--name", "other")
 
     # 來源不同就是不同的模型，即使路徑通到保存的那個檔。
@@ -505,13 +580,13 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
         by_path,
     )
 
-    # v0.1.0 的紀錄沒有來源：路徑通到保存的模型，或推導出的倉庫與檔案相同，都算相同。
+    # v0.1.0 的紀錄沒有來源與位置：路徑通到保存的模型就算相同，並說沒有比較哪些。
     record = in_host(name, "cat", _BASALT_SETTINGS).decode()
-    six = "".join(record.splitlines(keepends=True)[:6])
-    for model in (by_path, downloaded):
-        write(_BASALT_SETTINGS, six)
-        run("deploy", *engine, *model)
-        assert saved()["MODEL"] == weights
+    write(_BASALT_SETTINGS, "".join(record.splitlines(keepends=True)[:6]))
+    code, out, err = risu("deploy", *host, *engine, *by_path)
+    assert code == 0, out + err
+    assert "已保存的設定沒有記錄模型檔的位置、大小與時間，沒有比較這一項。" in err.splitlines(), err
+    assert saved()["MODEL"] == weights
 
     # 下載的模型檔搬到別處、原來的路徑連過去，之後又搬回來：檢查的是要載入的那個檔，都算相同。
     run("switch", *engine, *downloaded, *older)
@@ -522,7 +597,7 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
 
     # 設定相同但保存的模型檔換過、或執行檔不在：寫下操作紀錄後拒絕，服務不停，指出 stop 與 switch。
     stop = command_text(["risu", *command_words(machine, client_key, "stop", *engine)])
-    unusable = "這次要求的設定和已保存的相同，但啟動推論引擎需要的檔案已經變了或不在。"
+    unusable = "這次要求的設定和已保存的相同，但要啟動推論引擎，而它需要的檔案和載入時不同，或不在。"
     reload = [f"先停止服務：{stop}", switch_line(*downloaded, *older).replace("執行這個變更", "重新載入模型")]
     recorded = partial(refused, left_out=("/workspace/risu/basalt-change",))
 
@@ -533,7 +608,7 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
 
     in_host(name, "touch", "-r", weights, "/root/loaded-at")
     in_host(name, "touch", "-d", "2001-02-03 04:05:06", weights)
-    assert_refused("已保存的模型檔在載入之後換過。")
+    assert_refused("已保存的模型檔，大小或修改時間和載入時不同。")
     in_host(name, "touch", "-r", "/root/loaded-at", weights)
     program = "/opt/basalt/bin/basalt"
     in_host(name, "mv", program, "/root/basalt.away")

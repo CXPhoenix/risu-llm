@@ -52,16 +52,8 @@ CUDART_SHA256=c8bac87371713312b3eef65b616c87356c718bbb218e8287b220d942b5c91782
 CADDY_VERSION=2.11.9
 CADDY_SHA256_AMD64=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
 
-# token 的整理：移除所有 CR 與 LF，再去頭尾空白。
-trimmed() {
-  local v="${1//$'\r'/}"
-  v="${v//$'\n'/}"
-  v="${v#"${v%%[![:space:]]*}"}"
-  printf '%s' "${v%"${v##*[![:space:]]}"}"
-}
 API_KEY=''
-HUB_TOKEN="$(trimmed "${HF_TOKEN:-}")"
-[[ -n "$HUB_TOKEN" ]] || HUB_TOKEN="$(trimmed "${HUGGING_FACE_HUB_TOKEN:-}")"
+HUB_TOKEN=''
 # 把 API Key、token 與 RISU 產生的 Key 格式換成 [REDACTED]；控制字元由 CLI 清理。
 hide_keys() {
   local line
@@ -260,15 +252,11 @@ file_state() {
 
 # 保存的模型與執行檔現在的狀態，不改任何東西。MODEL_STATE 依序第一個符合的：missing、moved、changed、intact。
 saved_states() {
-  local location now file="$S_MODEL"
-  now="$(resolved "$S_MODEL" 2>/dev/null)" || now=''
-  location="${S_LOCATION:-$now}"
-  # shortcut: 目標名稱含換行的連結改指別處時，原本的位置打不開而回報 missing；紀錄改成能存換行時修正。
-  # 下載的模型沒有當初要求的路徑：只看要載入的那個檔。
-  [[ "$S_SOURCE" != local || "$now" == "$location" ]] || file="$location"
-  file_state "$file"
+  file_state "$S_MODEL"
   MODEL_STATE=$FILE_STATE
-  [[ "$MODEL_STATE" == missing || "$file" == "$S_MODEL" ]] || MODEL_STATE=moved
+  # moved 只用在主機上的模型，而且要有記錄的位置；下載的模型只看要載入的那個檔。
+  [[ "$MODEL_STATE" == missing || "$S_SOURCE" != local || -z "$S_LOCATION" ]] \
+    || [[ "$(resolved "$S_MODEL" 2>/dev/null)" == "$S_LOCATION" ]] || MODEL_STATE=moved
   EXECUTABLE_STATE=missing
   [[ ! -f "$S_HOME/bin/basalt" || ! -x "$S_HOME/bin/basalt" || ! -f "$S_HOME/pyproject.toml" ]] \
     || EXECUTABLE_STATE=intact
@@ -337,7 +325,9 @@ compare_saved() {
       # 來源不是記錄的（推導的）時，路徑通到保存的模型就算相同。
       if [[ "$S_SOURCE" == local || -n "$S_GUESSED" ]] && same_path "${LOCAL_MODEL_PATH:-}"; then
         same=1
-        [[ -n "$S_SIZE" && -n "$S_MTIME" ]] || say '已保存的設定沒有記錄模型檔的大小與時間，沒有比較這一項。'
+        local unrecorded=大小與時間
+        [[ -n "$S_LOCATION" ]] || unrecorded=位置、大小與時間
+        [[ -n "$S_SIZE" && -n "$S_MTIME" ]] || say "已保存的設定沒有記錄模型檔的$unrecorded，沒有比較這一項。"
       fi ;;
     *) fail 'MODEL_SOURCE 只接受 local 或 huggingface。' ;;
   esac
@@ -498,6 +488,14 @@ if [[ ! -x "$CADDY" ]]; then
   rm -f "$APP/cache/caddy" "$APP/cache/$archive"
 fi
 
+# token 的整理：移除所有 CR 與 LF，再去頭尾空白。
+trimmed() {
+  local v="${1//$'\r'/}"
+  v="${v//$'\n'/}"
+  v="${v#"${v%%[![:space:]]*}"}"
+  printf '%s' "${v%"${v##*[![:space:]]}"}"
+}
+
 # 在 uv 的工具環境裡執行：token 從 stdin 讀，放進自己的環境，再換成 hf。uv 本身拿不到 token。
 HUB_LAUNCHER='import os, sys
 os.environ["HF_TOKEN"] = sys.stdin.read()
@@ -528,6 +526,8 @@ if [[ "$ACTION" != restart && -z "$REUSED" ]]; then
       [[ -n "$wanted" || "$S_SOURCE" != huggingface || "$MODEL_REPO" != "$S_REPO" || "$MODEL_FILE" != "$S_FILE" ]] \
         || wanted=$S_REVISION
       wanted="${wanted:-main}"
+      HUB_TOKEN="$(trimmed "${HF_TOKEN:-}")"
+      [[ -n "$HUB_TOKEN" ]] || HUB_TOKEN="$(trimmed "${HUGGING_FACE_HUB_TOKEN:-}")"
       say "下載／檢查：$MODEL_REPO / $MODEL_FILE"
       [[ ! "$HUB_TOKEN" =~ [[:space:][:cntrl:]] ]] || fail 'Hugging Face token 含有空白或控制字元，請重新設定。'
       if [[ -z "$HUB_TOKEN" ]]; then

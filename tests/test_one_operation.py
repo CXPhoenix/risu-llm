@@ -646,7 +646,7 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
         assert code == 0, out + err
         code, key, err = risu("key", *host)
         assert code == 0 and key.strip(), err
-        # restart 記下模型檔現在的大小與修改時間。T-0010、T-0012 之後改經指令檢查。
+        # restart 記下模型檔現在的大小與修改時間。T-0012 之後改經指令檢查。
         in_host(container, "touch", "-d", "2001-02-03 04:05:06", "/models/local.basalt")
         code, out, err = risu("restart", *host)
         assert code == 0, out + err

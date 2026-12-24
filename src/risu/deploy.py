@@ -109,6 +109,14 @@ def model_settings(
     腳本會沿用 Remote Host 上既有的設定。
     """
     _stack(engine)
+    # 貼上的 token 常帶空白或換行；移除 CR、LF 與頭尾空白之後是空的就當作沒有給。
+    token = (hf_token or "").replace("\r", "").replace("\n", "").strip()
+    # 貼錯欄位的 token 會被保存與顯示：連線之前拒絕。太短的值不比，一般的值也會剛好含有它。
+    for value, option in (
+        (model_path, "--model-path"), (repo, "--repo"), (file, "--file"), (revision, "--revision"), (name, "--name"),
+    ):
+        if value and len(token) >= 8 and token in value:
+            raise ValueError(f"{option} 的值看起來含有 Hugging Face token")
     needs_file = engine != "vllm"
     if model_path and (repo or file):
         raise ValueError("--model-path 與 --repo/--file 只能擇一")
@@ -140,8 +148,6 @@ def model_settings(
             settings["MODEL_FILE"] = file
         if revision:
             settings["HF_REVISION"] = revision
-        # 貼上的 token 常帶空白或換行；移除 CR、LF 與頭尾空白之後是空的就當作沒有給。
-        token = (hf_token or "").replace("\r", "").replace("\n", "").strip()
         if token:
             settings["HF_TOKEN"] = token
     if name:

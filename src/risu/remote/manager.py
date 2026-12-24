@@ -562,17 +562,18 @@ def recorded_files(conf):
 
 
 def model_state(conf):
-    """保存的模型現在的狀態，依序第一個符合的：missing（不在或讀不到）、moved（當初要求的路徑通到別的位置或不見了）、
+    """保存的模型現在的狀態，依序第一個符合的：missing（要載入的路徑讀不到）、moved（主機上的模型通到的位置和記錄的不同）、
     changed（和記錄的大小或時間不同）、intact。"""
-    state = files_state(conf)
     entered = conf.get('local_model_path') or conf.get('vault_model_path')  # 下載的模型沒有
-    if state != 'missing' and entered:
+    if entered:
         try:
-            if str(Path(entered).resolve(strict=True)) != conf['path']:
-                return 'moved'
+            location = str(Path(entered).resolve(strict=True))
         except (OSError, RuntimeError):
-            return 'moved'
-    return state
+            return 'missing'
+        if location != conf['path']:
+            # 記錄的大小與時間屬於原來的路徑，這裡只看新位置讀不讀得到。
+            return 'missing' if files_state({**conf, 'path': location}) == 'missing' else 'moved'
+    return files_state(conf)
 
 
 def files_state(conf):
@@ -624,7 +625,9 @@ def model_difference(conf):
     source = os.environ['MODEL_SOURCE']
     downloaded = conf.get('model_source', 'huggingface') == 'huggingface'
     if source == 'huggingface':
-        repo, file = os.getenv('MODEL_REPO'), os.getenv('MODEL_FILE')
+        # 和保存時（required）一樣去掉前後空白。
+        # vLLM 沒有檔名：保存的是沒有這一項。
+        repo, file = os.getenv('MODEL_REPO', '').strip(), os.getenv('MODEL_FILE', '').strip() or None
         revision = os.getenv('HF_REVISION', '').strip()
         requested = model_options(repo, file, revision)
         same = (downloaded and (conf.get('repo'), conf.get('file')) == (repo, file)
@@ -670,7 +673,7 @@ def compare(conf, running):
         if not wanted:
             continue
         if item not in conf:
-            say(f"已保存的設定沒有記錄 {'名稱' if item == 'name' else item}，沒有比較這一項。")
+            say(f'已保存的設定沒有記錄 {item}，沒有比較這一項。')
         elif str(conf[item]) != wanted:
             differences.append((item, conf[item], wanted))
     if differences:
@@ -678,9 +681,10 @@ def compare(conf, running):
 
 
 def check_saved(conf, running):
-    """設定相同的 deploy：引擎沒在執行（deploy 會啟動它）而保存的模型或執行檔不能用時拒絕。"""
+    """設定相同的 deploy：要啟動引擎（沒在執行，或 Key 改過）而保存的模型或執行檔不能用時拒絕。"""
     if ((model_state(conf), executable_state(conf)) != ('intact', 'intact')
-            and not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')):
+            and (not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')
+                 or ENGINE_KEY.exists() and ENGINE_KEY.read_text().strip() != usable_key())):
         refuse_different(conf, [], running)
 
 
@@ -1389,8 +1393,9 @@ def start_gateway(conf, audit=True):
         nginx_audit(require_running=True)
 
 
-def restore_state(old, rows, was_llama, was_gateway, snapshots):
-    stop_services()
+def restore_state(old, rows, was_llama, was_gateway, snapshots, engine=True):
+    """engine 為假時不停引擎，也不重新驗證它。"""
+    stop_services(engine)
     for path, content in snapshots.items():
         if content is None:
             path.unlink(missing_ok=True)
@@ -1405,7 +1410,7 @@ def restore_state(old, rows, was_llama, was_gateway, snapshots):
     if was_gateway:
         # Legacy binary/config paths remain available for an explicit rollback.
         start_gateway(old, audit=False)
-    if was_llama and was_gateway:
+    if engine and was_llama and was_gateway:
         verify(old, rows)
 
 
@@ -1687,9 +1692,6 @@ def main(action, value=None):
     )
     # 照保存的設定（重新）啟動引擎之前，在停止任何服務之前確認它起得來。
     if reused and (restart_backend or not was_llama):
-        if (model_state(old), executable_state(old)) != ('intact', 'intact'):
-            raise RuntimeError('要重新啟動推論引擎，但已保存的模型檔或推論引擎程式已經變了或不在。服務沒有停止。'
-                               '請先在自己的電腦執行 risu stop，再執行 risu switch 重新載入模型。')
         # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
         if engine == 'vllm':
             check_vllm(target['binary'], target)
@@ -1708,7 +1710,10 @@ def main(action, value=None):
     except BaseException:
         say('新設定未通過，嘗試恢復原設定與服務狀態……' if old else '部署沒有完成，正在停止服務……')
         try:
-            restore_state(old, rows, was_llama, was_gateway, snapshots)
+            # 這次沒有動過的引擎，保存的檔案不完好時停了就啟動不回來：不停它。
+            stop_engine = (restart_backend or not was_llama
+                           or (model_state(old), executable_state(old)) == ('intact', 'intact'))
+            restore_state(old, rows, was_llama, was_gateway, snapshots, stop_engine)
             if not old:
                 say('部署沒有完成；這種部署現在沒有服務在執行。')
             elif was_llama:

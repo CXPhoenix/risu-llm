@@ -96,7 +96,7 @@ def _parser() -> argparse.ArgumentParser:
         help="改成從原始碼建置（需要主機已有 nvcc，約十幾分鐘）；預設下載官方預先編譯版",
     )
 
-    for name, text in (("deploy", "部署模型並啟動服務"), ("switch", "更換已部署的模型")):
+    for name, text in (("deploy", "部署模型並啟動服務"), ("switch", "更換模型或設定（一定要指定模型）")):
         sub = commands.add_parser(name, help=text)
         _add_host_options(sub)
         sub.add_argument(
@@ -113,7 +113,7 @@ def _parser() -> argparse.ArgumentParser:
         )
         sub.add_argument("--name", help="API 的模型名稱（首次部署預設 class-llm，之後沿用已保存的）")
         sub.add_argument("--context", type=int, help="總 context tokens（首次部署預設 8192，之後沿用已保存的）")
-        sub.add_argument("--parallel", type=int, help="平行推論槽位（首次部署預設 2，之後沿用已保存的）")
+        sub.add_argument("--parallel", type=int, help="平行推論槽位（首次部署預設 2，之後沿用已保存的；basalt 不用）")
 
     for name, text in (
         ("status", "顯示服務狀態"),
@@ -213,17 +213,21 @@ def _reload_steps(
     host 是主機給的已保存模型；same_path 表示指令用的是已保存的那個路徑。
     """
     lines = []
-    if model == "missing":
-        lines.append(
-            "現在讀不到已保存的模型檔。這次沒有變更任何東西，也沒有停止服務。\n"
-            "請先讓檔案恢復，再執行一次同樣的 deploy。在那之前停止服務，就啟動不回來。\n"
-            "下面的指令等檔案恢復之後才執行。"
-            if same_path else "讀不到已保存的模型檔。"
-        )
+    # 指令要用的正是讀不到的那個檔：檔案恢復之前不能照做。
+    restore_first = model == "missing" and same_path
+    if restore_first:
+        lines.append("從已保存的路徑讀不到模型檔。請先讓檔案恢復，再執行一次同樣的指令，照那時的說明做。")
+        if running:
+            lines.append("檔案恢復之前不要停止服務，否則啟動不回來。")
+        lines.append("檔案找不回來時，用 risu switch 重新指定模型（--model-path 或 --repo）。")
+    elif model == "missing":
+        lines.append("讀不到已保存的模型檔，switch 會重新下載它。" if host else "讀不到已保存的模型檔。")
+        if running:
+            lines.append("停止服務之後，要等 switch 完成才有服務，原本的模型啟動不回來。")
     elif model != "intact":
         said = {
-            "changed": "已保存的模型檔在載入之後換過。",
-            "moved": "已保存的模型路徑現在通到別的位置，或已經不見。",
+            "changed": "已保存的模型檔，大小或修改時間和載入時不同。",
+            "moved": "已保存的模型路徑現在通到別的位置。",
         }[model]
         lines.append(said + ("switch 會載入這個路徑現在的檔案。" if same_path else ""))
     if executable == "missing":
@@ -231,7 +235,10 @@ def _reload_steps(
         if engine != "basalt":
             lines.append(f"沒有安裝的話先執行：{_command(args, 'prepare', engine)}")
     if running and (model, executable) != ("intact", "intact"):
-        lines.append(f"先停止服務：{_command(args, 'stop', engine)}")
+        stop = "檔案恢復後仍說模型檔變了時，才停止服務" if restore_first else "先停止服務"
+        lines.append(f"{stop}：{_command(args, 'stop', engine)}")
+    if restore_first:
+        verb = f"檔案恢復後，{verb}"
     lines.append(f"{verb}：{_switch_command(args, engine, options, host=host)}")
     return lines
 
@@ -240,7 +247,7 @@ def _different(
     args: argparse.Namespace, fact: deploy.Different, differences: list[deploy.Difference]
 ) -> str:
     """這次要求的和已保存的對不上時的說明，最後是讓變更生效的 switch 指令。"""
-    lines = ["這次要求的設定和已保存的相同，但啟動推論引擎需要的檔案已經變了或不在。"]
+    lines = ["這次要求的設定和已保存的相同，但要啟動推論引擎，而它需要的檔案和載入時不同，或不在。"]
     if differences:
         lines = ["這次要求的設定和已保存的不同："]
     lines += [
@@ -280,12 +287,13 @@ def _report_fact(
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
     # status 的拒絕和其他指令一樣寫到 stderr。
-    on_stderr = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable, deploy.NoModel, deploy.Different)
+    on_stderr = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable)
     stream = sys.stderr if isinstance(fact, on_stderr) else sys.stdout
     if isinstance(fact, deploy.EngineNeeded):
         report = refusal = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
     elif isinstance(fact, deploy.NoModel):
-        refusal = "這台主機還沒有部署，首次 deploy 要指定模型：--model-path，或 --repo（llama.cpp 與 basalt 另加 --file）。"
+        first = f"{_FAMILIES[fact.family]} 尚未完成首次部署" if fact.other else "這台主機還沒有部署"
+        refusal = f"{first}，首次 deploy 要指定模型：--model-path，或 --repo（llama.cpp 與 basalt 另加 --file）。"
         if fact.other:
             refusal += _other_deployment(fact.family)
         report = refusal

@@ -321,16 +321,40 @@ def test_the_state_of_the_saved_files_is_explained_before_the_switch_command(cap
 
     stop = "先停止服務：risu stop gpu -p 2222 --engine llama.cpp"
     loads = "switch 會載入這個路徑現在的檔案。"
-    unreadable = [
-        "現在讀不到已保存的模型檔。這次沒有變更任何東西，也沒有停止服務。",
-        "請先讓檔案恢復，再執行一次同樣的 deploy。在那之前停止服務，就啟動不回來。",
-        "下面的指令等檔案恢復之後才執行。",
+    later_stop = "檔案恢復後仍說模型檔變了時，才停止服務：risu stop gpu -p 2222 --engine llama.cpp"
+    restore = "從已保存的路徑讀不到模型檔。請先讓檔案恢復，再執行一次同樣的指令，照那時的說明做。"
+    keep_running = "檔案恢復之前不要停止服務，否則啟動不回來。"
+    lost = "檔案找不回來時，用 risu switch 重新指定模型（--model-path 或 --repo）。"
+    unrecoverable = "停止服務之後，要等 switch 完成才有服務，原本的模型啟動不回來。"
+    gone = "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。"
+    prepare = "沒有安裝的話先執行：risu prepare gpu -p 2222 --engine llama.cpp"
+
+    def last(state: str, saved: str) -> str:
+        """switch 指令那一行。"""
+        _, err = _deploy_shows(
+            capsys, ["-p", "2222", "--context", "4096"], _CONTEXT_DIFFERS, f"different\t{state}\t{saved}",
+        )
+        return err.splitlines()[-2]
+
+    # 指令用已保存的那個路徑：等檔案恢復。
+    assert explained("missing\tintact\tstopped", _SAVED_PATH) == [restore, lost]
+    assert explained("missing\tintact\trunning", _SAVED_PATH) == [restore, keep_running, lost, later_stop]
+    assert explained("missing\tmissing\trunning", _SAVED_PATH) == [
+        restore, keep_running, lost, gone, prepare, later_stop,
     ]
-    changed = "已保存的模型檔在載入之後換過。"
-    moved = "已保存的模型路徑現在通到別的位置，或已經不見。"
+    command = "risu switch gpu -p 2222 --engine llama.cpp --model-path /models/saved.gguf --context 4096"
+    for running in ("stopped", "running"):
+        assert last(f"missing\tintact\t{running}", _SAVED_PATH) == f"檔案恢復後，執行這個變更：{command}"
+    # 指令用主機給的已保存下載模型時，switch 會重新下載它。
+    again = "讀不到已保存的模型檔，switch 會重新下載它。"
+    assert explained("missing\tintact\tstopped", _SAVED_REPO) == [again]
+    assert explained("missing\tintact\trunning", _SAVED_REPO) == [again, unrecoverable, stop]
+    assert last("missing\tintact\trunning", _SAVED_REPO).startswith("執行這個變更：risu switch ")
+
+    changed = "已保存的模型檔，大小或修改時間和載入時不同。"
+    moved = "已保存的模型路徑現在通到別的位置。"
     # 主機給的模型是倉庫時，指令不用那個路徑；是路徑時用同一個路徑。
     for model, by_repository, by_path in (
-        ("missing", ["讀不到已保存的模型檔。"], unreadable),
         ("changed", [changed], [changed + loads]),
         ("moved", [moved], [moved + loads]),
     ):
@@ -339,7 +363,6 @@ def test_the_state_of_the_saved_files_is_explained_before_the_switch_command(cap
         assert explained(f"{model}\tintact\trunning", _SAVED_PATH) == [*by_path, stop]
     assert explained("intact\tintact\trunning", _SAVED_PATH) == []
 
-    gone = "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。"
     for engine in ("llama.cpp", "vllm"):
         prepare = f"沒有安裝的話先執行：risu prepare gpu -p 2222 --engine {engine}"
         assert explained("intact\tmissing\tstopped", _SAVED_REPO, engine) == [gone, prepare]
@@ -347,11 +370,16 @@ def test_the_state_of_the_saved_files_is_explained_before_the_switch_command(cap
         gone, "先停止服務：risu stop gpu -p 2222 --engine basalt",
     ]
 
-    # 模型那一項差異的兩個值相同時，也是用同一個路徑。
+    # 模型那一項差異的兩個值相同時，也是用同一個路徑；要求別的模型時不等檔案恢復。
     path = "--model-path /models/saved.gguf"
-    for requested, expected in ((path, unreadable), ("--model-path /models/new.gguf", ["讀不到已保存的模型檔。"])):
+    other = "--model-path /models/new.gguf"
+    for requested, state, expected in (
+        (path, "stopped", [restore, lost]),
+        (other, "stopped", ["讀不到已保存的模型檔。"]),
+        (other, "running", ["讀不到已保存的模型檔。", unrecoverable, "先停止服務：risu stop gpu --engine llama.cpp"]),
+    ):
         _, err = _deploy_shows(
-            capsys, requested.split(), f"difference\tmodel\t{path}\t{requested}", "different\tmissing\tintact\tstopped"
+            capsys, requested.split(), f"difference\tmodel\t{path}\t{requested}", f"different\tmissing\tintact\t{state}"
         )
         assert err.splitlines()[2:-2] == expected, err
 
@@ -402,8 +430,8 @@ def test_a_deploy_with_the_same_settings_is_told_how_to_reload_the_model(capsys)
     assert _deploy_shows(
         capsys, ["--context", "8192"], f"different\tchanged\tintact\tstopped\t{_SAVED_REPO}"
     ) == ("", (
-        "這次要求的設定和已保存的相同，但啟動推論引擎需要的檔案已經變了或不在。\n"
-        "已保存的模型檔在載入之後換過。\n"
+        "這次要求的設定和已保存的相同，但要啟動推論引擎，而它需要的檔案和載入時不同，或不在。\n"
+        "已保存的模型檔，大小或修改時間和載入時不同。\n"
         "重新載入模型：risu switch gpu --engine llama.cpp --repo owner/repo --file m.gguf --revision abc123\n"
         f"{_NOT_DEPLOYED}"
     ))
@@ -414,9 +442,12 @@ def test_a_first_deploy_without_a_model_is_told_how_to_name_one(capsys):
 
     for family in ("classic", "basalt"):
         assert _deploy_shows(capsys, [], f"no-model\t{family}") == ("", said + _NOT_DEPLOYED)
-    for family, option in (("classic", "--engine basalt。"), ("basalt", "--engine llama.cpp（vLLM 亦可）。")):
+    for family, name, option in (
+        ("classic", "llama.cpp／vLLM", "--engine basalt。"), ("basalt", "Basalt", "--engine llama.cpp（vLLM 亦可）。"),
+    ):
+        first = said.replace("這台主機還沒有部署", f"{name} 尚未完成首次部署")
         assert _deploy_shows(capsys, [], f"no-model\t{family}\tother") == (
-            "", f"{said}這台主機有另一種部署，要操作它請加 {option}\n{_NOT_DEPLOYED}"
+            "", f"{first}這台主機有另一種部署，要操作它請加 {option}\n{_NOT_DEPLOYED}"
         )
 
 

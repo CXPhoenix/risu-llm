@@ -196,7 +196,7 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     assert loaded_model(name, "llama.cpp", key.decode().strip())[1] == "/models/other.gguf"
     assert in_host(name, "cat", _CLASSIC_KEY) == key
 
-    # 保存的大小與修改時間是引擎載入時的：沒有啟動引擎的 deploy 保留原值。T-0010 之後改經指令檢查。
+    # 保存的大小與修改時間是引擎載入時的：沒有啟動引擎的 deploy 保留原值。
     def saved_facts() -> dict:
         return json.loads(in_host(name, "cat", _CLASSIC_SETTINGS))["model_files"]
 
@@ -224,7 +224,7 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     in_host(name, "mv", _CLASSIC_SETTINGS, "/root/config.json.unreadable")
     run("deploy", *basalt_model)
 
-    # 紀錄裡的來源。T-0010、T-0012 之後改經指令檢查。
+    # 紀錄裡的來源。T-0012 之後改經指令檢查。
     six = in_host(name, "cat", _BASALT_SETTINGS).decode().splitlines()[:6]
     origin = ("SOURCE", "REPO", "FILE", "REVISION", "COMMIT")
 

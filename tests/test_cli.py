@@ -165,6 +165,30 @@ def test_an_api_key_given_as_the_model_name_is_rejected_before_connecting():
     assert key not in out + err
 
 
+_TOKEN = "hf_madeup_operator"
+
+
+@pytest.mark.parametrize("command", ["deploy", "switch"])
+@pytest.mark.parametrize(
+    ("option", "options"),
+    [
+        ("--model-path", ["--model-path", f"/models/{_TOKEN}.gguf"]),
+        ("--repo", ["--repo", f"owner/{_TOKEN}", "--file", "m.gguf"]),
+        ("--file", ["--repo", "owner/repo", "--file", f"{_TOKEN}.gguf"]),
+        ("--revision", ["--repo", "owner/repo", "--file", "m.gguf", "--revision", _TOKEN]),
+        ("--name", ["--model-path", "/models/m.gguf", "--name", f"at-{_TOKEN}"]),
+    ],
+    ids=["model-path", "repo", "file", "revision", "name"],
+)
+def test_a_value_holding_the_hugging_face_token_is_rejected_before_connecting(command, option, options):
+    # 貼上的 token 常帶空白與換行。
+    code, out, err = risu(command, "root@127.0.0.1", "--port", "1", *options, env={"HF_TOKEN": f" {_TOKEN}\n"})
+
+    assert code == 2
+    assert err.splitlines() == [f"參數錯誤：{option} 的值看起來含有 Hugging Face token"], err
+    assert _TOKEN not in out + err
+
+
 def test_vllm_does_not_accept_a_file_name():
     code, _, err = risu(
         "deploy", "root@127.0.0.1", "--port", "1", "--engine", "vllm",
