@@ -1,11 +1,13 @@
 """以子程序執行安裝後的 risu，對真正的 sshd 容器驗證輸出與 exit code。"""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from importlib.resources import files
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from probes import hold_lock, in_host, workspace_state
 from risu_cli import (
     command_text, command_words, environment_with_risu, risu, risu_without_a_reader, ssh_options,
 )
+from risu.cli import _parser, _Stream
 
 
 def test_preflight_passes_on_a_host_that_meets_every_condition(host_b, client_key):
@@ -141,6 +144,15 @@ def test_switch_without_a_model_is_rejected_before_connecting():
     assert "switch 需要" in err
 
 
+@pytest.mark.parametrize("command", ["deploy", "switch"])
+@pytest.mark.parametrize("source", [[], ["--model-path", "/models/m.gguf"]], ids=["revision-only", "model-path"])
+def test_a_revision_without_a_repository_is_rejected_before_connecting(command, source):
+    code, _, err = risu(command, "root@127.0.0.1", "--port", "1", *source, "--revision", "main")
+
+    assert code == 2
+    assert err.splitlines() == ["參數錯誤：--revision 必須與 --repo 一起給"]
+
+
 def test_an_api_key_given_as_the_model_name_is_rejected_before_connecting():
     key = "sk-risu-" + "0123456789abcdef" * 4
 
@@ -257,7 +269,7 @@ def _paste(command: str, *, shell: str) -> tuple[int, str, list[str]]:
     return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace").splitlines()
 
 
-def test_the_commands_in_messages_can_be_pasted_into_a_shell(fresh_host_b, client_key, tmp_path):
+def test_the_commands_in_messages_can_be_pasted_into_a_shell(fresh_host_b, client_key, tmp_path, capsys):
     container = fresh_host_b.container
     options = ssh_options(fresh_host_b, client_key)
     windows = sys.platform == "win32"
@@ -324,3 +336,29 @@ def test_the_commands_in_messages_can_be_pasted_into_a_shell(fresh_host_b, clien
         for folder_name in ("it's", "it\u2019s"):
             _, rest = key_with(folder_name)
             assert rest == ["執行：對同一台主機、用同樣的連線選項執行 risu 的 restart"], (folder_name, rest)
+
+        # deploy 被拒絕時給的 switch 指令，Operator 的路徑含空白與中文。risu 換成印出參數的程式，看 shell 傳了什麼。
+        probe = base / "argv.py"
+        probe.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+        model = "/models/課堂 模型/新 模型.gguf"
+        deploy = _parser().parse_args(["deploy", *options, "--model-path", model, "--context", "4096"])
+        capsys.readouterr()
+        with closing(_Stream(deploy)) as stream:
+            for fact in (
+                "difference\tcontext\t8192\t4096", "different\tintact\tintact\tstopped",
+            ):
+                stream("stdout", f"RISU-FACT\t{fact}\n")
+        prefix = "執行這個變更："
+        command = next(
+            line for line in capsys.readouterr().err.splitlines() if line.startswith(prefix)
+        ).removeprefix(prefix)
+        pasted = command.replace("risu", f"python {probe.as_posix()}", 1)
+        runs = [("sh", pasted)]
+        if windows:
+            runs = [("powershell", pasted), ("cmd", pasted.replace("'", '"'))]
+        words = command_words(
+            fresh_host_b, client_key, "switch", "--engine", "llama.cpp", "--model-path", model, "--context", "4096"
+        )
+        for shell, line in runs:
+            status, printed, errors = _paste(line, shell=shell)
+            assert (status, errors) == (0, []) and json.loads(printed) == words, (shell, line, printed, errors)

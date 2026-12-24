@@ -48,6 +48,7 @@ _ENGINE_CHECKS = {
 
 _FAMILIES = {"classic": "llama.cpp／vLLM", "basalt": "Basalt"}
 _MISSING = {"flock": "這台主機缺少 flock（套件 util-linux）", "lock": "這台主機的 /workspace 不支援檔案鎖"}
+_SETTINGS = {"engine": "引擎", "model": "模型", "name": "名稱", "context": "context", "parallel": "parallel"}
 # 貼到 shell 不需要引號的值。
 _PLAIN = re.compile(r"[A-Za-z0-9._/:@+=-]+")
 # 直的與彎的引號；PowerShell 把彎引號也當成引號。
@@ -143,12 +144,16 @@ def _transport(args: argparse.Namespace) -> SshTransport:
     )
 
 
-def _command(args: argparse.Namespace, name: str, engine: str | None = None, *options: str) -> str:
-    """訊息裡可以直接貼上的 risu 指令：同一組連線參數，engine 有值時加 --engine，再接 options。
+def _command(
+    args: argparse.Namespace, name: str, engine: str | None = None, *options: str, host: tuple[str, ...] = ()
+) -> str:
+    """訊息裡可以直接貼上的 risu 指令：同一組連線參數，engine 有值時加 --engine，再接 host 與 options。
 
     指令要排在那一行的最後。有值含引號時不組指令，改用一句話說明要執行什麼。
+    host 是主機給的選項與值；有不是安全字元的也一樣改用說明。
     """
-    chosen = [*(["--engine", engine] if engine else []), *options]
+    plain = all(map(_PLAIN.fullmatch, host))
+    chosen = [*(["--engine", engine] if engine else []), *map(clean_value, host), *options]
     words = [args.host]
     for flag, value in (("-p", args.port), ("-i", args.identity), ("--known-hosts", args.known_hosts)):
         if value is not None:
@@ -157,7 +162,7 @@ def _command(args: argparse.Namespace, name: str, engine: str | None = None, *op
                 value = value.replace("\\", "/")
             words += [flag, str(value)]
     words += chosen
-    if any(_QUOTES.search(word) for word in words):
+    if not plain or any(_QUOTES.search(word) for word in words):
         said = f"對同一台主機、用同樣的連線選項執行 risu 的 {name}"
         return f"{said}，加上 {' '.join(chosen)}" if chosen else said
     text = " ".join(["risu", name, *(word if _PLAIN.fullmatch(word) else f"'{word}'" for word in words)])
@@ -166,14 +171,102 @@ def _command(args: argparse.Namespace, name: str, engine: str | None = None, *op
     return text
 
 
-def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
+def _other_deployment(family: str) -> str:
+    """family 沒有 Deployment 而另一個家族有時多出的那一行。"""
+    option = "--engine basalt。" if family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
+    return f"\n這台主機有另一種部署，要操作它請加 {option}"
+
+
+def _given(args: argparse.Namespace, *names: str) -> list[str]:
+    """Operator 給了值的那幾個選項，寫成指令裡的字詞。"""
+    return [
+        word
+        for name in names
+        if (value := getattr(args, name)) is not None
+        for word in (f"--{name.replace('_', '-')}", str(value))
+    ]
+
+
+def _switch_command(
+    args: argparse.Namespace, engine: str, options: list[str], host: tuple[str, ...] = ()
+) -> str:
+    """`risu switch` 指令；有值不能放進指令時是文字說明。host 是主機給的已保存模型。"""
+    return _command(args, "switch", engine, *options, host=host)
+
+
+def _different(
+    args: argparse.Namespace, fact: deploy.Different, differences: list[deploy.Difference]
+) -> str:
+    """這次要求的和已保存的對不上時的說明，最後是讓變更生效的 switch 指令。"""
+    lines = ["這次要求的設定和已保存的相同，但啟動推論引擎需要的檔案已經變了或不在。"]
+    if differences:
+        lines = ["這次要求的設定和已保存的不同："]
+    lines += [
+        f"  {_SETTINGS[item.setting]}：已保存 {clean_value(item.saved)}；這次要求 {clean_value(item.requested)}"
+        for item in differences
+    ]
+    saved = next((item.saved for item in differences if item.setting == "engine"), None)
+    if saved is not None and not (args.model_path or args.repo):
+        lines.append(
+            f"要沿用已保存的部署，加上 --engine {clean_value(saved)} 再執行一次；"
+            f"要換成 {args.engine}，請用 --model-path 或 --repo 指定它的模型。"
+        )
+        return "\n".join(lines)
+    # 下面的 switch 指令會用 --model-path 指向已保存的那個路徑。
+    same_path = fact.options[:1] == ("--model-path",) or any(
+        item.setting == "model" and item.saved == item.requested for item in differences
+    )
+    if fact.model == "missing":
+        lines.append(
+            "現在讀不到已保存的模型檔。這次沒有變更任何東西，也沒有停止服務。\n"
+            "請先讓檔案恢復，再執行一次同樣的 deploy。在那之前停止服務，就啟動不回來。\n"
+            "下面的指令等檔案恢復之後才執行。"
+            if same_path else "讀不到已保存的模型檔。"
+        )
+    elif fact.model != "intact":
+        said = {
+            "changed": "已保存的模型檔在載入之後換過。",
+            "moved": "已保存的模型路徑現在通到別的位置，或已經不見。",
+        }[fact.model]
+        lines.append(said + ("switch 會載入這個路徑現在的檔案。" if same_path else ""))
+    if fact.executable == "missing":
+        lines.append("找不到已保存的推論引擎程式，switch 會使用現在安裝的那一個。")
+        if args.engine != "basalt":
+            lines.append(f"沒有安裝的話先執行：{_command(args, 'prepare', args.engine)}")
+    if fact.running and (fact.model, fact.executable) != ("intact", "intact"):
+        lines.append(f"先停止服務：{_command(args, 'stop', args.engine)}")
+    changed = {item.setting for item in differences}
+    options = [] if fact.options else _given(args, "model_path", "repo", "file", "revision")
+    options += _given(args, *(name for name in ("name", "context", "parallel") if name in changed))
+    # 指令裡不可放 API Key。
+    if any("[REDACTED]" in item.requested for item in differences):
+        lines.append(
+            "這次要求的值含有 API Key，所以不顯示指令。"
+            "要執行這個變更，請對同一台主機、用同樣的連線選項執行 risu switch，加上這次 deploy 的選項。"
+        )
+    else:
+        verb = "執行這個變更" if differences else "重新載入模型"
+        lines.append(f"{verb}：{_switch_command(args, args.engine, options, host=fact.options)}")
+    return "\n".join(lines)
+
+
+def _report_fact(
+    args: argparse.Namespace, fact: deploy.Fact, results: list[deploy.Difference] | None = None
+) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
     # status 的拒絕和其他指令一樣寫到 stderr。
-    on_stderr = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable)
+    on_stderr = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable, deploy.NoModel, deploy.Different)
     stream = sys.stderr if isinstance(fact, on_stderr) else sys.stdout
     if isinstance(fact, deploy.EngineNeeded):
         report = refusal = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
+    elif isinstance(fact, deploy.NoModel):
+        refusal = "這台主機還沒有部署，首次 deploy 要指定模型：--model-path，或 --repo（llama.cpp 與 basalt 另加 --file）。"
+        if fact.other:
+            refusal += _other_deployment(fact.family)
+        report = refusal
+    elif isinstance(fact, deploy.Different):
+        report = refusal = _different(args, fact, results or [])
     elif isinstance(fact, deploy.OtherRunning):
         engine = "basalt" if fact.family == "basalt" else "llama.cpp"
         refusal = f"{_FAMILIES[fact.family]} 的服務正在這台主機上執行。先停止它：{_command(args, 'stop', engine)}"
@@ -201,8 +294,7 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
             engine = "basalt" if fact.family == "basalt" else "llama.cpp"
             refusal += f"\n這種部署還有 RISU 啟動的服務在執行。停止它們：{_command(args, 'stop', engine)}"
         if fact.other:
-            option = "--engine basalt。" if fact.family == "classic" else "--engine llama.cpp（vLLM 亦可）。"
-            refusal += f"\n這台主機有另一種部署，要操作它請加 {option}"
+            refusal += _other_deployment(fact.family)
         report = refusal
     elif isinstance(fact, deploy.Missing):
         report = f"無法判斷是否有操作進行中：{_MISSING[fact.what]}。"
@@ -234,12 +326,15 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
 class _Stream:
     """即時轉印遠端輸出，並記住是否被拒絕、是否出現過腳本向終端機發問的錯誤。
 
+    只說明原因的事實收在 results，之後有拒絕就和它一起印。
+
     stdout 逐行處理，腳本回報事實的行才不會原樣印出。
     """
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.asked_terminal = False
         self.refused = False
+        self.results: list[deploy.Difference] = []
         self._args = args
         self._line = ""  # stdout 還沒收到換行的部分
         self._cleaners = {"stdout": TextCleaner(), "stderr": TextCleaner()}
@@ -255,10 +350,10 @@ class _Stream:
             self._stdout(line + "\n")
 
     def close(self) -> None:
-        """處理 stdout 最後沒有換行的部分。"""
+        """處理 stdout 最後沒有換行的部分：沒有收到換行的行不解讀成事實。"""
         rest, self._line = self._line, ""
         if rest:
-            self._stdout(rest)
+            self._print("stdout", rest)
 
     def _stdout(self, line: str) -> None:
         before, fact = deploy.parse_fact(line)
@@ -269,8 +364,11 @@ class _Stream:
         before = self._cleaners["stdout"].clean(before + "\n")
         if before.strip():
             sys.stdout.write(before)
+        if isinstance(fact, deploy.Difference):
+            self.results.append(fact)
+            return
         self.refused = self._args.command != "status"
-        _report_fact(self._args, fact)
+        _report_fact(self._args, fact, self.results)
 
     def _print(self, name: str, text: str) -> None:
         target = sys.stderr if name == "stderr" else sys.stdout
@@ -374,7 +472,8 @@ def _key(args: argparse.Namespace) -> int:
         # 被拒絕時腳本在 stdout 回報事實。
         for line in result.stdout.splitlines():
             _, fact = deploy.parse_fact(line)
-            if fact:
+            # difference 只是拒絕的一部分，單獨出現時沒有要印的東西。
+            if fact and not isinstance(fact, deploy.Difference):
                 _report_fact(args, fact)
         return EXIT_FAILED
     sys.stdout.write(clean_text(result.stdout))

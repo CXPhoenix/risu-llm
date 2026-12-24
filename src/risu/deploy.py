@@ -114,6 +114,8 @@ def model_settings(
         raise ValueError("--model-path 與 --repo/--file 只能擇一")
     if file and not repo:
         raise ValueError("--file 必須與 --repo 一起給")
+    if revision and not repo:
+        raise ValueError("--revision 必須與 --repo 一起給")
     if repo and needs_file and not file:
         raise ValueError(f"{engine} 從 Hugging Face 下載時，--repo 必須與 --file 一起給")
     if repo and not needs_file and file:
@@ -273,7 +275,46 @@ class Unreadable:
     path: str
 
 
-Fact = Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning | Unreadable
+@dataclass(frozen=True)
+class NoModel:
+    """family 在 Remote Host 上沒有 Deployment，而這次 deploy 沒有指定模型；other 表示另一個家族有。"""
+
+    family: str
+    other: bool
+
+
+@dataclass(frozen=True)
+class Difference:
+    """這次要求的一項設定和已保存的不同。"""
+
+    setting: str
+    saved: str
+    requested: str
+
+
+@dataclass(frozen=True)
+class Different:
+    """deploy 因為這次要求的和已保存的對不上而被拒絕；哪幾項不同由之前的 Difference 回報。
+
+    model 是已保存的模型檔的狀態，executable 是已保存的推論引擎程式的狀態；
+    running 表示服務正在執行，或無法判斷。options 是主機給的已保存模型，寫成 switch 的選項與值；
+    模型是差異時沒有。
+    """
+
+    model: str
+    executable: str
+    running: bool
+    options: tuple[str, ...] = ()
+
+
+Fact = (
+    Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning | Unreadable
+    | NoModel | Difference | Different
+)
+
+
+# different 最後的已保存模型：只接受完整的一組選項。
+_SAVED_MODEL = ([], ["--model-path"], ["--repo", "--revision"], ["--repo", "--file", "--revision"])
 
 
 def parse_fact(line: str) -> tuple[str, Fact | None]:
@@ -284,7 +325,7 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
     before, marker, rest = line.rstrip("\r\n").partition(_FACT)
     values = rest.split("\t")
     # 安裝系統套件時多一個值。
-    packages = len(values) == 5 and values[4] == "packages"
+    packages = len(values) == 5 and values[0] == "busy" and values[4] == "packages"
     if packages:
         values.pop()
     if marker and values == ["busy"]:
@@ -301,12 +342,23 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
     extras = ([], ["other"], ["leftover"], ["other", "leftover"])
     if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in extras:
         return before, NoDeployment(values[1], "other" in values[2:], "leftover" in values[2:])
+    if marker and values[0] == "no-model" and values[1:2] in families and values[2:] in ([], ["other"]):
+        return before, NoModel(values[1], "other" in values[2:])
     if marker and values[0] == "unreadable" and values[1:] in families:
         return before, Unreadable((_BASALT if values[1] == _BASALT.family else _CLASSIC).settings_file)
     if marker and values == ["engine-needed"]:
         return before, EngineNeeded()
     if marker and values[0] == "other-running" and values[1:] in families:
         return before, OtherRunning(values[1])
+    if marker and len(values) == 4 and values[0] == "difference":
+        if values[1] in ("engine", "model", "name", "context", "parallel"):
+            return before, Difference(*values[1:])
+    if marker and len(values) >= 4 and values[0] == "different":
+        model, executable, service, *options = values[1:]
+        if model in ("missing", "moved", "changed", "intact") and executable in ("missing", "intact"):
+            names, given = options[0::2], options[1::2]
+            if service in ("running", "stopped") and names in _SAVED_MODEL and len(names) == len(given) and all(given):
+                return before, Different(model, executable, service == "running", tuple(options))
     return line, None
 
 
