@@ -2,7 +2,7 @@
 id: T-0012
 title: "`verify` and `status` tell the truth: llama.cpp and vLLM"
 epic: 0001-trustworthy-deployments
-status: todo
+status: processing
 blocked_by: [T-0002, T-0009]
 ---
 
@@ -75,3 +75,83 @@ round were applied without a third review.
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0001: the
 last item under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-24 — plan and test plan table approved
+
+Decided by the master under the user's advance acceptance of 2026-12-24, after a check by an independent challenger. The
+corrections of that check are included. No code is written before T-0010 is merged and the plan has been compared with `main` again.
+
+**Approach.** The Remote Host makes the checks and reports their results; the CLI derives the conclusion, the wording and the next
+command. The order of AC-34 is written once, in the CLI, and T-0013 reports the same results from Bash. The format is that of T-0010.
+
+**Order of the conclusions of `status`.** Operation in progress, of either engine family (`prepare` is not an operation and is named
+in addition); leftover services; *the processes cannot be told: exit 1*; stopped; partly running; not answering; different from the
+saved settings; *the model cannot be told: exit 1*; key check failed; running.
+
+**Clarification of "answers with an error or cannot be read is 'cannot determine'".** It holds for the model check at its place in this
+order. If the model could not be read because the key was refused (401, 403) or the key file is unusable, the conclusion is "key check
+failed", as AC-34 and section 2 row 15 of the matrix say. vLLM is asked with its internal key: if only that key is refused and the key
+check passes, the state cannot be determined. The rule is for `status` only; when services start, an HTTP error is a failed model
+check.
+
+**Decisions.**
+
+| # | Matter | Decision |
+|---|---|---|
+| 1 | The streamed request of `verify` | kept as a warning that does not change the exit status, in `verify` only, after the four results, 30 seconds at most. `deploy`, `switch` and `restart` no longer send it (AC-23) |
+| 2 | The 30 seconds of "no answer" | an input of the remote scripts, `RISU_ANSWER_LIMIT_SECONDS`, default 30, asserted by a test |
+| 3 | The Inference Engine refuses the saved key | see the clarification above |
+| 4 | An operation of the other engine family runs | also "operation in progress" |
+| 5 | A next command for "stopped" | none; AC-35 names none |
+| 6 | Leftover services | `status` exits 0 for both engine families, in the shared Bash; the test of T-0009 follows AC-34 |
+
+**No reasoning.** llama.cpp and vLLM: `reasoning_effort: "none"`. If the answer is HTTP 400, the request is sent once more without the
+field, within the same 300 seconds: vLLM 0.24.0 does not accept the value for every model.
+
+**What changes at once at the end of `deploy`, `switch` and `restart`:** path, context and parallel slots are compared, redirects are
+not followed, an answer may take 30 seconds, the failed check is named. T-0014 adds: the reply check before the Gateway starts, asking
+again while there is no answer, AC-19.
+
+**Real engine, observed by the master** on a rented host with llama.cpp b12864: the reported path equals the saved one, and the model
+list, the properties and the refusals answered within 0.1 s also with 20 conversations at 2 slots. Paths through links, answers while
+loading, and vLLM were still being observed when this was written.
+
+**Known limits.**
+
+- For an unusable key file, `status` and `verify` name `risu restart`, which refuses such a file until T-0020.
+- If the Inference Engine does not answer, `status` takes about one minute.
+- While a foreign process holds the port of the Inference Engine, nothing is sent through the Gateway, so `status` cannot say whether
+  the Gateway checks keys. With leftover services it says neither that nor which model is loaded.
+- If the running model differs from the saved one, `deploy` with equal settings fails, stops the services, loads the saved model and
+  exits 1, until T-0016.
+- If the file of vLLM's internal key is missing or was replaced while the engine runs, `status` cannot tell the model and exits 1.
+- `status` of Basalt keeps its output until T-0013, except for leftover services and an operation in progress.
+
+**Test plan table.** 3 new containers: A and B with llama.cpp, C with vLLM, in `tests/test_honest_status.py`. A state that differs from
+the saved settings is made by a `switch` to a model with another path, name, context and parallel slots, after which the earlier
+settings file is put back.
+
+| # | Criterion | Seam | Test | Expected result | Must turn it red |
+|---|---|---|---|---|---|
+| 1 | AC-34 | the function that derives the conclusion | `test_parse.py`, no container: each conclusion together with the later ones; engine error with a failed key check; refused key with a failed key check; refused internal key with a passed key check; no saved settings reported | the first in the order; exit 1; key check failed; exit 1; no conclusion and exit 0 | another order; an engine error shown as a key problem; "running" without a known model |
+| 2 | AC-34, AC-35, AC-37 | CLI | existing first deployment, each Inference Engine | llama.cpp and vLLM: running, saved and loaded model; `verify` exits 0; Basalt unchanged | only the record is shown; Basalt fails |
+| 3 | AC-34, AC-35, AC-37; matrix 2: 5, 8, 9 | CLI, A | all four facts differ | exit 0, both values of each fact, `risu restart`; `verify` exits 1 and names the model check | any of the four not compared; the model wrongly not intact |
+| 4 | AC-34 to AC-37, D2; matrix 2: 7 | CLI, A | the model list is held; 503; 500; the Gateway is paused | first, second and fourth: not answering, `risu status` again; the fourth adds that key checking could not be confirmed; 500: exit 1 and the reason. Files and process ids unchanged | 503 is a failure; 500 does not exit 1; the added sentence is missing |
+| 5 | AC-37; matrix 2: 16 | CLI, A | empty reply; only reasoning text; HTTP 500 | exit 1, reply check named; the second says that only reasoning came back | HTTP 200 is enough |
+| 6 | AC-34, AC-35, AC-37; matrix 2: 4 | CLI, A | the engine is ended; the model file gets another time; `stop` | partly running with `risu restart`; then the commands of AC-59; stopped without a next command; `verify` names the process check | only the record is read; intactness is ignored |
+| 7 | AC-35, AC-37; matrix 1: 53, 2: 14 | CLI, B | open Gateway for requests without a key, while the engine is gone; for chat requests with a wrong key only | said in both cases with `risu stop`, not `risu restart` | the chat path is not checked; checked only with a healthy engine |
+| 8 | AC-34, AC-37; matrix 2: 12, 13, 15 | CLI, B | a path outside the API answers; the engine accepts a wrong key; the key file holds another key | key check failed, `risu restart`; `verify` gives the reason | any of them not checked; the third exits 1 in `status` |
+| 9 | AC-34, AC-35, AC-37; matrix 1: 58, 8: 8 | CLI, B | unusable key file; the same with an open Gateway | said, with `risu restart`; `risu stop` in the second case; files unchanged, no key in the output | the Gateway is not checked without a key |
+| 10 | AC-34, AC-36, AC-37 | CLI, C | as row 3; the supervising process is gone; the internal key file is moved away; the engine answers 400 to the reasoning field | four differences; running; exit 1 and no key file created; `verify` exits 0 | asked like llama.cpp; `status` creates the key; no second request |
+| 11 | AC-35; matrix 7: 4 | CLI | existing test of foreign processes | exit 0, port, process id and program named, to be dealt with first; nothing sent to it | `status` is refused; a request is sent |
+| 12 | AC-34, AC-35 | CLI | existing test of leftover services, vLLM | exit 0, leftover services, a `risu stop` command that works; services unchanged | shown as stopped |
+| 13 | AC-34, AC-36; matrix 6: 7 | CLI | existing tests of a running operation | one conclusion, exit 0, also for the other family; not for `prepare` | two conclusions; exit 1 because something cannot be asked meanwhile |
+| 14 | v0.1.0 | CLI | existing `test_v010.py`, each Inference Engine | passes as before | — |
+| 15 | "No answer" | the action `limits` | `test_limits.py` | default 30 | another default |
+| 16 | AC-37, AC-47 | CLI | existing tests of redirects, replaced listeners and a slow stream | redirects are not followed; no key reaches a foreign process; a failed stream is a warning, exit 0, within its limit | redirects followed; the stream decides |
+| 17 | AC-34; matrix 2: 4 | CLI | existing test without free disk space, whose services do not listen | llama.cpp: partly running, both process ids | a process alone counts as running |
+
+Leftover services of Basalt are tested in T-0013. Two existing tests change what they expect of the streamed request, from a failure to
+a warning (`test_own_processes.py`, `test_shortened_limits.py`); that no key reaches a foreign process stays asserted. In
+`test_deployment.py`, `test_one_operation.py`, `test_own_scripts.py` and `test_key.py` only the wording of `status` and `verify`
+changes.
