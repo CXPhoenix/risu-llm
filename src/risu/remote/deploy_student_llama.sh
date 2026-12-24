@@ -28,7 +28,7 @@ N_GPU_LAYERS="${N_GPU_LAYERS:-}"             # first use: 999; GPU offload layer
 BODY_LIMIT_BYTES="${BODY_LIMIT_BYTES:-}"     # first use: 4194304; request size, not request rate
 CONNECT_TIMEOUT_SECONDS="${CONNECT_TIMEOUT_SECONDS:-}"   # first use: 20
 RESPONSE_TIMEOUT_SECONDS="${RESPONSE_TIMEOUT_SECONDS:-}" # first use: 3600
-SHUTDOWN_GRACE_SECONDS="${SHUTDOWN_GRACE_SECONDS:-}" # first use: 20; Caddy restart grace
+SHUTDOWN_GRACE_SECONDS="${SHUTDOWN_GRACE_SECONDS:-}" # first use: 20; Caddy restart grace. RISU ends the Gateway after 45 seconds
 CLASSROOM_TEST_MAX_TOKENS="${CLASSROOM_TEST_MAX_TOKENS:-}" # first use: 512
 STUDENT_COUNT="${STUDENT_COUNT:-}"           # teacher first use: 40; existing keys retained
 LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-}"     # blank: discover compatible existing llama-server
@@ -55,13 +55,12 @@ case "$ACTION" in
   key|rotate-key|add-students) [[ $# -eq 2 ]] || { echo 'key/rotate-key 需代號；add-students 需人數（教師版）。' >&2; exit 2; } ;;
   *) echo '用法：[deploy|switch|restart|status|stop|verify]；教師另有 key/rotate-key ID、add-students N。' >&2; exit 2 ;;
 esac
-# 本腳本由 runnable_script() 和 operation.sh 組在一起執行，不能單獨執行。
+# 本腳本由 runnable_script() 和 operation.sh、processes.sh 組在一起執行，不能單獨執行。
 # RISU 在本腳本之前放了兩個不匯出的變數：LIMITS_PY 是 limits.py，RISU_PYTHON 是 manager.py 與它的模組。
-# 可由 RISU_*_SECONDS 指定的時間限制（秒）只有 limits.py 這一份定義。
+# 可由 RISU_*_SECONDS 指定的時間限制（秒）：停止服務的寬限定義在 processes.sh，其他在 limits.py。
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。
 if [[ "$ACTION" == limits ]]; then
   python3 -IB -c "$LIMITS_PY"
-  # 停止服務的寬限在 processes.sh。
   printf '%s\n' "RISU_ENGINE_GRACE_SECONDS=$(grace_period classic engine)" \
     "RISU_GATEWAY_GRACE_SECONDS=$(grace_period classic gateway)"
   exit

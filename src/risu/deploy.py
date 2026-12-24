@@ -42,7 +42,7 @@ _BASALT = _Stack(
 _OPERATION = "operation.sh"
 # session 結束時跟著結束的步驟；組在 operation.sh 之後。
 _SESSION = "session.sh"
-# 辨認自己啟動的服務程序；組在部署腳本之前。
+# 辨認並結束自己啟動的服務程序；組在部署腳本之前。
 _PROCESSES = "processes.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。

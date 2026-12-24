@@ -317,9 +317,9 @@ named() {
 # end_kind <家族> <類>：結束這一類的服務程序。最上層的先收到 SIGTERM，它結束後還在的子程序再直接送；
 # 寬限時間整組共用。到了就由下往上送 SIGKILL：子程序還在（或讀不到）的父程序先不送，沒有標記的子程序
 # 才不會失去認得它的依據；最多再等 10 秒。都不在之後再列一次，抓途中新增的。
-# 仍在的放進呼叫端的 left，讀不到狀態的放進 UNKNOWN。
+# 結果由 end_services 最後一起確認。
 end_kind() {
-  local family=$1 kind=$2 label=' Gateway' grace ticks pid rc
+  local family=$1 kind=$2 label=' Gateway' grace ticks pid
   local -a alive=() asked=() waiting=()
   [[ $kind == gateway ]] || label='引擎'
   grace=$(grace_period "$family" "$kind")
@@ -348,11 +348,6 @@ end_kind() {
     done
     sleep 0.2
   done
-  for pid in "${!alive[@]}"; do
-    rc=0
-    same_process "$pid" "${MEMBERS[pid]}" || rc=$?
-    case $rc in 0) left+=("$pid") ;; 2) UNKNOWN[pid]=$kind ;; esac
-  done
 }
 
 # end_services <家族> <gateway|engine>…：依序結束這些類的服務程序；前一類結束不了時後面的照樣處理。
@@ -360,10 +355,17 @@ end_kind() {
 end_services() {
   local family=$1 kind pid rc=0
   # 途中不丟掉列過的程序：父程序結束後，沒有標記的子程序只剩這份清單認得。
-  local -a MEMBERS=() UNKNOWN=() left=() PARENTS=()
+  local -a MEMBERS=() UNKNOWN=() left=() PARENTS=() alive=()
   shift
   list_services "$family"
   for kind; do end_kind "$family" "$kind"; done
+  # 處理後面的類時會重列；全部做完才對每一類再確認，先前讀不到的才不會當成已經結束。
+  for kind; do
+    running_members "$kind"
+    for pid in "${!alive[@]}"; do
+      if same_process "$pid" "${MEMBERS[pid]}"; then left+=("$pid"); else UNKNOWN[pid]=$kind; fi
+    done
+  done
   if (( ${#left[@]} )); then
     echo "[ERROR] 強制結束後 10 秒仍在執行：$(named "${left[@]}")。" >&2
     rc=1
@@ -372,7 +374,7 @@ end_services() {
     for pid in "${!UNKNOWN[@]}"; do
       [[ ${UNKNOWN[pid]} == "$kind" ]] || continue
       # 之後已經結束的不算。
-      kill -0 "$pid" 2>/dev/null || continue
+      process_start "$pid" || (( $? != 1 )) || continue
       echo "[ERROR] 讀不到程序 $pid 的狀態；服務可能仍在執行，紀錄已保留。" >&2
       rc=2
     done

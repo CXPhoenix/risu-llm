@@ -72,7 +72,7 @@ risu_record() {
     fi
 }
 
-# 結束時寫下紀錄的結果、放開鎖、關閉輸出，等兩個 tee 結束，主機上才不會留下它們。
+# 結束時寫下紀錄的結果、放開鎖、關閉輸出，等兩個 tee 結束（最多約 5 秒），主機上才不會留下它們。
 risu_end() {
     local rc=$? outcome=completed
     (( rc == 0 )) || outcome=failed
@@ -142,7 +142,7 @@ risu_look_old() {
 }
 
 # 鎖檔寫上這次的操作與開始時間；正在安裝系統套件時 $1 是 packages。
-# stop 寫在 stop.lock，持有 operation.lock 時那裡也寫。
+# stop 寫在 stop.lock；不在 prepare 旁邊時 operation.lock 也寫。
 risu_note() {
     local line="$risu_action $risu_kind $risu_started${1:+ $1}"
     [[ $risu_action != stop ]] || { printf '%s\n' "$line" > "$risu_stop_lock"; } 2>/dev/null || true
