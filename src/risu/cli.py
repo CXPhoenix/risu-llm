@@ -50,6 +50,52 @@ _ENGINE_CHECKS = {
 _FAMILIES = {"classic": "llama.cpp／vLLM", "basalt": "Basalt"}
 _MISSING = {"flock": "這台主機缺少 flock（套件 util-linux）", "lock": "這台主機的 /workspace 不支援檔案鎖"}
 _SETTINGS = {"engine": "引擎", "model": "模型", "name": "名稱", "context": "context", "parallel": "parallel"}
+# Gateway 後面接中文時要空一格。
+_SERVICES = {"engine": "推論引擎", "gateway": "Gateway "}
+# 說明指令被拒絕的事實；status 也是被拒絕，寫到 stderr。
+_REFUSALS = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable)
+# status 的結論那一行；操作進行中的那一行在收到時印出。
+_CONCLUSIONS = {
+    "leftover": "殘留服務：{} 沒有保存的設定，但 RISU 啟動的服務還在執行。",
+    "no-processes": "無法判斷狀態：查不出服務是否正在執行。",
+    "incomplete": "無法判斷狀態：檢查沒有做完。",
+    "no-answer": "沒有回應：服務可能正忙，或還在載入模型。",
+    "unknown": "無法判斷狀態：下列原因。",
+    "key-failed": "Key 檢查沒有通過：",
+    "stopped": "已停止：推論引擎與 Gateway 都沒有在執行。",
+    "partly": "部分執行：推論引擎與 Gateway 沒有都正常執行。",
+    "different": "和保存的設定不同：執行中的模型或設定不是已保存的。",
+    "running": "正在執行：程序、模型與 Key 的檢查都通過。",
+}
+_CHECK_NAMES = {"process": "程序檢查", "model": "模型檢查", "key": "Key 檢查", "reply": "回覆檢查"}
+# 沒有通過的檢查的說明，依（項目, 原因）。
+_REASONS = {
+    ("process", "stopped"): "{}沒有在執行。",
+    ("process", "silent"): "{}有程序，但沒有在監聽 port {}。",
+    ("model", "timeout"): "推論引擎沒有回答模型的查詢。",
+    ("model", "busy"): "推論引擎以 HTTP {} 回應模型清單的查詢。",
+    ("model", "http"): "推論引擎以 HTTP {} 回應，無法得知載入的模型。",
+    ("model", "format"): "看不懂推論引擎的回答，無法得知載入的模型。",
+    ("model", "key-refused"): "推論引擎不接受 API Key 檔現在的 Key（HTTP {}），無法得知載入的模型。",
+    ("model", "key-file"): "API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+    ("model", "internal-key missing"): "vLLM 的內部金鑰檔不在，無法得知載入的模型。",
+    ("model", "internal-key unusable"): "vLLM 的內部金鑰檔不能用，無法得知載入的模型。",
+    ("model", "internal-key refused"): "vLLM 不接受內部金鑰檔現在的金鑰，無法得知載入的模型。",
+    ("model", "not-asked"): "推論引擎沒有在監聽，所以沒有問它載入的模型。",
+    ("key", "unconfirmed"): "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。",
+    ("key", "timeout"): "檢查 API Key 的請求沒有得到回應。",
+    ("key", "busy"): "Gateway 以 HTTP {} 回應模型清單的查詢。",
+    ("key", "engine"): "推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP {}）。",
+    ("key", "valid"): "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP {}。",
+    ("key", "outside"): "{} 不是 API 的路徑，Gateway 卻回應 HTTP {}，不是 404。",
+    ("key", "key-file"): "API Key 檔不存在、讀不到或內容不能用：{}",
+    ("key", "not-asked"): "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。",
+    ("reply", "empty"): "模型的回覆是空的。",
+    ("reply", "reasoning"): "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。",
+    ("reply", "format"): "看不懂模型的回覆。",
+    ("reply", "http"): "對話請求得到 HTTP {}。",
+    ("reply", "timeout"): "對話請求沒有得到完整的回應。",
+}
 # 貼到 shell 不需要引號的值。
 _PLAIN = re.compile(r"[A-Za-z0-9._/:@+=-]+")
 # 直的與彎的引號；PowerShell 把彎引號也當成引號。
@@ -291,14 +337,153 @@ def _different(
     return "\n".join(lines)
 
 
-def _report_fact(
-    args: argparse.Namespace, fact: deploy.Fact, results: list[deploy.Difference] | None = None
-) -> None:
+def _first[T](results: list[deploy.Result], kind: type[T]) -> T | None:
+    return next((item for item in results if isinstance(item, kind)), None)
+
+
+def _port_held(port: int | str, pid: int | str | None, program: str) -> str:
+    if pid is None:
+        return f"Port {port} 被別的程式占用，這台主機沒有顯示是哪個程式。"
+    return f"Port {port} 被別的程式占用：{clean_value(program)}（PID {pid}）。"
+
+
+def _reason(check: deploy.Check) -> str:
+    """一項沒有通過的檢查的說明。"""
+    values = [clean_value(value) for value in check.values]
+    if check.reason == "foreign":
+        return _port_held(values[0], values[1] or None, values[2])
+    if check.item == "model" and check.result == "fail":
+        setting = _SETTINGS["model" if check.reason == "path" else check.reason]
+        wanted = "這次要求" if check.when == "requested" else "已保存"
+        return f"{setting}：{wanted} {values[0]}；執行中 {values[1]}"
+    if check.result == "open":
+        asked = {"none": "沒有帶 Key", "wrong": "帶錯誤 Key"}[values[0]]
+        request = {"models": "模型清單", "chat": "對話"}[check.reason]
+        return f"Gateway 沒有檢查 API Key：{asked} 的{request}請求得到 HTTP {values[1]}，不是 401。"
+    if (check.item, check.reason, values) == ("key", "engine", ["503"]):
+        return "推論引擎以 HTTP 503 回應，無法確認它會不會拒絕錯誤的 Key。"
+    if check.item == "process":
+        values[0] = _SERVICES[values[0]]
+    reason = f"{check.reason} {values[0]}" if check.reason == "internal-key" else check.reason
+    return _REASONS[check.item, reason].format(*values)
+
+
+def _report_check(args: argparse.Namespace, check: deploy.Check) -> None:
+    """status 以外的指令收到沒有通過的檢查就說出來。verify 的檢查是它的答案，寫到 stdout。"""
+    # 沒有做的檢查不是沒有通過；原因由程序檢查說明。
+    if check.result == "pass" or check.reason == "not-asked":
+        return
+    before = "恢復原本的設定後，" if check.when == "earlier" else ""
+    stream = sys.stdout if args.command == "verify" else sys.stderr
+    print(f"{before}{_CHECK_NAMES[check.item]}沒有通過：{_reason(check)}", file=stream, flush=True)
+
+
+def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusion: str) -> list[str]:
+    """status 最後的下一步；沒有要做的時是空的。指令的引擎一律是主機保存的那一個。"""
+    checks = [item for item in results if isinstance(item, deploy.Check)]
+    saved, leftover = _first(results, deploy.Saved), _first(results, deploy.Leftover)
+    engine = saved.engine if saved else None
+    if leftover:
+        engine = "basalt" if leftover.family == "basalt" else "llama.cpp"
+    files = _first(results, deploy.Files)
+    intact = files is None or (files.model, files.executable) == ("intact", "intact")
+
+    def restart(before: str) -> list[str]:
+        """保存的模型與執行檔完好時給 restart，否則改給重新載入的步驟。"""
+        if intact:
+            return [f"{before}：{_command(args, 'restart', engine)}"]
+        running = any(isinstance(item, deploy.Service) and item.state != "stopped" for item in results)
+        same_path = files.options[:1] == ("--model-path",)
+        return _reload_steps(args, engine, files.model, files.executable, running, [], files.options, same_path)
+
+    # 沒有檢查 Key 的 Gateway 不能留著：不論結論是什麼，只給停止指令。
+    if any(check.result == "open" for check in checks):
+        # 操作進行中時 stop 會被拒絕。
+        before = "等那個操作結束，" if conclusion == "busy" else ""
+        return [f"{before}先停止服務：{_command(args, 'stop', engine)}"]
+    if conclusion == "leftover":
+        other = [_other_deployment(leftover.family).lstrip()] if leftover.other else []
+        return [f"停止它們：{_command(args, 'stop', engine)}", *other]
+    # 模型檢查的原因與它的值。
+    model = [(check.reason, *check.values) for check in checks if check.item == "model"]
+    if conclusion == "no-answer" or conclusion == "unknown" and any(said[0] in ("http", "format") for said in model):
+        lasting = restart("一直這樣時重新啟動")
+        if not intact:
+            lasting = ["一直這樣時，才照下面的步驟做：", *lasting]
+        return [f"稍後再看一次：{_command(args, 'status', engine)}", *lasting]
+    if conclusion == "unknown" and {("internal-key", "missing"), ("internal-key", "refused")} & set(model):
+        return restart("重新啟動")
+    if conclusion == "partly":
+        foreign = any(check.reason == "foreign" for check in checks)
+        first = ["先處理占用 port 的那個程式，再做下面的步驟。"] if foreign else []
+        return [*first, *restart("重新啟動")]
+    if conclusion == "key-failed":
+        return restart("重新啟動")
+    if conclusion == "different":
+        return restart("載入已保存的設定")
+    return []
+
+
+def _print_status(args: argparse.Namespace, stream: _Stream, status: int) -> int:
+    """依序印出結論、原因、保存與載入的設定、服務，最後是下一步。"""
+    if stream.refused:
+        return EXIT_FAILED
+    results = stream.results
+    saved, loaded = _first(results, deploy.Saved), _first(results, deploy.Loaded)
+    failed = status != 0 and not stream.busy
+    if stream.busy:
+        conclusion = "busy"  # 這一行在收到時已經印出
+    elif failed:
+        if saved is None:
+            return EXIT_FAILED
+        checked = any(isinstance(item, deploy.Check) and item.item == "process" for item in results)
+        conclusion = "incomplete" if checked else "no-processes"
+    elif (conclusion := deploy.conclude(results)) is None:
+        return EXIT_OK
+    lines = []
+    if conclusion == "leftover":
+        lines.append(_CONCLUSIONS[conclusion].format(_FAMILIES[_first(results, deploy.Leftover).family]))
+    elif conclusion != "busy":
+        lines.append(_CONCLUSIONS[conclusion])
+    services = [item for item in results if isinstance(item, deploy.Service)]
+    listening = any(service.name == "gateway" and service.state == "listening" for service in services)
+    for check in results:
+        if not isinstance(check, deploy.Check) or check.result == "pass":
+            continue
+        # 「已停止」已經說了；Gateway 沒有在監聽時，沒有檢查它的 Key 檢查不必說。
+        if check.reason == "stopped" and conclusion == "stopped":
+            continue
+        if (check.item, check.reason) == ("key", "not-asked") and not listening:
+            continue
+        lines.append(_reason(check))
+    if loaded and loaded.model:
+        missing = [item for item in ("context", "parallel") if not getattr(loaded, item)]
+        if saved and saved.engine == "basalt" and "parallel" in missing:
+            missing.remove("parallel")
+        lines += [f"讀不到執行中的 {item}，沒有列入檢查。" for item in missing]
+    for title, record in (("已保存的設定", saved), ("載入的設定", loaded)):
+        said = [
+            f"{_SETTINGS[item]} {clean_value(value)}"
+            for item in ("engine", "name", "model", "context", "parallel")
+            if (value := getattr(record, item, ""))
+        ]
+        if said:
+            lines.append(f"{title}：{'，'.join(said)}")
+    lines += [
+        f"{_SERVICES[service.name].rstrip()}：PID {'、'.join(service.pids)}，port {service.port}"
+        for service in services if service.pids
+    ]
+    lines += _next_steps(args, results, conclusion)
+    for line in lines:
+        print(line)
+    return EXIT_FAILED if failed or conclusion in ("no-processes", "unknown") else EXIT_OK
+
+
+def _report_fact(args: argparse.Namespace, fact: deploy.Fact, results: list[deploy.Result] | None = None) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
     # status 的拒絕和其他指令一樣寫到 stderr。
-    on_stderr = (deploy.NoDeployment, deploy.EngineNeeded, deploy.Unreadable)
-    stream = sys.stderr if isinstance(fact, on_stderr) else sys.stdout
+    stream = sys.stderr if isinstance(fact, _REFUSALS) else sys.stdout
     if isinstance(fact, deploy.EngineNeeded):
         report = refusal = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
     elif isinstance(fact, deploy.NoModel):
@@ -308,15 +493,14 @@ def _report_fact(
             refusal += _other_deployment(fact.family)
         report = refusal
     elif isinstance(fact, deploy.Different):
-        report = refusal = _different(args, fact, results or [])
+        differences = [item for item in results or [] if isinstance(item, deploy.Difference)]
+        report = refusal = _different(args, fact, differences)
     elif isinstance(fact, deploy.OtherRunning):
         engine = "basalt" if fact.family == "basalt" else "llama.cpp"
         refusal = f"{_FAMILIES[fact.family]} 的服務正在這台主機上執行。先停止它：{_command(args, 'stop', engine)}"
         report = refusal
     elif isinstance(fact, deploy.PortTaken):
-        refusal = f"Port {fact.port} 被別的程式占用，這台主機沒有顯示是哪個程式。"
-        if fact.pid is not None:
-            refusal = f"Port {fact.port} 被別的程式占用：{clean_value(fact.program)}（PID {fact.pid}）。"
+        refusal = _port_held(fact.port, fact.pid, fact.program)
         if fact.gateway:
             refusal += f"\n這個部署的 Gateway 仍在執行，要停止它：{_command(args, 'stop', args.engine)}"
         report = refusal
@@ -375,7 +559,8 @@ class _Stream:
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.refused = False
-        self.results: list[deploy.Difference] = []
+        self.busy = False  # 另一個操作正在執行；prepare 不算
+        self.results: list[deploy.Result] = []
         self._args = args
         self._line = ""  # stdout 還沒收到換行的部分
         self._cleaners = {"stdout": TextCleaner(), "stderr": TextCleaner()}
@@ -403,10 +588,13 @@ class _Stream:
         before = self._cleaners["stdout"].clean(before + "\n")
         if before.strip():
             sys.stdout.write(before)
-        if isinstance(fact, deploy.Difference):
+        if isinstance(fact, deploy.Result):
             self.results.append(fact)
+            if isinstance(fact, deploy.Check) and self._args.command != "status":
+                _report_check(self._args, fact)
             return
-        self.refused = self._args.command != "status"
+        self.refused |= self._args.command != "status" or isinstance(fact, _REFUSALS)
+        self.busy |= isinstance(fact, deploy.Busy) and fact.operation != "prepare"
         _report_fact(self._args, fact, self.results)
 
     def _print(self, name: str, text: str) -> None:
@@ -481,14 +669,29 @@ def _prepare(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _action(args: argparse.Namespace) -> int:
-    with closing(_Stream(args)) as stream:
-        result = deploy.run_action(_transport(args), args.command, None, stream, args.engine)
-    if result.exit_status != 0:
+def _finish(args: argparse.Namespace, stream: _Stream, status: int) -> int:
+    """腳本以 status 結束之後下結論，回傳 risu 的 exit status。"""
+    if args.command == "status":
+        return _print_status(args, stream, status)
+    if args.command == "verify" and status != 0:
+        checks = [item for item in stream.results if isinstance(item, deploy.Check)]
+        saved = _first(stream.results, deploy.Saved)
+        engine = saved.engine if saved else args.engine
+        if any(check.result == "open" for check in checks):
+            print(f"先停止服務：{_command(args, 'stop', engine)}")
+        elif any((check.item, check.reason) == ("key", "key-file") for check in checks):
+            print(f"重新啟動：{_command(args, 'restart', engine)}")
+    if status != 0:
         return EXIT_FAILED
     if args.command == "restart":
         print(f"\n要顯示 API Key：{_command(args, 'key', args.engine)}")
     return EXIT_OK
+
+
+def _action(args: argparse.Namespace) -> int:
+    with closing(_Stream(args)) as stream:
+        result = deploy.run_action(_transport(args), args.command, None, stream, args.engine)
+    return _finish(args, stream, result.exit_status)
 
 
 def _key(args: argparse.Namespace) -> int:
@@ -506,8 +709,8 @@ def _key(args: argparse.Namespace) -> int:
         # 被拒絕時腳本在 stdout 回報事實。
         for line in result.stdout.splitlines():
             _, fact = deploy.parse_fact(line)
-            # difference 只是拒絕的一部分，單獨出現時沒有要印的東西。
-            if fact and not isinstance(fact, deploy.Difference):
+            # 回報狀況的事實不是拒絕，單獨出現時沒有要印的東西。
+            if fact and not isinstance(fact, deploy.Result):
                 _report_fact(args, fact)
         return EXIT_FAILED
     sys.stdout.write(clean_text(result.stdout))

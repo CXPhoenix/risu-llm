@@ -2,7 +2,7 @@
 
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from risu.preflight import DROP_HUB_TOKENS, ENV_PRELUDE, ProtocolError, remote_script
@@ -329,14 +329,168 @@ class Different:
     options: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Saved:
+    """Remote Host 上已保存的設定；context 與 parallel 可能是空的。"""
+
+    engine: str
+    name: str
+    model: str
+    context: str
+    parallel: str
+
+
+@dataclass(frozen=True)
+class Files:
+    """保存的模型檔與推論引擎程式的狀態，與讓 switch 載入已保存模型的選項；意思同 Different。"""
+
+    model: str
+    executable: str
+    options: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Service:
+    """name（engine 或 gateway）這個服務的狀態：listening、silent（有程序沒有監聽）或 stopped。"""
+
+    name: str
+    state: str
+    port: int
+    pids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Loaded:
+    """執行中的推論引擎載入的模型；問不到的值是空的。"""
+
+    name: str
+    model: str
+    context: str
+    parallel: str
+
+
+@dataclass(frozen=True)
+class Check:
+    """一項檢查的結果。when 是檢查時比對的設定：saved、requested 或 earlier；通過時沒有 reason。"""
+
+    when: str
+    item: str
+    result: str
+    reason: str = ""
+    values: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Leftover:
+    """family 沒有保存的設定，但 RISU 啟動的服務還在執行；other 表示另一個家族有部署。"""
+
+    family: str
+    other: bool
+
+
+# 只回報狀況的事實：CLI 先收著，最後一起使用。
+Result = Difference | Saved | Files | Service | Loaded | Check | Leftover
+
+
+def conclude(results: Sequence[Result]) -> str | None:
+    """status 的結論：依序第一個符合的。沒有回報保存的設定時是 None（Basalt 的腳本還沒有回報）。"""
+    if any(isinstance(item, Leftover) for item in results):
+        return "leftover"
+    if not any(isinstance(item, Saved) for item in results):
+        return None
+    process, model, key = (
+        [check for check in results if isinstance(check, Check) and check.item == item]
+        for item in ("process", "model", "key")
+    )
+    if not process:
+        return "no-processes"
+    stopped = {item.name for item in results if isinstance(item, Service) and item.state == "stopped"}
+    if stopped == {"engine", "gateway"}:
+        return "stopped"
+    if any(check.result == "fail" for check in process):
+        return "partly"
+    if any(check.result == "no-answer" for check in model + key):
+        return "no-answer"
+    if any(check.result == "fail" for check in model):
+        return "different"
+    # 因為 Key 而問不到模型時不停在這裡：先看 Key 檢查。
+    if not model or any(check.reason in ("http", "format", "not-asked") for check in model):
+        return "unknown"
+    if any(check.result in ("fail", "open") for check in key):
+        return "key-failed"
+    if not key or any(check.result == "unknown" for check in key) or any(check.result != "pass" for check in model):
+        return "unknown"
+    return "running"
+
+
 Fact = (
     Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning | Unreadable
-    | NoModel | Difference | Different
+    | NoModel | Different | Result
 )
 
 
 # different 最後的已保存模型：只接受完整的一組選項。
 _SAVED_MODEL = ([], ["--model-path"], ["--repo", "--revision"], ["--repo", "--file", "--revision"])
+
+
+def _saved_files(model: str, executable: str, options: list[str]) -> bool:
+    """different 與 files 共用的部分：保存的模型與執行檔的狀態，和已保存模型的選項。"""
+    names, given = options[0::2], options[1::2]
+    if model not in ("missing", "moved", "changed", "intact") or executable not in ("missing", "intact"):
+        return False
+    return names in _SAVED_MODEL and len(names) == len(given) and all(given)
+
+
+# check 的每一種原因與它後面的值的格式。
+_NUMBER = "[0-9]{1,5}"
+_SERVICE = "engine|gateway"
+_ASKED = ("none|wrong", _NUMBER)
+_CHECKS = {
+    ("process", "fail", "stopped"): (_SERVICE,),
+    ("process", "fail", "silent"): (_SERVICE, _NUMBER),
+    ("process", "fail", "foreign"): (_NUMBER, "[0-9]{0,10}", ".*"),
+    **{("model", "fail", setting): (".*", ".*") for setting in ("name", "path", "context", "parallel")},
+    ("model", "no-answer", "timeout"): (),
+    ("model", "no-answer", "busy"): (_NUMBER,),
+    ("model", "unknown", "http"): (_NUMBER,),
+    ("model", "unknown", "format"): (),
+    ("model", "unknown", "key-refused"): (_NUMBER,),
+    ("model", "unknown", "key-file"): (),
+    ("model", "unknown", "internal-key"): ("missing|unusable|refused",),
+    ("model", "unknown", "not-asked"): (),
+    ("key", "open", "models"): _ASKED,
+    ("key", "open", "chat"): _ASKED,
+    ("key", "no-answer", "unconfirmed"): (),
+    ("key", "no-answer", "timeout"): (),
+    ("key", "no-answer", "busy"): (_NUMBER,),
+    ("key", "fail", "engine"): (_NUMBER,),
+    ("key", "fail", "valid"): (_NUMBER,),
+    ("key", "fail", "outside"): (".*", _NUMBER),
+    ("key", "fail", "key-file"): (".*",),
+    ("key", "unknown", "not-asked"): (),
+    ("reply", "fail", "empty"): (),
+    ("reply", "fail", "reasoning"): (),
+    ("reply", "fail", "format"): (),
+    ("reply", "fail", "http"): (_NUMBER,),
+    ("reply", "fail", "timeout"): (),
+}
+
+
+def _port(text: str) -> bool:
+    return bool(re.fullmatch(_NUMBER, text)) and 1 <= int(text) <= 65535
+
+
+def _check(values: list[str]) -> Check | None:
+    """check 之後的值：哪一次、項目、結果，沒有通過時再加原因與它的值。"""
+    if len(values) < 3 or values[0] not in ("saved", "requested", "earlier"):
+        return None
+    when, item, result, *rest = values
+    if result == "pass":
+        return Check(when, item, result) if item in ("process", "model", "key", "reply") and not rest else None
+    shapes = _CHECKS.get((item, result, *rest[:1]))
+    if shapes is None or len(rest) != len(shapes) + 1 or not all(map(re.fullmatch, shapes, rest[1:])):
+        return None
+    return Check(when, item, result, rest[0], tuple(rest[1:]))
 
 
 def parse_fact(line: str) -> tuple[str, Fact | None]:
@@ -358,7 +512,7 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
         return before, Missing(values[1])
     if marker and len(values) == 5 and values[0] == "port" and values[4] in ("", "gateway"):
         port, pid = values[1], values[2]
-        if re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535 and re.fullmatch(r"[0-9]{0,10}", pid):
+        if _port(port) and re.fullmatch(r"[0-9]{0,10}", pid):
             return before, PortTaken(int(port), int(pid) if pid else None, values[3], values[4] == "gateway")
     families = ([_CLASSIC.family], [_BASALT.family])
     extras = ([], ["other"], ["leftover"], ["other", "leftover"])
@@ -377,10 +531,23 @@ def parse_fact(line: str) -> tuple[str, Fact | None]:
             return before, Difference(*values[1:])
     if marker and len(values) >= 4 and values[0] == "different":
         model, executable, service, *options = values[1:]
-        if model in ("missing", "moved", "changed", "intact") and executable in ("missing", "intact"):
-            names, given = options[0::2], options[1::2]
-            if service in ("running", "stopped") and names in _SAVED_MODEL and len(names) == len(given) and all(given):
-                return before, Different(model, executable, service == "running", tuple(options))
+        if service in ("running", "stopped") and _saved_files(model, executable, options):
+            return before, Different(model, executable, service == "running", tuple(options))
+    if marker and len(values) >= 3 and values[0] == "files" and _saved_files(values[1], values[2], values[3:]):
+        return before, Files(values[1], values[2], tuple(values[3:]))
+    if marker and len(values) == 6 and values[0] == "saved" and values[1] in ENGINES:
+        if all(re.fullmatch("[0-9]*", value) for value in values[4:]):
+            return before, Saved(*values[1:])
+    if marker and len(values) == 5 and values[0] == "service" and values[1] in ("engine", "gateway"):
+        state, port, pids = values[2:]
+        if state in ("listening", "silent", "stopped") and _port(port) and re.fullmatch("[0-9 ]*", pids):
+            return before, Service(values[1], state, int(port), tuple(pids.split()))
+    if marker and len(values) == 5 and values[0] == "loaded":
+        return before, Loaded(*values[1:])
+    if marker and values[0] == "leftover" and values[1:2] in families and values[2:] in ([], ["other"]):
+        return before, Leftover(values[1], "other" in values[2:])
+    if marker and values[0] == "check" and (check := _check(values[1:])):
+        return before, check
     return line, None
 
 
