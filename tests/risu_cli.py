@@ -4,6 +4,7 @@ import ctypes
 import os
 import shutil
 import signal
+import string
 import subprocess
 import sys
 import sysconfig
@@ -40,11 +41,25 @@ def ssh_options(host, client_key) -> list[str]:
 
 
 def command_words(host, client_key, name: str, *chosen: str) -> list[str]:
-    """risu 訊息裡應該給出的指令（不含程式名稱）拆成的字詞：同一組連線參數，加上 chosen。"""
+    """risu 訊息裡應該給出的指令（不含程式名稱）拆成的字詞：同一組連線參數，加上 chosen。
+
+    Windows 上的路徑以斜線寫出。
+    """
     return [
-        name, "root@127.0.0.1", "-p", str(host.port), "-i", str(client_key),
-        "--known-hosts", str(host.known_hosts), *chosen,
+        name, "root@127.0.0.1", "-p", str(host.port), "-i", Path(client_key).as_posix(),
+        "--known-hosts", Path(host.known_hosts).as_posix(), *chosen,
     ]
+
+
+def command_text(words: list[str]) -> str:
+    """訊息裡指令的寫法：只含安全字元的字詞原樣，其他以單引號包住。"""
+    safe = set(string.ascii_letters + string.digits + "._/:@+=-")
+    return " ".join(word if word and set(word) <= safe else f"'{word}'" for word in words)
+
+
+def environment_with_risu() -> dict[str, str]:
+    """貼到 shell 執行指令用的環境變數：risu 在 PATH 上，其他和直接執行時相同。"""
+    return _environment({"PATH": f"{Path(_RISU).parent}{os.pathsep}{os.environ['PATH']}"})
 
 
 def _environment(extra: dict[str, str] | None) -> dict[str, str]:

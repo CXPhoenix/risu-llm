@@ -8,7 +8,7 @@ import pytest
 from probes import (
     ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, shows_no_key,
 )
-from risu_cli import command_words, risu, ssh_options
+from risu_cli import command_text, command_words, risu, ssh_options
 from stand_ins import models
 
 
@@ -58,7 +58,7 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
             "API Key 檔案：/workspace/student-llm/secrets/api-key.txt（內容不顯示）",
         ]
         progress = "已驗證 1 把金鑰與公開路由，執行一次短推論……"
-    host_words = shlex.join(command_words(machine, client_key, "key")[1:])
+    host_words = command_text(command_words(machine, client_key, "key")[1:])
 
     code, out, err = risu("deploy", *host, "--engine", engine, *source)
     assert code == 0, out + err
