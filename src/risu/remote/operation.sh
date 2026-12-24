@@ -190,7 +190,7 @@ risu_has_state() {
     (( ${#MEMBERS[@]} + ${#UNKNOWN[@]} ))
 }
 
-# stop 指定的家族沒有狀態：回報事實後結束；另一個家族有狀態時多一個值。
+# 要操作的家族沒有狀態：回報事實後結束；另一個家族有狀態時多一個值。
 risu_report_no_deployment() {
     local other=basalt extra=''
     [[ $1 != basalt ]] || other=classic

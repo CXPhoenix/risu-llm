@@ -139,13 +139,23 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
         "Basalt 尚未完成首次部署。\n"
         "這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。\n" + unchanged
     ))
+    # 兩種部署都在而沒有指定；另一個家族的服務在執行時給出停止它的指令。
+    needed = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。\n"
+    assert shown("RISU-FACT\tengine-needed\n") == ("", needed + unchanged)
+    for family, running, engine in (("basalt", "Basalt", "basalt"), ("classic", "llama.cpp／vLLM", "llama.cpp")):
+        assert shown(f"RISU-FACT\tother-running\t{family}\n") == (
+            "", f"{running} 的服務正在這台主機上執行。先停止它：risu stop gpu --engine {engine}\n{unchanged}"
+        )
     # prepare 安裝系統套件時，那一行多一個值。
     installing = "risu prepare 正在這台主機上安裝系統套件，要等它做完"
     assert shown(f"RISU-FACT\tbusy\tprepare\t-\t{started}\tpackages\n") == (
         "", f"{installing}，開始時間 {when}。\n這次的 restart 沒有執行，主機上沒有任何變更。\n"
     )
     # 不認得的名稱與值的數目不對，當作一般文字清理後顯示。
-    for values in ("port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra", "unknown\tflock"):
+    for values in (
+        "port\t18081", "busy\tswitch\tclassic", "missing\tflock\textra", "unknown\tflock",
+        "engine-needed\textra", "other-running", "other-running\tvllm", "other-running\tbasalt\textra",
+    ):
         assert shown(f"\x1b[31mRISU-FACT\t{values}\x1b[0m\n") == (f"RISU-FACT\t{values}\n", "")
 
 

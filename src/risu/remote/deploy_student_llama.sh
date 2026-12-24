@@ -55,7 +55,7 @@ case "$ACTION" in
   key|rotate-key|add-students) [[ $# -eq 2 ]] || { echo 'key/rotate-key 需代號；add-students 需人數（教師版）。' >&2; exit 2; } ;;
   *) echo '用法：[deploy|switch|restart|status|stop|verify]；教師另有 key/rotate-key ID、add-students N。' >&2; exit 2 ;;
 esac
-# 本腳本由 runnable_script() 和 operation.sh、processes.sh 組在一起執行，不能單獨執行。
+# 本腳本由 runnable_script() 和 operation.sh、processes.sh、settings.sh 組在一起執行，不能單獨執行。
 # RISU 在本腳本之前放了兩個不匯出的變數：LIMITS_PY 是 limits.py，RISU_PYTHON 是 manager.py 與它的模組。
 # 可由 RISU_*_SECONDS 指定的時間限制（秒）：停止服務的寬限定義在 processes.sh，其他在 limits.py。
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。
@@ -71,13 +71,6 @@ case "$(uname -m)" in x86_64) ACTUAL_CPU_ARCH=amd64 ;; aarch64) ACTUAL_CPU_ARCH=
 [[ -z "$EXPECTED_CPU_ARCH" || "$EXPECTED_CPU_ARCH" == "$ACTUAL_CPU_ARCH" ]] || { echo '所選 CPU 架構與這台機器不符；請重新選擇相容範本。' >&2; exit 1; }
 # stop 不需要 Python。
 [[ "$ACTION" == stop ]] || command -v python3 >/dev/null || { echo '請先準備 Python 3、CUDA 與所選推論引擎。' >&2; exit 1; }
-# stop 不要求保存的設定：有殘留的服務也要能停止。
-if [[ "$ACTION" == stop ]]; then
-  risu_has_state classic || risu_report_no_deployment classic
-elif [[ "$ACTION" != deploy && ! -s "$APP/config.json" ]]; then
-  echo '尚未完成首次部署。請先執行 risu deploy。' >&2
-  exit 1
-fi
 # status 與 stop 在磁碟滿時也要能用：不建立資料夾。
 if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
   mkdir -p "$APP"/{secrets,logs,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models

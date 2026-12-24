@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RISU：在 Remote Host 上部署 Basalt（https://github.com/jesdga95/basalt）。
 # 用法：deploy_basalt.sh [deploy|switch|status|verify|restart|stop]
-# 要由 runnable_script() 和 operation.sh、processes.sh 組在一起執行，不能單獨執行。
+# 要由 runnable_script() 和 operation.sh、processes.sh、settings.sh 組在一起執行，不能單獨執行。
 # 設定一律由環境變數傳入；留白代表沿用已保存的設定。
 #   MODEL_SOURCE=local        LOCAL_MODEL_PATH=/abs/model.basalt
 #   MODEL_SOURCE=huggingface  MODEL_REPO=owner/repo  MODEL_FILE=name.basalt  [HF_REVISION=main]
@@ -114,12 +114,6 @@ PLATFORM=linux-x64; SHA="$BASALT_SHA256_AMD64"
 command -v curl >/dev/null || fail '找不到 curl，請先安裝。'
 load_key
 
-# stop 不要求保存的設定：有殘留的服務也要能停止。
-if [[ "$ACTION" == stop ]]; then
-  risu_has_state basalt || risu_report_no_deployment basalt
-elif [[ "$ACTION" != deploy && ! -s "$SAVED" ]]; then
-  fail '尚未完成首次部署。請先執行 risu deploy。'
-fi
 # status 與 stop 在磁碟滿時也要能用：不建立資料夾。
 if [[ "$ACTION" != status && "$ACTION" != stop ]]; then
   mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}

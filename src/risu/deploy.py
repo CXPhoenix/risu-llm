@@ -19,7 +19,6 @@ class _Stack:
     script: str
     # operation.sh 與訊息用的家族名稱。
     family: str
-    state_file: str
     key_file: str
 
 
@@ -27,13 +26,11 @@ class _Stack:
 _CLASSIC = _Stack(
     script="deploy_student_llama.sh",
     family="classic",
-    state_file="/workspace/student-llm/config.json",
     key_file="/workspace/student-llm/secrets/api-key.txt",
 )
 _BASALT = _Stack(
     script="deploy_basalt.sh",
     family="basalt",
-    state_file="/workspace/basalt-llm/risu.env",
     key_file="/workspace/basalt-llm/secrets/api-key.txt",
 )
 
@@ -44,6 +41,8 @@ _OPERATION = "operation.sh"
 _SESSION = "session.sh"
 # 辨認並結束自己啟動的服務程序；組在部署腳本之前。
 _PROCESSES = "processes.sh"
+# 決定操作哪一個家族，或拒絕；組在 processes.sh 之後。
+_SETTINGS = "settings.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
 _MODULES = ("limits", "nginx_audit", "supervise_vllm")
@@ -52,12 +51,12 @@ _MODULES = ("limits", "nginx_audit", "supervise_vllm")
 def runnable_script(name: str) -> str:
     """部署腳本與它用到的檔案組成的一段文字；存成檔案可以用 `bash <檔案> <動作>` 執行。"""
     family = _BASALT.family if name == _BASALT.script else _CLASSIC.family
-    shared = [remote_script(_OPERATION), remote_script(_PROCESSES)]
-    return "\n".join([*shared, f"risu_family {family}", _script(name)])
+    shared = [remote_script(_OPERATION), remote_script(_PROCESSES), remote_script(_SETTINGS)]
+    return "\n".join([*shared, f"risu_select {family}", _script(name)])
 
 
 def _script(name: str) -> str:
-    """部署腳本與它用到的 Python；操作的鎖（operation.sh）與 processes.sh 由呼叫端組在前面。"""
+    """部署腳本與它用到的 Python；operation.sh、processes.sh 與 settings.sh 由呼叫端組在前面。"""
     script = remote_script(name)
     if name != _CLASSIC.script:
         return script
@@ -154,20 +153,6 @@ def model_settings(
 
 # 不是 root 時讀不到 /workspace，不能據此判斷主機上有沒有 Deployment。
 _REQUIRE_ROOT = "[[ $EUID -eq 0 ]] || { echo '請以 root 登入 Remote Host。' >&2; exit 1; }"
-_NOT_DEPLOYED = "echo '尚未完成首次部署。請先執行 risu deploy。' >&2; exit 1"
-
-# 沒有指定引擎時，由 Remote Host 上哪一個家族有狀態（operation.sh 的 risu_has_state）來決定。
-_DETECT = f"""
-has_classic=''; has_basalt=''
-! risu_has_state classic || has_classic=1
-! risu_has_state basalt || has_basalt=1
-if [[ $has_classic && $has_basalt ]]; then
-    echo '這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。' >&2; exit 2
-elif [[ $has_basalt ]]; then stack=basalt
-elif [[ $has_classic ]]; then stack=classic
-else {_NOT_DEPLOYED}
-fi
-"""
 
 
 # 傳回 Key 檔的內容；不是一般檔案（不存在、指向不存在的 link、資料夾、FIFO）時不開啟它。
@@ -201,14 +186,14 @@ def run_action(
     else:
         lines.append(DROP_HUB_TOKENS)
     lines += [_REQUIRE_ROOT, f"set -- {action}", remote_script(_OPERATION), remote_script(_PROCESSES)]
+    lines.append(remote_script(_SETTINGS))
     if engine:
         stack = _stack(engine)
-        lines += [f"risu_family {stack.family}", _script(stack.script)]
+        lines += [f"risu_select {stack.family}", _script(stack.script)]
     else:
         lines += [
-            _DETECT,
-            'risu_family "$stack"',
-            "if [[ $stack == basalt ]]; then",
+            "risu_select ''",
+            "if [[ $risu_kind == basalt ]]; then",
             _script(_BASALT.script),
             "else",
             _script(_CLASSIC.script),
@@ -256,13 +241,28 @@ class PortTaken:
 
 @dataclass(frozen=True)
 class NoDeployment:
-    """stop 指定的家族在 Remote Host 上沒有 Deployment；other 表示另一個家族有。"""
+    """要操作的家族在 Remote Host 上沒有 Deployment；other 表示另一個家族有。"""
 
     family: str
     other: bool
 
 
-def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | NoDeployment | None]:
+@dataclass(frozen=True)
+class EngineNeeded:
+    """Remote Host 上兩個家族都有狀態，而指令沒有指定要操作哪一個。"""
+
+
+@dataclass(frozen=True)
+class OtherRunning:
+    """要啟動服務時，另一個家族 family 的服務正在 Remote Host 上執行。"""
+
+    family: str
+
+
+Fact = Busy | Missing | PortTaken | NoDeployment | EngineNeeded | OtherRunning
+
+
+def parse_fact(line: str) -> tuple[str, Fact | None]:
     """找出一行輸出裡的事實，回傳它之前的文字（login shell 可能先印出文字）與事實。
 
     不是認得的事實時回傳整行與 None。
@@ -286,6 +286,10 @@ def parse_fact(line: str) -> tuple[str, Busy | Missing | PortTaken | NoDeploymen
     families = ([_CLASSIC.family], [_BASALT.family])
     if marker and values[0] == "no-deployment" and values[1:2] in families and values[2:] in ([], ["other"]):
         return before, NoDeployment(values[1], values[2:] == ["other"])
+    if marker and values == ["engine-needed"]:
+        return before, EngineNeeded()
+    if marker and values[0] == "other-running" and values[1:] in families:
+        return before, OtherRunning(values[1])
     return line, None
 
 
@@ -306,19 +310,15 @@ def read_key(transport: Transport, engine: str | None = None) -> CommandResult:
 
     成功時 stdout 只有去掉前後空白的 Key 與一個換行。Key 檔不能用或讀不到時丟出 KeyFileError。
     """
-    if engine:
-        stack = _stack(engine)
-        choose = (
-            f"if [[ ! -s {shlex.quote(stack.state_file)} ]]; then {_NOT_DEPLOYED}; fi\n"
-            f"key={shlex.quote(stack.key_file)}"
-        )
-    else:
-        choose = (
-            _DETECT
-            + f"if [[ $stack == basalt ]]; then key={shlex.quote(_BASALT.key_file)}; "
-            + f"else key={shlex.quote(_CLASSIC.key_file)}; fi"
-        )
-    lines = [DROP_HUB_TOKENS, _REQUIRE_ROOT, "set -- key", remote_script(_OPERATION), choose, _READ_KEY]
+    family = _stack(engine).family if engine else "''"
+    lines = [DROP_HUB_TOKENS, _REQUIRE_ROOT, "set -- key"]
+    lines += [remote_script(_OPERATION), remote_script(_PROCESSES), remote_script(_SETTINGS)]
+    lines += [
+        f"risu_select {family}",
+        f"if [[ $risu_kind == basalt ]]; then key={shlex.quote(_BASALT.key_file)}; "
+        f"else key={shlex.quote(_CLASSIC.key_file)}; fi",
+        _READ_KEY,
+    ]
     result = transport.run_script("\n".join(lines))
     if result.exit_status not in (0, 3, 4):
         return result

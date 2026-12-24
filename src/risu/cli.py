@@ -148,18 +148,25 @@ def _host_words(args: argparse.Namespace) -> str:
     return shlex.join(words)
 
 
-def _command(args: argparse.Namespace, name: str) -> str:
-    """可以直接貼上的 risu 指令：同一組連線參數，args.engine 有值才帶上 --engine。"""
-    engine = f" --engine {args.engine}" if args.engine else ""
-    return f"risu {name} {_host_words(args)}{engine}"
+def _command(args: argparse.Namespace, name: str, engine: str | None = None) -> str:
+    """可以直接貼上的 risu 指令：同一組連線參數；engine 或 args.engine 有值才帶上 --engine。"""
+    engine = engine or args.engine
+    option = f" --engine {engine}" if engine else ""
+    return f"risu {name} {_host_words(args)}{option}"
 
 
-def _report_fact(
-    args: argparse.Namespace, fact: deploy.Busy | deploy.Missing | deploy.PortTaken | deploy.NoDeployment
-) -> None:
+def _report_fact(args: argparse.Namespace, fact: deploy.Fact) -> None:
     """status 把事實當作回報的一部分；其他指令說明自己被拒絕。"""
     command = args.command
-    if isinstance(fact, deploy.PortTaken):
+    # status 的拒絕和其他指令一樣寫到 stderr。
+    stream = sys.stderr if isinstance(fact, (deploy.NoDeployment, deploy.EngineNeeded)) else sys.stdout
+    if isinstance(fact, deploy.EngineNeeded):
+        report = refusal = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
+    elif isinstance(fact, deploy.OtherRunning):
+        engine = "basalt" if fact.family == "basalt" else "llama.cpp"
+        refusal = f"{_FAMILIES[fact.family]} 的服務正在這台主機上執行。先停止它：{_command(args, 'stop', engine)}"
+        report = refusal
+    elif isinstance(fact, deploy.PortTaken):
         refusal = f"Port {fact.port} 被別的程式占用，這台主機沒有顯示是哪個程式。"
         if fact.pid is not None:
             refusal = f"Port {fact.port} 被別的程式占用：{clean_value(fact.program)}（PID {fact.pid}）。"
@@ -194,7 +201,7 @@ def _report_fact(
             report, refusal = f"操作進行中：{who.removeprefix('risu ')}", f"{who}正在這台主機上執行"
         report, refusal = f"{report}，{when}", f"{refusal}，{when}。"
     if command == "status":
-        print(report, flush=True)
+        print(report, file=stream, flush=True)
     else:
         print(f"{refusal}\n這次的 {command} 沒有執行，主機上沒有任何變更。", file=sys.stderr, flush=True)
 

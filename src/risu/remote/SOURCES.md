@@ -4,7 +4,7 @@
 
 | 檔案 | 來源 | 取得日期 | SHA-256 取得時（LF 行尾） | SHA-256 隨套件發行（LF 行尾） |
 |---|---|---|---|---|
-| `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `0f1060588788625bd14bfd2c29f8649d9943b8892e9ebb18c7cb5987a168479d` |
+| `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `d490502df3a5530d5e62478a3b9a2fff49eeda1ae0adce51edf879806dd57dd6` |
 | `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `c00239929fdc03df188ab9b75c38883522ca78c0d8d8a9e519cc1d8067e6ca46` |
 | `limits.py` | RISU 自行撰寫；載入與回覆的時間限制：名稱與預設值 | — | — | — |
 | `nginx_audit.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `b2b33fbfdb9732b361d1c9e82d700e8cc3bae413ac4aca60fa69c90256a7fa8a` |
@@ -16,9 +16,10 @@
 | `operation.sh` | RISU 自行撰寫；一台 Remote Host 一次只執行一個操作的鎖與操作紀錄 | — | — | — |
 | `session.sh` | RISU 自行撰寫；SSH session 結束時結束進行中的步驟 | — | — | — |
 | `processes.sh` | RISU 自行撰寫；辨認 RISU 啟動、仍在執行的服務程序與 port 由誰監聽，列出並結束服務程序；停止服務的寬限 | — | — | — |
+| `settings.sh` | RISU 自行撰寫；決定指令操作哪一個家族的部署，不能進行時回報原因 | — | — | — |
 | `deploy_basalt.sh` | RISU 自行撰寫；Caddyfile 的內容取自 `deploy_student_llama.sh`；Basalt 與 Caddy 的版本與 SHA-256 釘在腳本開頭 | — | — | — |
 
-`manager.py`、`nginx_audit.py` 與 `supervise_vllm.py` 原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把 `operation.sh`、`processes.sh`、四個 `.py` 檔和腳本組成一段文字；要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：
+`manager.py`、`nginx_audit.py` 與 `supervise_vllm.py` 原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把 `operation.sh`、`processes.sh`、`settings.sh`、四個 `.py` 檔和腳本組成一段文字；要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：
 
 ```bash
 uv run python -c "import pathlib; from risu.deploy import runnable_script; pathlib.Path('deploy.sh').write_bytes(runnable_script('deploy_student_llama.sh').encode())"
