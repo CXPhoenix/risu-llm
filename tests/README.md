@@ -95,11 +95,15 @@ finally:
 | `models-redirect` | 內容是網址開頭；帶有效 Key 的 `GET /v1/models` 回 302，`Location` 是它加上原本的路徑 |
 | `chat-redirect` | 同 `models-redirect`，用在非串流的對話請求（記下 `chat` 之後） |
 | `stream-redirect` | 同 `models-redirect`，用在串流的對話請求（記下 `chat` 之後） |
+| `models-delay` | 內容是秒數，或 `held`（等到行為檔移除）；帶有效 Key 的 `GET /v1/models` 記下 `models` 後延遲回覆 |
+| `models-status` | 內容是 HTTP status；帶有效 Key 的 `GET /v1/models` 以它回覆（在 `models-delay` 之後） |
+| `accept-any-key` | 任何請求（不論帶不帶 Key）都當成帶了有效 Key |
+| `reply-status` | 內容是 HTTP status；帶有效 Key 的對話請求記下 `chat` 後以它回覆 |
 | `reply-text` | 帶有效 Key 的對話請求以 200 回覆這段文字（在 `reply-delay` 之後） |
 | `worker` | 引擎啟動時多開一個不理會 SIGTERM、環境是空的子程序，程序名稱是 `engine-worker`。引擎啟動前設定 |
 | `log-text` | 只有 `basalt`：記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束。引擎啟動前設定 |
 
-事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
+事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流）、`models`（`models-delay` 生效時）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
 
 ```python
 set_behaviour(container, "reply-delay", "60")
@@ -124,6 +128,7 @@ if behaviour("health-error") is not None and self.path == "/health":
 
 ## Key 與訊息的輔助函式
 
+- `probes.replace_gateway(container, caddyfile, family="classic")`：結束這個家族的 Gateway，以同一支 Caddy、這個 Caddyfile 與家族標記啟動一個，等它監聽後回傳 PID。Caddyfile 可能含 Key，由 stdin 傳入，檔案權限 600。
 - `probes.shows_no_key(output, *keys)`：`output` 裡沒有任何一把 Key 的連續 12 個字元（開頭的 `sk-risu-` 或 `sk-` 不算）；較短的 Key 看整把。
 - `probes.gateway_status()` 與 `probes.engine_status()`：帶或不帶 Key 向 Gateway 或引擎的 port 送 GET，回傳 HTTP status；Key 由 stdin 傳給容器裡的 `curl`。
 - `risu_cli.command_words()`：`risu` 訊息裡應該給出的指令，拆成字詞；`command_text()` 是它在訊息裡的寫法（引號規則）。
@@ -198,6 +203,7 @@ v0.1.0 的部署用 `tests/v010.py`：`v010.held_deploy(container, engine, setti
 |---|---|---|---|
 | `RISU_LOAD_LIMIT_SECONDS` | 等引擎載入模型 | 900 | 1800 |
 | `RISU_REPLY_LIMIT_SECONDS` | 驗證時等回覆 | 300 | 300 |
+| `RISU_ANSWER_LIMIT_SECONDS` | 模型檢查與 Key 檢查的請求等回應 | 30 | 無 |
 | `RISU_ENGINE_GRACE_SECONDS` | 停止引擎的寬限 | 45 | 60 |
 | `RISU_GATEWAY_GRACE_SECONDS` | 停止 Gateway 的寬限 | 45 | 45 |
 

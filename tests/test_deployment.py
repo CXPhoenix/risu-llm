@@ -106,17 +106,23 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     if engine == "basalt":
         services = ["basalt: running PID {pid}", "caddy: running PID {pid}"]
         engine_line = "推論引擎：basalt（/opt/basalt）"
+        _assert_answer(
+            out, *services, "模型：class-llm", engine_line, "Gateway：caddy；公開 Port：18081；Backend：18080"
+        )
+        # 要引擎自己那一行的明確狀態：「not running」、「stopped」與只有 Gateway 在執行都不算。
+        assert re.search(rf"^{process}: running\b", out + err, re.MULTILINE), out + err
     else:
-        services = [
-            "llama: running PID {pid}" if engine == "llama.cpp" else "llama: stopped",
-            "vllm: running PID {pid}" if engine == "vllm" else "vllm: stopped",
-            "nginx: stopped",
-            "caddy: running PID {pid}",
-        ]
-        engine_line = f"推論引擎：{engine}"
-    _assert_answer(out, *services, "模型：class-llm", engine_line, "Gateway：caddy；公開 Port：18081；Backend：18080")
-    # 要引擎自己那一行的明確狀態：「not running」、「stopped」與只有 Gateway 在執行都不算。
-    assert re.search(rf"^{process}: running\b", out + err, re.MULTILINE), out + err
+        served = json.loads(in_host(name, "cat", "/workspace/student-llm/config.json"))["path"]
+        # vLLM 有監管程序與引擎兩個程序。
+        engine_pids = "{pid}、{pid}" if engine == "vllm" else "{pid}"
+        _assert_answer(
+            out,
+            "正在執行：程序、模型與 Key 的檢查都通過。",
+            f"已保存的設定：引擎 {engine}，名稱 class-llm，模型 {served}，context 8192，parallel 2",
+            f"載入的設定：名稱 class-llm，模型 {served}，context 8192，parallel 2",
+            f"推論引擎：PID {engine_pids}，port 18080",
+            "Gateway：PID {pid}，port 18081",
+        )
     printed += out + err
 
     code, out, err = risu("preflight", *host, "--engine", engine)

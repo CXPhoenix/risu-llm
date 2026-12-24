@@ -79,6 +79,30 @@ def end_foreign(container: str, pid: int) -> None:
     wait_until_gone(container, pid)
 
 
+def replace_gateway(container: str, caddyfile: str, family: str = "classic") -> int:
+    """結束這個家族的 Gateway，以同一支 Caddy、這個 Caddyfile 與家族的標記啟動一個，等它監聽後回傳它的 PID。
+
+    Caddyfile 可能含 Key：由 stdin 傳入，檔案權限 600。
+    """
+    find = (
+        'for p in /proc/[0-9]*; do case $(cat $p/comm 2>/dev/null) in caddy*) '
+        'grep -qz "^RISU_SERVICE=$1\\$" $p/environ && echo ${p#/proc/} $(readlink $p/exe);; esac; done; true'
+    )
+    ((pid, program),) = (
+        line.split() for line in in_host(container, "sh", "-c", find, "sh", family).decode().splitlines()
+    )
+    send_signal(container, int(pid), "TERM")
+    wait_until_gone(container, int(pid))
+    start = (
+        "umask 077; cat > /root/replaced.Caddyfile || exit 1; "
+        'RISU_SERVICE=$1 XDG_DATA_HOME=/tmp/replaced XDG_CONFIG_HOME=/tmp/replaced setsid "$2" run '
+        "--config /root/replaced.Caddyfile --adapter caddyfile >/tmp/replaced.log 2>&1 </dev/null & pid=$!; "
+        f"until curl -q -s -o /dev/null http://127.0.0.1:{GATEWAY_PORT}/; do sleep 0.1; done; echo $pid"
+    )
+    command = ("timeout", "30", "sh", "-c", start, "sh", family, program)
+    return int(in_host(container, *command, input=caddyfile.encode()))
+
+
 def date(container: str) -> int:
     return int(in_host(container, "date", "+%s"))
 

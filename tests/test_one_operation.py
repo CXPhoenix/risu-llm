@@ -12,6 +12,10 @@ from risu_cli import risu, start_risu, ssh_options
 _CLASSIC_LABEL = "llama.cpp／vLLM"
 # 被拒絕的 stop 也會建立或清空它自己的鎖檔。
 _STOP_LOCK = "/workspace/risu/stop.lock"
+# status 的結論那一行的開頭。
+_CONCLUSIONS = (
+    "操作進行中", "正在執行", "已停止", "部分執行", "沒有回應", "和保存的設定不同", "無法判斷狀態", "Key 檢查沒有通過", "殘留服務",
+)
 
 
 def _hold_next_engine(container: str, stand_in: str) -> float:
@@ -520,6 +524,11 @@ def test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome(new
     # 執行 restart 的 Python 被 SIGTERM 結束：紀錄沒有結果。
     restart = _start_held(container, "llama-server", "/workspace/student-llm/run/llama.json", host, "restart")
     try:
+        # 操作進行中就是結論：引擎這時回答不了，status 仍以 0 結束，也沒有第二個結論。
+        code, out, err = risu("status", *host)
+        assert code == 0, out + err
+        assert [line.split("：")[0] for line in out.splitlines() if line.startswith(_CONCLUSIONS)] == ["操作進行中"], out
+        assert "推論引擎沒有在監聽，所以沒有問它載入的模型。" in out.splitlines(), out
         (python,) = in_host(container, "sh", "-c", _RESTART_PYTHON).split()
         send_signal(container, int(python), "TERM")
         code, out, err = restart.wait(60)
@@ -532,7 +541,8 @@ def test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome(new
     code, out, err = risu("status", *host)
     assert code == 0, out + err
     assert f"無法判斷是否有操作進行中：這台主機{_NO_FLOCK}。" in out.splitlines(), out
-    assert "模型：class-llm" in (out + err).splitlines(), out + err
+    saved = "已保存的設定：引擎 llama.cpp，名稱 class-llm，模型 /models/local.gguf，context 8192，parallel 2"
+    assert saved in out.splitlines(), out + err
 
     code, out, err = risu("stop", *host)
     assert code == 0, out + err

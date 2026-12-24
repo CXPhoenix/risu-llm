@@ -589,6 +589,10 @@ class _Stream:
         if before.strip():
             sys.stdout.write(before)
         if isinstance(fact, deploy.Result):
+            if isinstance(fact, deploy.Service):  # 同一個服務以最後一次回報為準
+                self.results[:] = [
+                    item for item in self.results if not isinstance(item, deploy.Service) or item.name != fact.name
+                ]
             self.results.append(fact)
             if isinstance(fact, deploy.Check) and self._args.command != "status":
                 _report_check(self._args, fact)

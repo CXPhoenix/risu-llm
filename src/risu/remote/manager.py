@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 import re
 import secrets
@@ -19,7 +20,7 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 # 只給這個程序自己下載模型用；先從環境取出，之後啟動的程序都拿不到。
 HUB_TOKEN = os.environ.pop('HF_TOKEN', '').replace('\r', '').replace('\n', '').strip()
@@ -41,7 +42,14 @@ ENGINE_KEY = APP / 'secrets/engine-api-key.txt'  # llama-server 讀的副本：�
 USABLE_KEY = re.compile(rb'[ \t\r\n]*([A-Za-z0-9_-]+)[ \t\r\n]*')
 HIDDEN = [HUB_TOKEN] if HUB_TOKEN else []  # 訊息裡遮蔽的值；啟動時加入現有的 API Key
 CONFIG = APP / 'config.json'
-HTTP = build_opener(ProxyHandler({}))  # localhost checks must not use a proxy
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # 不跟隨轉址，以第一個回應判斷
+
+
+HTTP = build_opener(ProxyHandler({}), NoRedirect)  # localhost checks must not use a proxy
 BACKEND, GATEWAY = 18080, 18081
 
 
@@ -340,6 +348,17 @@ printf '%s\t%s\t%s\n' "$LISTENER" "$HOLDER" "$PROGRAM"
 '''
 
 
+# 接在 processes.sh 之後的呼叫：參數是引擎與 Gateway 的 port。每個服務一行：類、狀態、port、PID；
+# 之後每個占住 port 的別的程式一行：foreign、port、PID、程式。
+ASK_STATES = r'''
+set -Eeuo pipefail
+service_states classic "$1" "$2"
+printf 'engine\t%s\t%s\t%s\n' "$ENGINE_STATE" "$1" "${ENGINE_PIDS[*]-}"
+printf 'gateway\t%s\t%s\t%s\n' "$GATEWAY_STATE" "$2" "${GATEWAY_PIDS[*]-}"
+for holder in ${FOREIGN[@]+"${FOREIGN[@]}"}; do printf 'foreign\t%s\n' "$holder"; done
+'''
+
+
 # 接在 processes.sh 之後的呼叫：參數是要結束的類（gateway、engine），原因由它寫到 stderr。
 END_SERVICES = r'''
 set -Eeuo pipefail
@@ -356,11 +375,15 @@ def end_services(*kinds):
         raise RuntimeError('舊服務沒有停止，沒有啟動新的服務。')
 
 
+class ForeignListener(RuntimeError):
+    """port 由別的程式監聽，沒有送出請求。"""
+
+
 def require_listeners(port, engine_may_be_absent=False):
     """送往 port 的請求之前：由這個部署的服務監聽才回傳。Gateway 會轉給引擎，送往它時兩個 port 都查。
 
     engine_may_be_absent：送往 Gateway 時，引擎的 port 沒有人監聽也可以；只給等服務就緒的請求用。
-    沒有人監聽丟 ConnectionError，其他情形丟 RuntimeError。
+    沒有人監聽丟 ConnectionError，別的程式監聽丟 ForeignListener，無法判斷丟 RuntimeError。
     """
     for checked in (BACKEND, GATEWAY) if port == GATEWAY else (port,):
         command = ['bash', '-p', '-c', processes.SOURCE + ASK_LISTENER, 'risu', str(checked)]
@@ -374,7 +397,7 @@ def require_listeners(port, engine_may_be_absent=False):
             raise ConnectionError(f'Port {checked} 沒有這個部署的服務在監聽，沒有送出請求。')
         if state == 'foreign':
             who = f'：{program}（PID {holder}），' if holder else '，這台主機沒有顯示是哪個程式。'
-            raise RuntimeError(f'Port {checked} 被別的程式占用{who}沒有送出請求。')
+            raise ForeignListener(f'Port {checked} 被別的程式占用{who}沒有送出請求。')
         unread = result.stderr.strip() or '讀不到監聽中的 port（需要 find 與 awk）'
         reason = f'讀不到程序 {holder} 的狀態' if holder else unread
         raise RuntimeError(f'無法判斷 port {checked} 由誰監聽，沒有送出請求：{reason}')
@@ -403,6 +426,20 @@ def check_ports(*confs):
     status = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=60, env=clean_env()).returncode
     if status:
         sys.exit(1)
+
+
+def service_states(conf):
+    """回傳（類 → (狀態, port, 以空白分隔的 PID)，占住 port 的別的程式 (port, PID, 程式)）；無法判斷時以 1 結束。"""
+    ports = [str(conf[field]) for field in ('private_port', 'public_port')]
+    command = ['bash', '-p', '-c', processes.SOURCE + ASK_STATES, 'risu', *ports]
+    # stderr 不收：無法判斷的原因直接給 Operator。
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors='replace',
+                            timeout=60, env=clean_env())
+    if result.returncode:
+        sys.exit(1)
+    rows = [line.split('\t') for line in result.stdout.split('\n') if line]
+    states = {name: (state, port, pids) for name, state, port, pids in rows if name != 'foreign'}
+    return states, [(int(port), pid, program) for name, port, pid, program in rows if name == 'foreign']
 
 
 def owned(kind):
@@ -455,13 +492,25 @@ def request(port, route, key=None, payload=None, timeout=10, engine_may_be_absen
         data = json.dumps(payload).encode()
     req = Request(f'http://127.0.0.1:{port}{route}', headers=headers, data=data)
     if key:
-        req.add_unredirected_header('Authorization', 'Bearer ' + key)  # 被轉址時不帶著 Key
+        req.add_unredirected_header('Authorization', 'Bearer ' + key)
     require_listeners(port, engine_may_be_absent)
     try:
         with HTTP.open(req, timeout=timeout) as result:
             return result.status, result.read(1048576)
     except HTTPError as exc:
         return exc.code, exc.read(8192)
+
+
+def ask(port, route, key=None, payload=None, engine_may_be_absent=False):
+    """檢查用的請求：沒有得到 HTTP 回應時再看一次誰在監聽，仍是這個部署的服務就回傳 None。
+
+    服務已經不是由這個部署監聽時，丟出 require_listeners 的例外。
+    """
+    try:
+        return request(port, route, key, payload, limits.limit('RISU_ANSWER_LIMIT_SECONDS'), engine_may_be_absent)
+    except (OSError, HTTPException, ForeignListener):
+        require_listeners(port, engine_may_be_absent)
+        return None
 
 
 def wait_for(kind, port, route, wanted):
@@ -514,6 +563,10 @@ def wait_for(kind, port, route, wanted):
     raise RuntimeError(f'{kind} 就緒檢查逾時（{timeout_seconds}s）：GET {url} 預期 HTTP {wanted}，最後 {observed}。'
                        f'{hint} 日誌：{log_path}；檢查記錄：{report_path}。')
 
+
+INTERNAL_KEY = re.compile(r'sk-[A-Za-z0-9_-]{32,}')
+
+
 def vllm_backend_key():
     path = APP / 'secrets/vllm-backend.key'
     if not path.exists():
@@ -521,7 +574,7 @@ def vllm_backend_key():
     if path.stat().st_mode & 0o077:
         path.chmod(0o600)
     key = path.read_text().strip()
-    if not re.fullmatch(r'sk-[A-Za-z0-9_-]{32,}', key):
+    if not INTERNAL_KEY.fullmatch(key):
         raise ValueError('vLLM 內部金鑰格式錯誤；請檢查私有 secrets/vllm-backend.key。')
     return key
 
@@ -738,6 +791,171 @@ def start_backend(conf):
                 if (b'failed to initialize speculative decoding context' in line or
                         b'speculative decoding not supported by this context' in line):
                     raise RuntimeError(f'{spec} 推測解碼初始化失敗。請核對模型配對與 logs/llama.log。')
+
+
+def check_process(conf, found=None):
+    """兩個 port 是否由這個部署的服務監聽；回傳沒有通過的（結果, 原因, 值…）。found 是已經問到的 service_states。"""
+    states, foreign = found or service_states(conf)
+    problems = []
+    for name, (state, port, _) in states.items():
+        if state != 'listening':
+            problems.append(('fail', state, name, *([port] if state == 'silent' else [])))
+        problems += [('fail', 'foreign', *holder) for holder in foreign if holder[0] == int(port)]
+    return problems
+
+
+def engine_options(pids, *flags):
+    """第一個帶著這些參數的引擎程序給它們的值；讀不到的是空的。"""
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            words = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').split('\0')
+            given = dict(zip(words, words[1:]))
+            if any(flag in given for flag in flags):
+                return [given.get(flag, '') for flag in flags]
+    return [''] * len(flags)
+
+
+def check_model(conf, key, found=None):
+    """引擎載入的模型與它啟動時的參數和 conf 相同；回傳沒有通過的，並回報問得到的 loaded。"""
+    state, _, pids = (found or service_states(conf))[0]['engine']
+    if state != 'listening':
+        return [('unknown', 'not-asked')]
+    vllm = conf.get('engine') == 'vllm'
+    if vllm:  # vLLM 的 port 只接受內部金鑰；只讀它，vllm_backend_key() 會建立檔案並收回權限
+        path = APP / 'secrets/vllm-backend.key'
+        try:
+            key = path.read_text().strip() if path.is_file() else ''  # 不開啟資料夾、FIFO
+        except (OSError, ValueError):
+            key = ''
+        if not INTERNAL_KEY.fullmatch(key):
+            return [('unknown', 'internal-key', 'unusable' if path.exists() else 'missing')]
+    elif key is None:
+        return [('unknown', 'key-file')]
+    answered = ask(BACKEND, '/v1/models', key)
+    if answered is None:
+        return [('no-answer', 'timeout')]
+    status, raw = answered
+    if status in (401, 403):
+        return [('unknown', 'internal-key', 'refused') if vllm else ('unknown', 'key-refused', status)]
+    if status != 200:
+        return [('no-answer', 'busy', status) if status == 503 else ('unknown', 'http', status)]
+    try:
+        models = json.loads(raw)['data']
+        model = next((item for item in models if item['id'] == conf['name']), models[0])
+        name, path, problems = model['id'], model['root'] if vllm else '', []
+    except (ValueError, LookupError, TypeError):
+        return [('unknown', 'format')]
+    if not vllm:  # llama.cpp 的模型清單沒有路徑
+        answered = ask(BACKEND, '/props', key)
+        if answered is None:
+            problems = [('no-answer', 'timeout')]
+        elif answered[0] != 200:
+            problems = [('unknown', 'http', answered[0])]
+        else:
+            try:
+                path = json.loads(answered[1])['model_path']
+            except (ValueError, LookupError, TypeError):
+                problems = [('unknown', 'format')]
+    flags = ('--max-model-len', '--max-num-seqs') if vllm else ('--ctx-size', '--parallel')
+    context, parallel = engine_options(pids.split(), *flags)
+    fact('loaded', name, path, context, parallel)
+    running = (('name', name), ('path', path), ('context', context), ('parallel', parallel))
+    # 讀不到的、保存的設定沒有的不比。
+    return problems + [('fail', item, conf[item], value) for item, value in running
+                       if value and item in conf and str(conf[item]) != str(value)]
+
+
+def check_key(conf, key, found=None):
+    """Gateway 與引擎的 port 拒絕沒帶 Key 與帶錯 Key 的請求，Gateway 接受有效的 Key、只開放 API 的路徑。
+
+    回傳沒有通過的；遇到沒有檢查 Key 的 Gateway 或沒有回應就停下。
+    """
+    states, foreign = found or service_states(conf)
+    problems = [] if key is not None else [('fail', 'key-file', KEY)]
+    # 這兩種情形不能送任何請求：Gateway 沒有在監聽，或它會轉給占住引擎 port 的別的程式。
+    if states['gateway'][0] != 'listening' or any(port == BACKEND for port, _, _ in foreign):
+        return problems + [('unknown', 'not-asked')]
+    wrong = 'invalid-class-test-key'
+    chat = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply only: OK'}],
+            'max_tokens': 1, 'stream': False}
+    altered = [] if key is None else [key + 'x']
+    refusals = [('models', '/v1/models', None, bad) for bad in (None, wrong, *altered)]
+    refusals += [('chat', '/v1/chat/completions', chat, bad) for bad in (None, wrong)]
+    for asked, route, payload, bad in refusals:
+        answered = ask(GATEWAY, route, bad, payload, engine_may_be_absent=True)
+        if answered is None:
+            return problems + [('no-answer', 'unconfirmed')]
+        if answered[0] != 401:
+            return problems + [('open', asked, 'none' if bad is None else 'wrong', answered[0])]
+    if key is None or states['engine'][0] != 'listening':
+        return problems
+    answered = ask(GATEWAY, '/v1/models', key)
+    if answered is None:
+        return [('no-answer', 'timeout')]
+    if answered[0] in (502, 503, 504):
+        problems = [('no-answer', 'busy', answered[0])]
+    elif answered[0] != 200:
+        problems = [('fail', 'valid', answered[0])]
+    # Gateway 以 401 拒絕這把 Key 時不看路徑，API 以外的路徑檢查不出什麼。
+    outside = () if answered[0] == 401 else ('/', '/health', '/slots', '/props', '/metrics')
+    answered = ask(BACKEND, '/v1/chat/completions', wrong, chat)
+    if answered is None:
+        return problems + [('no-answer', 'timeout')]
+    if answered[0] not in (401, 403):
+        problems.append(('fail', 'engine', answered[0]))
+    for route in outside:
+        answered = ask(GATEWAY, route, key)
+        if answered is None:
+            return problems + [('no-answer', 'timeout')]
+        if answered[0] != 404:
+            return problems + [('fail', 'outside', route, answered[0])]
+    return problems
+
+
+def report(item, problems):
+    """status 的一項檢查：沒有問題是一行 pass，每個問題各一行。"""
+    for values in problems or [('pass',)]:
+        fact('check', 'saved', item, *values)
+
+
+def report_services(conf):
+    """問現在的服務狀態，回報後回傳 service_states 的結果。"""
+    found = service_states(conf)
+    for name, (state, port, pids) in found[0].items():
+        fact('service', name, state, port, pids)
+    return found
+
+
+def status(conf):
+    """回報保存的設定、服務與檢查結果；結論與下一步由 CLI 決定。不寫任何檔案。"""
+    fact('saved', conf.get('engine', 'llama.cpp'), conf['name'], conf['path'], conf.get('context', ''),
+         conf.get('parallel', ''))
+    found = report_services(conf)
+    process = check_process(conf, found)
+    report('process', process)
+    try:
+        key = read_keys()[0][1]
+    except (OSError, RuntimeError, ValueError):
+        key = None  # 不能用的 Key 檔由 Key 檢查說明
+    model = None
+    try:
+        model = check_model(conf, key, found)
+        report('model', model)
+        report('key', check_key(conf, key, found))
+    except (ConnectionError, ForeignListener):
+        # 問到一半服務不是由這個部署監聽了：回報現在的原因，不再送任何請求。
+        now = report_services(conf)
+        if gone := [problem for problem in check_process(conf, now) if problem not in process]:
+            report('process', gone)
+        if model is None:
+            report('model', [('unknown', 'not-asked')])
+        lost = [] if key is not None else [('fail', 'key-file', KEY)]
+        # key 的 not-asked 說的是引擎的 port 被別的程式占用，只在這種情形送。
+        if any(port == BACKEND for port, _, _ in now[1]):
+            lost.append(('unknown', 'not-asked'))
+        if lost:
+            report('key', lost)
+    fact('files', model_state(conf), executable_state(conf), *saved_model_options(conf))
 
 
 def verify(conf, rows, revoked=None):
@@ -1574,15 +1792,7 @@ def main(action, value=None):
         print(selected_key(read_keys(), value), flush=True)
         return
     if action == 'status':
-        for kind in ('llama', 'vllm', 'nginx', 'caddy'):
-            process = owned(kind)
-            answer(f"{kind}: " + (f"running PID {process['pid']}" if process else 'stopped'))
-        answer('模型：' + (old['name'] if old else '尚未部署'))
-        if old:
-            answer('推論引擎：' + old.get('engine', 'llama.cpp'))
-            answer(f"Gateway：{old['gateway_kind']}；公開 Port：{GATEWAY}；Backend：{BACKEND}")
-            if CLASSROOM:
-                answer(f'學生金鑰數：{len(read_keys())-1}；未顯示金鑰內容。')
+        status(old)
         return
     if action == 'check':
         # 在安裝依賴與下載之前：已保存的與這次要求的 port。

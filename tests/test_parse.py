@@ -695,6 +695,17 @@ def test_status_concludes_from_the_checks_and_says_the_next_step(capsys):
         ), files
 
 
+def test_status_uses_the_latest_report_of_a_service(capsys):
+    # 檢查途中服務不見了：腳本再回報一次，結論、服務行與下一步都用最後一次。
+    assert _script_ends(
+        capsys, "status gpu", 0, _HOST_SAVED, _CHANGED, _ENGINE_UP, _GATEWAY_UP, _PROCESS_OK,
+        "service\tengine\tstopped\t18080\t", "check\tsaved\tprocess\tfail\tstopped\tengine", _MODEL_NOT_ASKED,
+    ) == (0, _text(
+        "部分執行：推論引擎與 Gateway 沒有都正常執行。", "推論引擎沒有在執行。", _NOT_ASKED_LINE, _SAVED_LINE, _GATEWAY_LINE,
+        *_RELOAD_LINES,
+    ), "")
+
+
 def test_status_says_when_to_look_again_and_when_the_model_cannot_be_told(capsys):
     def status(files: str, *checks: str) -> tuple[int, str, str]:
         return _script_ends(capsys, "status gpu", 0, _HOST_SAVED, files, _ENGINE_UP, _GATEWAY_UP, _PROCESS_OK, *checks)

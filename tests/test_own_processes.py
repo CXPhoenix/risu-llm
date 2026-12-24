@@ -12,9 +12,10 @@ from probes import (
     GATEWAY_PORT, clear_behaviour, clock, end_foreign, ended_children, events, file_hashes, foreign_received, in_host,
     install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone, workspace_state,
 )
-from risu_cli import command_words, risu, start_risu, ssh_options
+from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 
 _RECORD = "/workspace/student-llm/run/llama.json"
+_PARTLY = "部分執行：推論引擎與 Gateway 沒有都正常執行。"
 
 # 現有格式的紀錄：PID、參數與啟動時間是那個程序的；第三個參數加到啟動時間上。
 _RECORD_OF = r"""
@@ -64,7 +65,9 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
 
     for write_record in (another_start_time, damaged):
         write_record()
-        assert "llama: stopped" in run("status").splitlines()
+        told = run("status").splitlines()
+        assert told[0] == "已停止：推論引擎與 Gateway 都沒有在執行。", told
+        assert not any(line.startswith("推論引擎：PID") for line in told), told
         code, out, err = risu("verify", *host)
         assert code == 1, (write_record.__name__, out + err)
         assert "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
@@ -79,8 +82,24 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
     # 紀錄的 PID 與啟動時間都相同、參數是空的：是同一個程序，還沒結束。
     ending = in_host(name, "sh", "-c", _WITHOUT_ARGUMENTS).decode().strip()
     in_host(name, "python3", "-", ending, _RECORD, "0", input=_RECORD_OF.encode())
-    assert f"llama: running PID {ending}" in run("status").splitlines()
+    told = run("status").splitlines()
+    assert told[0] == _PARTLY and f"推論引擎：PID {ending}，port 18080" in told, told
     in_host(name, "sh", "-c", 'kill -KILL "$1"; rm "$2"', "sh", ending, _RECORD)
+
+    # 引擎的 port 被別的程式占用：說出 port、PID 與程式，要先處理它；它收不到任何請求。
+    run("restart")
+    (engine,) = pids_named(name, "llama-server")
+    send_signal(name, engine, "KILL")
+    wait_until_gone(name, engine)
+    foreign = start_foreign(name, 18080)
+    told = run("status").splitlines()
+    restart = command_text(["risu", *command_words(machine, client_key, "restart", "--engine", "llama.cpp")])
+    assert told[0] == _PARTLY and f"Port 18080 被別的程式占用：python3（PID {foreign}）。" in told, told
+    assert "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。" in told, told
+    assert told[-2:] == ["先處理占用 port 的那個程式，再做下面的步驟。", f"重新啟動：{restart}"], told
+    assert foreign_received(name, 18080) == [], told
+    end_foreign(name, foreign)
+    run("stop")
 
     # 讀不到紀錄裡的程序：不能說它不是服務，紀錄與服務都不動。用讀環境與參數時失敗的 grep 造出這個情形。
     run("restart")
@@ -483,15 +502,13 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
     run_to_success("verify")
     in_host(name, "rmdir", report)
 
-    # 服務把帶 Key 的請求轉到別的網址：轉址照跟，Key 不跟著過去。
+    # 服務把帶 Key 的請求轉到別的網址：以第一個回應判斷，不跟隨轉址。
     foreign = start_foreign(name, 18099)
     for redirect in ("models-redirect", "stream-redirect"):
         set_behaviour(name, redirect, "http://127.0.0.1:18099")
-        earlier = len(foreign_received(name, 18099))
         code, out, err = risu("verify", *host)
-        asked = foreign_received(name, 18099)[earlier:]
-        assert code == 1 and asked, (redirect, asked, out + err)
-        assert not any(request["authorization"] for request in asked), (redirect, asked)
+        assert code == 1, (redirect, out + err)
+        assert foreign_received(name, 18099) == [], redirect
         clear_behaviour(name, redirect)
     end_foreign(name, foreign)
 
@@ -603,7 +620,7 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
     before, running = workspace_state(name), services()
     hint_start = "這種部署還有 RISU 啟動的服務在執行。停止它們："
     for command, options in (
-        ("verify", ()), ("status", ()), ("key", ()),
+        ("verify", ()), ("key", ()),
         ("switch", ("--engine", "vllm", "--model-path", "/models/local-transformers")), ("restart", ()),
     ):
         code, out, err = risu(command, *host, *options)
@@ -613,6 +630,13 @@ def test_stop_ends_services_that_no_settings_and_no_records_name(new_host, clien
         program, *words = shlex.split(hint.removeprefix(hint_start))
         assert (program, words) == ("risu", command_words(machine, client_key, "stop", "--engine", "llama.cpp")), hint
         assert key.decode().strip() not in err, command
+    # status 答得出來：是殘留服務，並給停止指令。
+    code, out, err = risu("status", *host)
+    assert (code, err) == (0, ""), (out, err)
+    conclusion, step = out.splitlines()
+    assert conclusion == "殘留服務：llama.cpp／vLLM 沒有保存的設定，但 RISU 啟動的服務還在執行。", out
+    program, *words = shlex.split(step.removeprefix("停止它們："))
+    assert (program, words) == ("risu", command_words(machine, client_key, "stop", "--engine", "llama.cpp")), step
     assert (workspace_state(name), services()) == (before, running)
 
     code, out, err = risu("stop", *host)

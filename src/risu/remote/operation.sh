@@ -260,6 +260,7 @@ risu_refuse_unknown() {
 
 # 要操作的家族沒有 Deployment：回報事實後結束。
 # 另一個家族確定有狀態時多 other，這個家族還有服務程序時多 leftover；無法判斷有沒有時只說原因。
+# status 遇到服務程序時改回報 leftover 事實，以 0 結束。
 risu_report_no_deployment() {
     local other=basalt extra='' rc=0
     [[ $1 != basalt ]] || other=classic
@@ -269,6 +270,11 @@ risu_report_no_deployment() {
     rc=0
     risu_has_state "$other" || rc=$?
     case $rc in 0) extra=$'\tother'$extra ;; 2) risu_note_unknown "$other" ;; esac
+    # status 把只剩服務程序當成它查到的狀態，不是被拒絕。
+    if [[ $risu_action == status && $extra == *leftover ]]; then
+        printf 'RISU-FACT\tleftover\t%s%s\n' "$1" "${extra%$'\tleftover'}"
+        exit 0
+    fi
     printf 'RISU-FACT\tno-deployment\t%s%s\n' "$1" "$extra"
     exit 1
 }
