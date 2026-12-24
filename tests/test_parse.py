@@ -153,7 +153,7 @@ def test_a_fact_in_the_output_is_read_once_its_line_is_complete(capsys):
     # 保存的設定讀不到：檔案位置由家族決定。
     advice = (
         "剛改過它的話，改回原來的內容即可。\n"
-        "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次模型與原本的選項。"
+        "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次 --engine、模型與原本的選項。"
         "那次 deploy 會先停止這種部署還在執行的舊引擎與 Gateway。"
     )
     for family, path in (

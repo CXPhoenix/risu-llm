@@ -101,7 +101,7 @@ if [[ "$ACTION" == stop ]]; then
   echo '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
-# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不建立部署的資料夾，也不改權限。
+# 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
   mkdir -p "$APP"/{secrets,logs,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models
   chmod 755 "$APP" "$APP/logs" "$APP/tmp"

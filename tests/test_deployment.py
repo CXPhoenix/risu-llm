@@ -40,7 +40,7 @@ def _assert_saved_facts(container: str, engine: str, repo: str, file: str | None
     facts = [saved.get(key) for key in ("model_source", "repo", "file", "revision", "commit")]
     assert facts == ["huggingface", repo, file, "main", models.NEWER], saved
     if engine == "vllm":
-        folder, names = saved["path"], ("config.json", "tokenizer.json", "model.safetensors")
+        folder, names = saved["path"], ("config.json", "tokenizer.json", "merges.txt", "model.safetensors")
     else:
         folder, names = posixpath.dirname(saved["path"]), (file,)
     assert saved["model_files"] == {name: _size_and_time(container, f"{folder}/{name}") for name in names}

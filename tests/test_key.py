@@ -189,8 +189,8 @@ def test_the_services_and_risu_key_use_the_key_without_the_blanks_around_it(new_
     assert code == 0, out + err
     assert in_host(container, *mode) == b"640\n"
     if engine == "vllm":
-        # 模型目錄裡有不是 UTF-8 的檔名時照常 restart。
-        make = '''printf '{}' > "$(printf '/models/local-transformers/\\244\\244.json')"'''
+        # 模型目錄裡有中文與不是 UTF-8 的檔名時照常 restart。
+        make = '''cd /models/local-transformers; for name in 中文 "$(printf '\\244\\244')"; do printf '{}' > "$name.json"; done'''
         in_host(container, "sh", "-c", make)
     padded = b"\r\n  \n \t" + _DIGITS.encode() + b" \t\r\n"
     _overwrite(machine, f"{app}/secrets/api-key.txt", padded)
@@ -200,6 +200,9 @@ def test_the_services_and_risu_key_use_the_key_without_the_blanks_around_it(new_
     assert shows_no_key(out + err, _DIGITS, before), out + err
     assert _read(machine, f"{app}/secrets/api-key.txt") == padded
     assert in_host(container, *mode) == b"600\n"
+    if engine == "vllm":
+        # 保存的設定是給人看的：中文照原樣寫。
+        assert '"中文.json"'.encode() in _read(machine, f"{app}/config.json")
 
     refused = (None, "sk-wrong-key", before)
     assert gateway_status(container, "/v1/models", _DIGITS) == "200"

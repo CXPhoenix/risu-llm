@@ -65,7 +65,9 @@ def answer(message):
 def write_json(path, data):
     # 暫存檔名帶 PID：同時寫同一個檔案的兩個程序互不干擾。
     temp = path.with_suffix(f'{path.suffix}.{os.getpid()}.tmp')
-    temp.write_text(json.dumps(data, indent=2) + '\n')
+    # 中文照原樣寫，人看得懂；不是 UTF-8 的檔名寫成跳脫字，讀回相同。
+    text = json.dumps(data, ensure_ascii=False, indent=2) + '\n'
+    temp.write_text(text, encoding='utf-8', errors='backslashreplace')
     os.chmod(temp, 0o600)
     temp.replace(path)
 

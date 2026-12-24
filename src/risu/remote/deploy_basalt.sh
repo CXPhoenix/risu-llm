@@ -249,7 +249,7 @@ fi
 # ---------- deploy / switch / restart ----------
 require_key
 record_start
-# 資料夾與權限在操作紀錄之後才動：被拒絕的指令不建立部署的資料夾，也不改權限。
+# 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。
 mkdir -p "$APP"/{secrets,logs,run,models,tools,bin,caddy,data,cache}
 chmod 700 "$APP/secrets" "$APP/caddy"
 

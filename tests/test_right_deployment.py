@@ -150,7 +150,7 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     record = "BASALT_HOME=/opt/basalt\nMODEL=/models/local.basalt\nNAME=class-llm\nCTX=4096\nPORT=18091\nPRIVATE=18090\n"
     advice = (
         "剛改過它的話，改回原來的內容即可。\n"
-        "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次模型與原本的選項。"
+        "否則把這個檔案移到別處，再重新執行首次 deploy；要再給一次 --engine、模型與原本的選項。"
         "那次 deploy 會先停止這種部署還在執行的舊引擎與 Gateway。"
     )
     unreadable = [f"讀不到已保存的設定：{_CLASSIC_SETTINGS}", *advice.split("\n")]
