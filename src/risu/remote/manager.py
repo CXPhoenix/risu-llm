@@ -637,6 +637,8 @@ def model_difference(conf):
                     and files_state(conf) == 'intact')
         except (OSError, RuntimeError):
             same = False
+        if same and not recorded_files(conf):
+            say('已保存的設定沒有記錄模型檔的大小與時間，沒有比較這一項。')
     if same:
         return None
     if downloaded:

@@ -127,6 +127,9 @@ criteria and order do not change.
 - Files for speculative decoding and mmproj are not part of the comparison for *intact*.
 - Text that the login shell of the Remote Host prints could be read as a result if it is exactly such a line.
 - A `BASALT_HOME` of the Remote Host still comes before the saved folder.
+- A v0.1.0 Basalt record says nothing about its source. When the model was given as a path inside the download folder of RISU,
+  the first equal `deploy` or `restart` records it as a download; a later `deploy` with that path is then listed as different,
+  and the printed `switch` accepts it.
 
 **Test plan table.** "Unchanged" means files, folders and permissions below `/workspace` and the ids of the service processes.
 Two new containers: one for rows 4 to 8 and 11, one for rows 9 to 11. `tests/ssh_host/` does not change.
@@ -157,3 +160,7 @@ Decided by the master under the user's advance acceptance of 2026-12-24, after a
   `deploy` makes, before a service is stopped. When nothing has to start, the check is not made and the services stay.
 - *Missing* also covers an executable that was tried and cannot run; this ticket does not try it for the comparison.
 - The commands of AC-59 (`prepare`, `stop`, `switch`) come from one function of the CLI, for T-0012, T-0014 and T-0018.
+- Difference from `main`, on purpose: a `deploy` with equal settings that has nothing to start no longer checks the saved
+  executable. `main` checked it every time and exited 1 when the check failed; in both cases no service is stopped.
+- Basalt reads the Hugging Face token of the run before the comparison, so that the list hides it as it hides the key.
+- For a downloaded Basalt model the file that will be loaded is checked, also after it was moved and linked back.

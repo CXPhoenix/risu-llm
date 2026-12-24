@@ -2,6 +2,7 @@
 
 import json
 import shlex
+from contextlib import contextmanager
 from functools import partial
 
 from probes import (
@@ -18,6 +19,55 @@ _DIFFERS = "這次要求的設定和已保存的不同："
 _NO_MODEL = "這台主機還沒有部署，首次 deploy 要指定模型：--model-path，或 --repo（llama.cpp 與 basalt 另加 --file）。"
 
 
+def _run(host: list[str], command: str, *options: str) -> str:
+    code, out, err = risu(command, *host, *options)
+    assert code == 0, (command, out + err)
+    return out
+
+
+def _write(name: str, path: str, content: str) -> None:
+    in_host(name, "sh", "-c", 'mkdir -p "${1%/*}" && cat > "$1"', "sh", path, input=content.encode())
+
+
+def _switch_line(machine, client_key, engine: str, *options: str) -> str:
+    words = command_words(machine, client_key, "switch", "--engine", engine, *options)
+    return f"執行這個變更：{command_text(['risu', *words])}"
+
+
+def _last_change(name: str, family: str) -> list[str]:
+    """主機上最後一次操作的紀錄。"""
+    return in_host(name, "cat", f"/workspace/risu/{family}-change").decode().splitlines()
+
+
+def _differs(refused, last_change, switch_line, options: tuple, differences: list[str], switch: tuple) -> None:
+    """deploy 被拒絕：逐項列出 differences，最後是帶 switch 這些選項的指令；上一次操作的紀錄保持原樣。"""
+    before = last_change()
+    assert refused("deploy", *options) == [_DIFFERS, *differences, switch_line(*switch)]
+    assert last_change() == before
+
+
+def _printed_switch(refused, *options: str) -> list[str]:
+    """deploy 被拒絕時印出的 switch 指令，不含程式名稱。"""
+    program, *words = shlex.split(refused("deploy", *options)[-1].removeprefix("執行這個變更："))
+    assert program == "risu", words
+    return words
+
+
+def _follow(words: list[str]) -> None:
+    code, out, err = risu(*words)
+    assert code == 0, (words, out + err)
+
+
+def _stop_and_switch(refused, options: tuple, difference: str, explanation: str) -> None:
+    """deploy 被拒絕：先停止服務再 switch，兩個指令照貼可完成。"""
+    lines = refused("deploy", *options)
+    assert lines[:3] == [_DIFFERS, difference, explanation], lines
+    assert len(lines) == 5, lines
+    for line, prefix in zip(lines[3:], ("先停止服務：", "執行這個變更：")):
+        assert line.startswith(prefix), lines
+        _follow(shlex.split(line.removeprefix(prefix))[1:])
+
+
 def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_host, client_key):
     # 主機自己匯出的同名變數不是這次要求的設定。
     machine = new_host(environment={
@@ -26,17 +76,10 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     })
     name, host = machine.container, ssh_options(machine, client_key)
     refused = partial(refused_unchanged, name, host)
-
-    def run(command: str, *options: str) -> str:
-        code, out, err = risu(command, *host, *options)
-        assert code == 0, (command, out + err)
-        return out
+    run, write = partial(_run, host), partial(_write, name)
 
     def saved() -> dict:
         return json.loads(in_host(name, "cat", _CONFIG))
-
-    def write(path: str, content: str) -> None:
-        in_host(name, "sh", "-c", 'mkdir -p "${1%/*}" && cat > "$1"', "sh", path, input=content.encode())
 
     # 首次 deploy 沒有指定模型：port 被占住時先說 port，之後才說沒有模型。
     foreign = start_foreign(name, 18080)
@@ -58,19 +101,9 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     other = ("--model-path", "/models/other.gguf")
     in_host(name, "cp", "/models/local.gguf", "/models/other.gguf")
 
-    def switch_line(*options: str) -> str:
-        words = command_words(machine, client_key, "switch", "--engine", "llama.cpp", *options)
-        return f"執行這個變更：{command_text(['risu', *words])}"
-
-    def last_change() -> list[str]:
-        """主機上最後一次操作的紀錄。"""
-        return in_host(name, "cat", "/workspace/risu/classic-change").decode().splitlines()
-
-    def differs(options: tuple[str, ...], differences: list[str], switch: tuple[str, ...]) -> None:
-        """deploy 被拒絕：逐項列出 differences，最後是帶 switch 這些選項的指令；上一次操作的紀錄保持原樣。"""
-        before = last_change()
-        assert refused("deploy", *options) == [_DIFFERS, *differences, switch_line(*switch)]
-        assert last_change() == before
+    switch_line = partial(_switch_line, machine, client_key, "llama.cpp")
+    last_change = partial(_last_change, name, "classic")
+    differs = partial(_differs, refused, last_change, switch_line)
 
     # 有給而且不同的項目逐項列出；模型不是差異時，指令用已保存的模型。
     context = ("--context", "4096")
@@ -136,7 +169,9 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     # 記錄的大小與時間屬於另一個路徑時不拿來比。
     rewrite(model_files={"path": "/models/elsewhere.gguf", "files": {"local.gguf": [1, 1]}})
     engine = pids_named(name, "llama-server")
-    run("deploy", *local)
+    code, out, err = risu("deploy", *host, *local)
+    assert code == 0, out + err
+    assert "已保存的設定沒有記錄模型檔的大小與時間，沒有比較這一項。" in err.splitlines(), err
     assert pids_named(name, "llama-server") == engine
     write(_CONFIG, kept)
 
@@ -213,15 +248,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     assert pids_named(name, "llama-server") and saved()["binary"] == server
     in_host(name, "rm", env_file)
 
-    def printed_switch(*options: str) -> list[str]:
-        """deploy 被拒絕時印出的 switch 指令，不含程式名稱。"""
-        program, *words = shlex.split(refused("deploy", *options)[-1].removeprefix("執行這個變更："))
-        assert program == "risu", words
-        return words
-
-    def follow(words: list[str]) -> None:
-        code, out, err = risu(*words)
-        assert code == 0, (words, out + err)
+    printed_switch = partial(_printed_switch, refused)
 
     def kept_settings() -> list:
         return [saved()[item] for item in ("name", "context", "parallel", "revision", "commit")]
@@ -231,7 +258,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
         return in_host(name, "cat", weights) == models.REPOS["risu-test/llama"][commit]["model.gguf"]
 
     # 印出的指令照貼：仍是舊版，沒有改的項目與保存的 revision 不變。同一個倉庫與檔案沒給 revision 時也一樣。
-    follow(printed_switch("--context", "4096"))
+    _follow(printed_switch("--context", "4096"))
     assert kept_settings() == ["course", 4096, 3, models.OLDER, models.OLDER] and serves(models.OLDER)
     run("switch", *downloaded)
     assert kept_settings() == ["course", 4096, 3, models.OLDER, models.OLDER] and serves(models.OLDER)
@@ -241,7 +268,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     assert kept_settings()[3:] == ["main", models.NEWER] and serves(models.NEWER)
     words = printed_switch("--context", "8192")
     assert words[words.index("--revision") + 1] == models.NEWER, words
-    follow(words)
+    _follow(words)
     assert kept_settings() == ["course", 8192, 3, "main", models.NEWER]
     engine = pids_named(name, "llama-server")
     run("deploy", *downloaded, "--revision", "main")
@@ -256,7 +283,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     ]
     folder = "/models/local-transformers"
     vllm = ("--engine", "vllm", "--model-path", folder)
-    follow(printed_switch(*vllm))
+    _follow(printed_switch(*vllm))
     engine = pids_named(name, "vllm")
     assert engine and saved()["engine"] == "vllm" and saved()["name"] == "other"
     run("deploy", *vllm)
@@ -285,16 +312,10 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     link, first, second = "/models/link.gguf", "/models/first.gguf", "/models/second.gguf"
     make = 'cp /models/local.gguf "$1" && cp /models/local.gguf "$2" && ln -s "$1" "$3"'
     in_host(name, "sh", "-c", make, "sh", first, second, link)
-    follow(printed_switch("--model-path", link))
+    _follow(printed_switch("--model-path", link))
     moved_to = f"  模型：已保存 --model-path {link}；這次要求 --model-path {link}"
 
-    def stop_and_switch(explanation: str) -> None:
-        lines = refused("deploy", "--model-path", link)
-        assert lines[:3] == [_DIFFERS, moved_to, explanation], lines
-        assert len(lines) == 5, lines
-        for line, prefix in zip(lines[3:], ("先停止服務：", "執行這個變更：")):
-            assert line.startswith(prefix), lines
-            follow(shlex.split(line.removeprefix(prefix))[1:])
+    stop_and_switch = partial(_stop_and_switch, refused, ("--model-path", link), moved_to)
 
     in_host(name, "touch", "-d", "2001-02-03 04:05:06", first)
     stop_and_switch("已保存的模型檔在載入之後換過。switch 會載入這個路徑現在的檔案。")
@@ -317,7 +338,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     assert gateway_status(name, "/v1/models") == "200"
 
     # vLLM 保存的執行檔也要通過檢查，引擎沒在執行時不啟動任何服務。
-    follow(printed_switch(*vllm))
+    _follow(printed_switch(*vllm))
     run("stop")
     program = "/usr/local/bin/vllm"
     in_host(name, "cp", "-p", program, "/root/vllm.kept")
@@ -326,3 +347,197 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     in_host(name, "cp", "-p", "/root/vllm.kept", program)
     run("deploy", "--engine", "vllm")
     assert pids_named(name, "vllm")
+
+
+_BASALT_APP = "/workspace/basalt-llm"
+_BASALT_SETTINGS = f"{_BASALT_APP}/risu.env"
+
+
+def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
+    # 主機自己匯出的同名變數不是這次要求的設定。
+    machine = new_host(environment={"MODEL_NAME": "host-name", "CTX_SIZE": "4096"})
+    name, host = machine.container, ssh_options(machine, client_key)
+    engine = ("--engine", "basalt")
+    refused = partial(refused_unchanged, name, host)
+    run, write = partial(_run, host), partial(_write, name)
+    switch_line = partial(_switch_line, machine, client_key, "basalt")
+    last_change = partial(_last_change, name, "basalt")
+    differs = partial(_differs, refused, last_change, switch_line)
+
+    def saved() -> dict[str, str]:
+        return dict(line.split("=", 1) for line in in_host(name, "cat", _BASALT_SETTINGS).decode().splitlines())
+
+    @contextmanager
+    def without_python():
+        """主機沒有系統 python3。"""
+        python = in_host(name, "sh", "-c", "command -v python3").decode().strip()
+        in_host(name, "mv", python, "/root/python3.away")
+        try:
+            yield
+        finally:
+            in_host(name, "mv", "/root/python3.away", python)
+
+    local = ("--model-path", "/models/local.basalt")
+    with without_python():
+        assert refused("deploy", *engine) == [_NO_MODEL]
+    run("deploy", *engine, *local)
+    assert [saved()[item] for item in ("NAME", "CTX")] == ["class-llm", "8192"]
+
+    # 有給而且不同的名稱與 context 逐項列出；指令用已保存的模型。
+    context = ("--context", "4096")
+    context_differs = "  context：已保存 8192；這次要求 4096"
+    with without_python():
+        differs(
+            (*engine, "--name", "course"), ["  名稱：已保存 class-llm；這次要求 course"], (*local, "--name", "course")
+        )
+        differs((*engine, *context), [context_differs], (*local, *context))
+
+    other = ("--model-path", "/models/other.basalt")
+    in_host(name, "cp", "/models/local.basalt", "/models/other.basalt")
+    saved_model = "  模型：已保存 --model-path /models/local.basalt；這次要求 "
+    with without_python():
+        differs((*engine, *other), [saved_model + " ".join(other)], other)
+        repository = ("--repo", "risu-test/basalt", "--file", "model.basalt")
+        differs((*engine, *repository), [saved_model + " ".join(repository)], repository)
+        everything = ("--name", "course", *context)
+        differs(
+            (*engine, *other, *everything),
+            [saved_model + " ".join(other), "  名稱：已保存 class-llm；這次要求 course", context_differs],
+            (*other, *everything),
+        )
+
+    # 要求的路徑含 API Key 時，輸出沒有 Key，也沒有指令。
+    key = in_host(name, "cat", f"{_BASALT_APP}/secrets/api-key.txt").decode().strip()
+    with without_python():
+        lines = refused("deploy", *engine, "--model-path", f"/models/at-{key}.basalt")
+    assert lines == [
+        _DIFFERS,
+        saved_model + "--model-path /models/at-[REDACTED].basalt",
+        "這次要求的值含有 API Key，所以不顯示指令。"
+        "要執行這個變更，請對同一台主機、用同樣的連線選項執行 risu switch，加上這次 deploy 的選項。",
+    ]
+
+    # 含這次的 Hugging Face token 時也一樣遮蔽。
+    token = "hf_madeup_operator"
+    named = (*engine, *repository, "--name", f"at-{token}")
+    code, out, err = risu("deploy", *host, *named, env={"HF_TOKEN": token})
+    assert (code, "這次要求 at-[REDACTED]" in err, token in out + err) == (1, True, False), out + err
+
+    # 服務停止時同樣拒絕。
+    run("stop", *engine)
+    with without_python():
+        differs((*engine, *context), [context_differs], (*local, *context))
+    # --parallel 對 Basalt 不算差異。
+    run("deploy", *engine, "--parallel", "4")
+
+    # 本機模型檔換過、連結改指別處：先停止再 switch，兩個指令照貼可完成。
+    link, first, second = "/models/link.basalt", "/models/first.basalt", "/models/second.basalt"
+    make = 'cp /models/local.basalt "$1" && cp /models/local.basalt "$2" && ln -s "$1" "$3"'
+    in_host(name, "sh", "-c", make, "sh", first, second, link)
+    run("switch", *engine, "--model-path", link)
+    linked = (*engine, "--model-path", link)
+    moved_to = f"  模型：已保存 --model-path {link}；這次要求 --model-path {link}"
+    stop_and_switch = partial(_stop_and_switch, refused, linked, moved_to)
+
+    in_host(name, "touch", "-d", "2001-02-03 04:05:06", first)
+    with without_python():
+        refused("deploy", *linked)
+    stop_and_switch("已保存的模型檔在載入之後換過。switch 會載入這個路徑現在的檔案。")
+    in_host(name, "ln", "-sfn", second, link)
+    stop_and_switch("已保存的模型路徑現在通到別的位置，或已經不見。switch 會載入這個路徑現在的檔案。")
+    assert [saved()[item] for item in ("MODEL", "LOCATION")] == [link, second]
+
+    # 連結的目標名稱有換行：保存的位置是一行，同樣的 deploy 仍算相同。
+    broken = "/models/two\nlines.basalt"
+    in_host(name, "sh", "-c", 'cp /models/local.basalt "$1" && ln -sfn "$1" "$2"', "sh", broken, link)
+    run("switch", *engine, "--model-path", link)
+    run("deploy", *linked)
+    assert saved()["LOCATION"] == "/models/two lines.basalt"
+
+    # 保存的設定沒有記錄大小與時間：位置相同就算相同，並說沒有比較。
+    in_host(name, "sed", "-i", "/^SIZE=/d; /^MTIME=/d", _BASALT_SETTINGS)
+    code, out, err = risu("deploy", *host, *linked)
+    assert code == 0, out + err
+    assert "已保存的設定沒有記錄模型檔的大小與時間，沒有比較這一項。" in err.splitlines(), err
+
+    # 設定相同的 deploy 沿用保存的模型：main 已經移到新版也不查下載站，載入同一個檔。
+    downloaded = ("--repo", "risu-test/basalt", "--file", "model.basalt")
+    older = ("--revision", models.OLDER)
+    run("switch", *engine, *downloaded, *older, "--name", "course", "--context", "4096")
+
+    def kept_settings() -> list[str]:
+        return [saved()[item] for item in ("NAME", "CTX", "REVISION", "COMMIT")]
+
+    def serves(commit: str) -> bool:
+        weights = loaded_model(name, "basalt", key)[1]
+        return in_host(name, "cat", weights) == models.REPOS["risu-test/basalt"][commit]["model.basalt"]
+
+    asked = len(events(name, "hub"))
+    for revision in ((), older):
+        run("deploy", *engine, *downloaded, *revision)
+        assert kept_settings() == ["course", "4096", models.OLDER, models.OLDER] and serves(models.OLDER)
+        assert saved()["SOURCE"] == "huggingface"
+    assert len(events(name, "hub")) == asked
+
+    # 印出的指令照貼：仍是舊版，沒有改的項目與保存的 revision 不變。同一個倉庫與檔案沒給 revision 時也一樣。
+    printed_switch = partial(_printed_switch, refused)
+    _follow(printed_switch(*engine, "--context", "8192"))
+    assert kept_settings() == ["course", "8192", models.OLDER, models.OLDER] and serves(models.OLDER)
+    run("switch", *engine, *downloaded)
+    assert kept_settings() == ["course", "8192", models.OLDER, models.OLDER] and serves(models.OLDER)
+
+    # 保存的 revision 是 main 時，印出的指令給 commit；照做之後保存的仍是 main。
+    run("switch", *engine, *downloaded, "--revision", "main")
+    assert kept_settings()[2:] == ["main", models.NEWER] and serves(models.NEWER)
+    words = printed_switch(*engine, "--context", "4096")
+    assert words[words.index("--revision") + 1] == models.NEWER, words
+    _follow(words)
+    assert kept_settings() == ["course", "4096", "main", models.NEWER]
+    run("deploy", *engine, *downloaded, "--revision", "main")
+    assert "模型名稱：other" in run("switch", *engine, *downloaded, "--name", "other")
+
+    # 來源不同就是不同的模型，即使路徑通到保存的那個檔。
+    weights = saved()["MODEL"]
+    by_path = ("--model-path", weights)
+    differs(
+        (*engine, *by_path),
+        [f"  模型：已保存 --repo risu-test/basalt --file model.basalt --revision main；這次要求 --model-path {weights}"],
+        by_path,
+    )
+
+    # v0.1.0 的紀錄沒有來源：路徑通到保存的模型，或推導出的倉庫與檔案相同，都算相同。
+    record = in_host(name, "cat", _BASALT_SETTINGS).decode()
+    six = "".join(record.splitlines(keepends=True)[:6])
+    for model in (by_path, downloaded):
+        write(_BASALT_SETTINGS, six)
+        run("deploy", *engine, *model)
+        assert saved()["MODEL"] == weights
+
+    # 下載的模型檔搬到別處、原來的路徑連過去，之後又搬回來：檢查的是要載入的那個檔，都算相同。
+    run("switch", *engine, *downloaded, *older)
+    in_host(name, "sh", "-c", 'mv "$1" "$2" && ln -s "$2" "$1"', "sh", weights, "/root/moved.basalt")
+    run("deploy", *engine)
+    in_host(name, "sh", "-c", 'rm "$1" && mv "$2" "$1"', "sh", weights, "/root/moved.basalt")
+    run("deploy", *engine)
+
+    # 設定相同但保存的模型檔換過、或執行檔不在：寫下操作紀錄後拒絕，服務不停，指出 stop 與 switch。
+    stop = command_text(["risu", *command_words(machine, client_key, "stop", *engine)])
+    unusable = "這次要求的設定和已保存的相同，但啟動推論引擎需要的檔案已經變了或不在。"
+    reload = [f"先停止服務：{stop}", switch_line(*downloaded, *older).replace("執行這個變更", "重新載入模型")]
+    recorded = partial(refused, left_out=("/workspace/risu/basalt-change",))
+
+    def assert_refused(*reasons: str) -> None:
+        assert recorded("deploy", *engine) == [unusable, *reasons, *reload]
+        record = last_change()
+        assert (record[0], record[-1]) == ("operation=deploy", "outcome=failed"), record
+
+    in_host(name, "touch", "-r", weights, "/root/loaded-at")
+    in_host(name, "touch", "-d", "2001-02-03 04:05:06", weights)
+    assert_refused("已保存的模型檔在載入之後換過。")
+    in_host(name, "touch", "-r", "/root/loaded-at", weights)
+    program = "/opt/basalt/bin/basalt"
+    in_host(name, "mv", program, "/root/basalt.away")
+    with without_python():
+        assert_refused("已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。")
+    in_host(name, "mv", "/root/basalt.away", program)
+    run("deploy", *engine)
