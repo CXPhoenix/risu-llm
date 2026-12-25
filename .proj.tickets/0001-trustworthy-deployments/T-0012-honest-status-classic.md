@@ -261,3 +261,54 @@ true. Each was proved with one temporary change of the product code that made th
 Different from the plan: `verify` also makes the key check when the process check failed, so that an open Gateway is always named (row 7);
 when the Gateway refuses the saved key with 401, the paths outside the API are not asked, because that proves nothing; the stream has 30
 seconds in all; the location that Basalt records for a download is still read from its record, because no command shows it.
+
+### 2026-12-25 — stages 6 and 7, findings and dispositions
+
+The six adjustments of the comparison with `main` above were approved by the master on 2026-12-25.
+
+Reviewed: d1e645c against 0251832, by five fresh read-only contexts: Standards, Spec, old against new behaviour, security candidates,
+and an independent check of the candidates and of every finding of severity medium. Nothing high. Six findings were tried out in
+throw-away containers. Decided by the master under the user's advance acceptance of 2026-12-24, after two independent challengers had
+looked at every proposal. The user has not reviewed them. Security report:
+[security-T-0012.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0012.md).
+
+| Finding | Disposition |
+|---|---|
+| With another Inference Engine running than the saved one, `status` could not tell the state, and for a saved llama.cpp it named no next command (medium) | Corrected: "different", with both engines, the loaded model and `risu restart` |
+| After an earlier state was restored, the message said that the services were as before although the saved model had been loaded again (medium) | Corrected: the message says so and points to `risu status` |
+| A usable but very short key hid words of RISU itself in the reported results, so that `status` could end without a conclusion (found by a challenger) | Corrected: in reported results only values from outside are hidden. Other messages are still hidden as a whole |
+| After 502, 503 or 504 the key check went on | Corrected: it ends there, after one more look at who listens |
+| `verify` failed without naming a check when its record of the reply could not be written | Corrected: the record is gone, nothing used it |
+| 401 and 403 from the properties of llama.cpp were an HTTP error; a refused key with a passed key check had no next command | Corrected: "key check failed" |
+| An empty name or path from the engine counted as the same model | Corrected: the model cannot be told |
+| The changed key was also sent while nobody listened on the port of the engine | Corrected: it is sent last, and only when both ports belong to this Deployment |
+| A warning of `verify` could contain a whole script | Corrected; the case of the time-out has no test, because it needs a minute. The text of some connection errors stays English |
+| Tests that could not turn red: the limit of the reply check, rows 8, 11, 13 and 14 | Corrected |
+| Sentences in comments and documents that said more than the code does | Corrected |
+| Names of programs with a control character, a second look without an earlier result, the sentence for processes that cannot be told | Not changed: a known limit, an interface of T-0014, and a case that is refused earlier |
+
+**Decided here.** The nginx audit of `verify` is a warning like the streamed request: AC-37 ties the exit status to the four checks.
+`deploy`, `switch` and `restart` still refuse a Gateway that fails it. An old `test_tokens` may stay in the settings file; it is ignored.
+`status --engine` for a family without a Deployment, while the other family has an operation in progress, prints both lines and exits 1,
+as before.
+
+**Known limits, added.**
+
+- `status` also asks while an operation is in progress. Who listens is checked immediately before each request; checking and
+  connecting are two steps, as T-0007 says.
+- If the services change during the checks, the result of that run can be incomplete, or name no reason. Another `status` tells.
+- Another program that uses the port number of the Inference Engine on another address counts as holding the port. `status` then says
+  that the engine does not listen, and names the program.
+- A program whose name contains a control character is not named; `status` cannot tell the state then.
+- A Deployment of the other engine family on the same Remote Host that holds the ports is called another program.
+- Different from AC-35: with leftover services, `status` names neither a foreign process on a port nor an unusable key file. The next
+  command, `risu stop`, is right in both cases.
+- While an engine does not answer, `status` prints nothing for about one minute.
+- The limits for an answer that is not streamed cover each read, not the whole answer.
+- If the file of vLLM's internal key has an unusable format and there is another conclusion, `status` still names `risu restart`, which
+  refuses such a file without touching the services.
+- The reasons of the checks and the other messages of an operation arrive on two streams; their order is not guaranteed.
+- After a failed operation that had not stopped the engine, RISU says that the services are as before, also in the rare case that the
+  engine ended by itself in the meantime and was started again.
+- An answer of the engine without any name, or of vLLM without a path, cannot be read; the other settings are then not compared.
+- `deploy` with equal settings stops an engine that is too busy to answer and loads it again, until T-0016.

@@ -122,7 +122,7 @@ if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; the
   chmod 755 "$APP" "$APP/logs" "$APP/tmp"
   chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
 elif [[ "$ACTION" == verify ]]; then
-  # verify 只在 logs/ 不見時建立它（放驗證結果），不改資料夾與 API Key 檔的權限。
+  # verify 只在 logs/ 不見時建立它（放 Nginx 稽核的結果），不改資料夾與 API Key 檔的權限。
   mkdir -p "$APP/logs"
 fi
 # 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。
