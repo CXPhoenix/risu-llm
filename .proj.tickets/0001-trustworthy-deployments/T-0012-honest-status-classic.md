@@ -2,7 +2,7 @@
 id: T-0012
 title: "`verify` and `status` tell the truth: llama.cpp and vLLM"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0002, T-0009]
 ---
 
@@ -215,3 +215,49 @@ the path that an engine reports is shown and never part of a command; keys and t
 
 **Four parts,** each with its tests first: the conclusions and the wording in the CLI (row 1); `status` (rows 2, 3, 4, 6 to 9, 11 to
 13, 15, 17); `verify` and the end of the operations (rows 3 to 9, 14, 16); vLLM, the converted tests and the documents (row 10).
+
+### 2026-12-25 — stage 5, coverage report table
+
+Commit 0251832, clean tree, Linux: `uv run pytest -n 4 --cov=risu --cov-report=term-missing` with the 19 test files that this ticket
+affects: 276 passed, exit 0. Windows, one process, each file once after the last change that concerns it: exit 0. The full run is the
+final gate. Left out until then: `test_transport.py`, `test_exec_record.py`, `test_coverage.py`, `test_remote_script.py`. The rows are
+those of the test plan table. In the third column, HS is `test_honest_status.py`.
+
+| # | Seam | Tests | Measured coverage | Acceptance criterion | Uncovered, and why |
+|---|---|---|---|---|---|
+| 1 | the function that derives the conclusion; the CLI after the script has ended | the 8 new tests of `test_parse.py` | `deploy.py` 98 %, `cli.py` 98 % | AC-34, AC-35, AC-37 | An empty model path or name from the engine counts as the same model |
+| 2 | CLI | `test_deployment.py`, 3 Inference Engines | remote scripts have no number | AC-34, AC-35, AC-37 | — |
+| 3 | CLI, A | HS `…names_every_setting…` | as above | AC-34, AC-35, AC-37 | Another path with the same API name alone |
+| 4 | CLI, A | HS `…does_not_answer…` | as above | AC-34 to AC-37, D2 | `verify` in these four states; 502 and 504 of the Gateway; an error of `/props` |
+| 5 | CLI, A | HS `…does_not_answer…` | as above | AC-37 | — |
+| 6 | CLI, A | HS `…partly_running…` | as above | AC-34, AC-35, AC-37, AC-59 | — |
+| 7 | CLI, B | HS `…does_not_check_the_key…` | as above | AC-35, AC-37 | — |
+| 8 | CLI, B | HS `…which_part_of_the_key_check…` | as above | AC-34, AC-37 | An engine that refuses a wrong key with 403 |
+| 9 | CLI, B | HS `…unusable_key_file…` | as above | AC-34, AC-35, AC-37 | A missing and an empty key file: same function, tested in `test_key.py` for other contents |
+| 10 | CLI, C | HS `…running_vllm…` | as above | AC-34 to AC-37 | A saved engine of the other kind |
+| 11 | CLI | `test_a_record_that_points_at_another_process_never_reaches_it` | as above | AC-35, AC-47 | A foreign process on the Gateway's port: only the sentence is tested |
+| 12 | CLI | `test_stop_ends_services_that_no_settings_and_no_records_name` | as above | AC-34, AC-35 | The printed command is compared, the one that runs has no `--engine` |
+| 13 | CLI | `test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome` and the older tests of a running operation | as above | AC-34, AC-36 | **Less than the approved plan:** an operation of the other family; files are compared for Basalt only |
+| 14 | CLI | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 Inference Engines | as above | the last criterion | `status` is asserted by its exit status; `verify` proves the health |
+| 15 | the action `limits` | `test_limits.py` | as above | "No answer" | — |
+| 16 | CLI | `test_a_listener_replaced_during_a_vllm_verify_receives_nothing`, `test_shortened_reply_limit_and_grace_periods_are_obeyed` | as above | AC-37, AC-47 | A wrong limit of the reply check would not be seen |
+| 17 | CLI | `test_status_and_stop_work_without_free_disk_space` | as above | AC-34 | — |
+
+Missed lines: `cli.py` 108-109, 218, 226, 619, 785, 802, 810; `deploy.py` 88, 134, 138, 144, 153, 206, 611; `transport.py` 107, 116,
+168. None was added by this ticket.
+
+Not tested at all: several keys and a replaced key (RISU cannot get there), an nginx audit that passes, a stream that arrives slowly
+line by line, real Inference Engines.
+
+Every slice was seen to fail before its code was written, except these, which passed at once because earlier slices had already made them
+true. Each was proved with one temporary change of the product code that made the test fail:
+
+- Part 2: the commands to load the model again (row 6), an open Gateway (row 7), two of the three parts of the failed key check (row 8),
+  the single conclusion during an operation (row 13), the foreign process on the engine's port (row 11).
+- Part 3: the key check of `verify` (rows 7 and 8), the removed token setting (row 14), the messages of a replaced listener (row 16).
+- Part 4: vLLM (row 10) except the reasoning field, and the converted tests.
+- Not proved by a failure: an unreadable reply and HTTP 500 (row 5), the line about the earlier settings after a failed `restart`.
+
+Different from the plan: `verify` also makes the key check when the process check failed, so that an open Gateway is always named (row 7);
+when the Gateway refuses the saved key with 401, the paths outside the API are not asked, because that proves nothing; the stream has 30
+seconds in all; the location that Basalt records for a download is still read from its record, because no command shows it.
