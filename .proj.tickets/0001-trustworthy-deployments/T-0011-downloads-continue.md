@@ -173,3 +173,77 @@ look-up, and a second server that large files are redirected to. The progress re
   stays on the disk. Temporary files that the library left earlier are not removed either.
 - A server without range requests cannot continue a download.
 - Until T-0018 and T-0019, `switch` does not compare the content of a complete file again when its size is unchanged.
+
+### 2026-12-26 — comparison with `main` after T-0010 and T-0012
+
+Compared by reading, on the merge of `main` at `b48de9f` into this branch. No test was run and no code was written. The proposals wait for the
+decision of the master.
+
+**Unchanged.** The goal, the acceptance criteria, D3 and the scope of the ticket. Neither ticket changed `download()` in `manager.py`, the
+installation of the library, the hub stand-in or the token tests. The merge had no conflict.
+
+**Already on `main`.** Row 16: since T-0010, the v0.1.0 test of all three engines moves `main`, repeats the same `deploy` and checks that
+the older content is loaded without a file request. The row is dropped.
+
+**A premise that no longer holds.** The plan left the comparison of a complete file to T-0018, because no command of this ticket could reach
+it. Since T-0010 and T-0012, `deploy` and `status` name `switch` as the next step when the engine has to be started and the saved model file
+has another size or time than when it was loaded. The library that `main` uses compares the content of a file that was modified after its download. With step 2 of the design,
+`switch` would accept such a file by its size alone. That would be a step back.
+
+**Proposed adjustments.**
+
+1. `recheck` moves from T-0018 to this ticket. `switch` uses it when the saved model is not intact and the same repository is requested. A
+   file with a SHA-256 is compared and downloaded again only if it differs; other files are fetched again. The old file is replaced only
+   after the new one has been compared. If the new file does not fit beside the old one, the message names the old file. T-0018 and
+   T-0019 then only call it. If this is not accepted, the last known limit of 2026-12-24 stays.
+2. Repository, file, revision and token all reach the download process of Basalt through stdin. Its arguments hold only the program of RISU.
+3. The commit from the look-up must be 40 hexadecimal digits, for all engines. It becomes part of a line and of the saved settings.
+4. A write error because the disk is full ends the download at once instead of counting as a broken connection. The partial file stays,
+   the services keep running, and the message says that the same command continues once there is space.
+5. The messages about space ask not to delete the model in use, which `risu status` names.
+6. `fetch` gets the function that prints messages as a parameter, so that each caller hides secrets in its own way. The library is imported
+   only inside `fetch`, because `manager.py` also runs where it is not installed. The program text for Basalt is pure ASCII.
+7. `fetch_model` uses file descriptor 9. Descriptors 3 to 7 belong to `operation.sh`.
+
+**Lessons of the two tickets, checked against this plan.**
+
+- Facts: this ticket adds none. Text from the hub (errors, file names, commit) is printed only through `say` of `manager.py` or `hide_keys`
+  of the Basalt script.
+- v0.1.0 without a record of its files: the state is intact, so nothing is compared again. A Basalt file at the earlier place is reused only
+  if its SHA-256 is equal. A link whose target is gone counts as a missing file, and a folder with only some of its files gets the
+  others. `transformers_directory` still judges the folder of vLLM after the download.
+- Commands in messages: the only one is to run the same command again. The download comes before anything is stopped, so a failure leaves the
+  services as they were.
+- Full disk: before the first file request if the sizes are known (D3), otherwise during the download as in adjustment 4. Both are before
+  services stop.
+
+**Places in the code now.** `manager.py`: `download()` 1078–1106, its call 1953–1958, `model_state()` 635. `deploy_basalt.sh`: `HUB_LAUNCHER`
+491–495, the download 511–541, `saved_states` 244. `deploy.py`: `_MODULES` 51, `_script()` 61. `tests/test_secrets.py`: `_is_download` 193, the
+environment of the download 286–289 and 404–409.
+
+**Changes to the table.**
+
+| # | Acceptance criterion | Engines | Test intent | Expected result | Must turn it red |
+|---|---|---|---|---|---|
+| 15 | AC-49 | 3, existing token tests | as before; also the arguments of the Basalt download process | they hold neither the token nor the requested revision | a value handed over as an argument |
+| 16 | v0.1.0 | – | dropped | on `main` since T-0010 | – |
+| 18 | full disk | llama.cpp | something else fills the disk while a `switch` downloads; then space is made and the same command runs again | exit 1 with the reason, one file request, same service processes, the partial file stays; then exit 0, continued | a full disk treated as a broken connection |
+| 19 | a changed model file | 3 (green on `main`) | after `stop` the saved model file gets other content of the same size; `deploy` refuses, then the `switch` that it prints; vLLM: also a file without a SHA-256 | exit 0; the content equals that of the hub | a file accepted by its size alone |
+
+Rows 1 to 14 and 17 stay. Row 19 depends on adjustment 1. Still 3 new containers; that of llama.cpp gets a small file system in memory for the
+models, for row 18.
+
+**Parts.** Each part ends with its affected tests and a commit.
+
+1. llama.cpp and the hub stand-in: rows 1 to 5, 7 to 14, 18 and 19.
+2. vLLM: rows 1 to 6, 14, 15 and 19.
+3. Basalt: rows 1 to 5, 14, 15, 17 and 19.
+
+Affected test files: the new one for downloads, `test_secrets.py`, `test_v010.py`, `test_deployment.py`, `test_different_settings.py`,
+`test_basalt.py` and `test_own_scripts.py`.
+
+**Speed.** Measured by the master on a rented host with a plan of 100 Mbps: one connection carried 76 MB/s for the first 400 MB and 20 MB/s
+for the next 400 MB; four connections together about 12 MB/s. Large files stay one after the other.
+
+**Known limits, added.** Faster lines and the transfer of the library (Xet) were not compared. A download may fill the disk to its last byte;
+there is no reserve.
