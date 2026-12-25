@@ -181,7 +181,7 @@ class Content(Handler):
             self.close_connection = True
             return
         held = behaviour("hold-transfer")
-        if held is not None:
+        if held is not None and len(body) > int(held):
             self.wfile.write(body[: int(held)])
             record("hub", "held")
             while behaviour("hold-transfer") is not None:

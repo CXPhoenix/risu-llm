@@ -58,10 +58,11 @@ def fetch(root, repo, revision, token, say, file=None, recheck=False):
     repo_folder = Path(root) / repo.replace('/', '--')
     sub = '' if file else 'transformers'
     home = repo_folder / hashlib.sha256(commit.encode()).hexdigest()[:12] / sub
+    started = home.is_dir()
     home.mkdir(parents=True, exist_ok=True)
 
-    # 有可接續的 .part 就是上次沒下載完：直接接續，不先花時間比對別版本的檔案。
-    reuse = not any(_resumable(item) and _part(item, home, repo_folder).exists() for item in wanted)
+    # 同一個 commit 上次沒下載完：上一次執行已經為它找過別版本的檔案，直接接續，不再花時間比對。
+    reuse = not (started and any(_resumable(item) and _part(item, home, repo_folder).exists() for item in wanted))
     # 先查完全部的檔案，空間夠放所有還沒下載的部分才開始取檔。
     missing = []
     for item in wanted:
@@ -186,7 +187,7 @@ def _download(http_get, url, headers, part, item, root, say):
                 f'下載 {name} 時磁碟滿了：{again.format(root)}；不要刪除使用中的模型，risu status 會列出它的路徑。') from None
         detail = _no_query(exc)
         status = getattr(getattr(exc, 'response', None), 'status_code', 0)
-        if kept and not 400 <= status < 500:  # 下載站拒絕（4xx）時，再執行也一樣
+        if kept and not 400 <= status < 500:  # 4xx（含 429）是下載站拒絕這次請求，不提示接續
             detail = detail.rstrip('。') + '。已下載的部分留著，再執行相同的指令會接續。'
         raise RuntimeError(f'下載 {name} 失敗：{detail}') from None
 

@@ -162,7 +162,7 @@ point_main(machine.container, models.OLDER)
 | `stated-size` | 內容是數字：查詢宣稱模型檔是這麼大（檔案本身不變）；`none`：查詢不給模型檔的大小與 `lfs`。行為檔名 `stated-size-<檔名>` 只套用在那個檔 |
 | `stated-commit` | 內容是文字：查詢宣稱的 commit 是它 |
 | `extra-file` | 內容是檔名：查詢的檔案清單多列這一個（沒有大小與 `lfs`） |
-| `hold-transfer` | 內容是 byte 數；第二個 port 送出這麼多後記下 `held`，行為檔移除後送完。停得比下載端的逾時久時，用 `HF_HUB_DOWNLOAD_TIMEOUT` 加長它 |
+| `hold-transfer` | 內容是 byte 數；第二個 port 要送的內容比它長時，送出這麼多後記下 `held`（較短的照常送完），行為檔移除後送完。停得比下載端的逾時久時，用 `HF_HUB_DOWNLOAD_TIMEOUT` 加長它 |
 | `reset-transfer` | 內容是 byte 數；第二個 port 送出這麼多後以 RST 斷線。只做一次，替身會移除行為檔 |
 
 行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，`file` 另附檔名與 `start`（Range 的起點，沒有帶是 null）；第二個 port 的 `content` 附檔名、`start` 與 `authorization`（有沒有帶 `Authorization`），另有 `held`。都不記 token。第一個請求之前沒有這個檔。目前的 RISU 三個引擎都先 `look-up` 再取 `file`，v0.1.0 fixture 的 Basalt 直接取 `file`；模型檔的 GET 之後都有 `content`。

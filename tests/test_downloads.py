@@ -81,9 +81,9 @@ def _hashes(container: str, folder: str) -> dict[str, str]:
     return {path.removeprefix("./"): digest for digest, path in (line.split(maxsplit=1) for line in lines)}
 
 
-def _published(container: str, commit: str) -> dict[str, str]:
+def _published(container: str, commit: str, repo: str = _VLLM_REPO) -> dict[str, str]:
     """vLLM 的版本裡應該下載的檔案。"""
-    found = _hashes(container, f"/opt/risu-test/hub/repos/{_VLLM_REPO}/{commit}")
+    found = _hashes(container, f"/opt/risu-test/hub/repos/{repo}/{commit}")
     del found["pytorch_model.bin"]
     return found
 
@@ -94,11 +94,11 @@ def _model_path(commit: str) -> str:
     return f"/workspace/models/risu-test--large/{folder}/model.gguf"
 
 
-def _commit_with_the_same_model(container: str, source: str, commit: str) -> None:
+def _commit_with_the_same_model(container: str, source: str, commit: str, repo: str = _REPO) -> None:
     """下載站多一個版本：模型檔和 source 那一版相同，只改了 README。"""
-    repo = f"/opt/risu-test/hub/repos/{_REPO}"
-    script = 'mkdir "$2" && cp "$1/model.gguf" "$2/" && echo changed > "$2/README.md"'
-    in_host(container, "sh", "-c", script, "sh", f"{repo}/{source}", f"{repo}/{commit}")
+    folder = f"/opt/risu-test/hub/repos/{repo}"
+    script = 'cp -r "$1" "$2" && echo changed > "$2/README.md"'
+    in_host(container, "sh", "-c", script, "sh", f"{folder}/{source}", f"{folder}/{commit}")
 
 
 def _run(host: list[str], command: str, *options: str, expected: int = 0) -> str:
@@ -556,6 +556,22 @@ def test_a_whole_repository_download_continues_and_leaves_the_loaded_folder_alon
     assert code == 1, output
     output = _run(host, "switch", *shards, "--revision", models.NEWER)
     assert f"正在比對 {second}." in output and f"正在比對 {second} 的 SHA-256" not in output, output
+
+    # 第二片中斷之後倉庫多了一個只改 README 的 commit：第一片沿用已下載完的，第二片接續。
+    _publish(name, "d" * 40, _SHARD_REPO, "shards")
+    code, output, part = _kill_half_way(name, host, "switch", *shards, "--revision", "d" * 40)
+    assert code == 1, output
+    size = _partial_files(name)[part]
+    _commit_with_the_same_model(name, "d" * 40, "e" * 40, _SHARD_REPO)
+    since = clock(name)
+    _run(host, "switch", *shards, "--revision", "e" * 40)
+    asked = asked_for(since)
+    assert [request for request in asked if request[1] == first] == [], asked
+    assert [request for request in asked if request[1] == second] == [("file", second, size), ("content", second, size)]
+    path = loaded_model(name, "vllm", in_host(name, "cat", _KEY).decode().strip())[1]
+    folder = hashlib.sha256(("e" * 40).encode()).hexdigest()[:12]
+    assert path == f"/workspace/models/risu-test--large-shards/{folder}/transformers", path
+    assert _hashes(name, path) == _published(name, "e" * 40, _SHARD_REPO)
 
 
 def test_a_basalt_download_continues_and_leaves_the_file_in_use_alone(new_host, client_key):
