@@ -345,3 +345,24 @@ acceptance of 2026-12-24. Corrected, each with its test first:
 
 Not changed: the version of Python (3.14 or later is required), a conversation with a wrong key that happens to be answered with 503, and
 a reasoning text that is blank.
+
+### 2026-12-26 — final gate
+
+Clean tree, commit f1b7f2870f35499da73cdb847f0c783260c7cd4d, two processes on each side because of the free memory, one after the other:
+
+- Linux, all tests: `uv run pytest -n 2 --cov=risu --cov-report=term-missing`: 289 passed, exit 0. Coverage: `cli.py` 98 %,
+  `deploy.py` 98 %, `transport.py` 98 %, `preflight.py` and `terminal.py` 100 %, total 98 %.
+- Windows, the Operator's side: `uv run pytest -n 2` with `test_cli.py`, `test_core.py`, `test_parse.py`, `test_remote_text.py` and
+  `test_terminal.py`: 188 passed, exit 0.
+
+Two earlier runs, on c8affcd and 4e1431f, were stopped before their end because the review committee asked for a correction. They
+have no result.
+
+Real Remote Hosts, run by the master on commit 423aaf2 (Ubuntu 22.04, RTX 5090): vLLM 0.24.0, a first `deploy`: 69 checks, all passed,
+among them 20 conversations at the same time, a look during a `restart`, the Gateway and the engine each ended on its own, and a saved
+context that had been changed. llama.cpp, upgraded from v0.1.0: 60 checks, all passed. The corrections after 423aaf2 (c8affcd, 4e1431f
+and f1b7f28) were not run on a real Remote Host.
+
+`main` is d1e645c and is contained in this branch.
+
+READY TO MERGE at f1b7f2870f35499da73cdb847f0c783260c7cd4d
