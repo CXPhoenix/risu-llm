@@ -5,7 +5,7 @@
 | 檔案 | 來源 | 取得日期 | SHA-256 取得時（LF 行尾） | SHA-256 隨套件發行（LF 行尾） |
 |---|---|---|---|---|
 | `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `944302dd79758b7f39fb4b45b15a0eb24f8865af6a835d559cf3633fd40314be` |
-| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `f95889c2c4984c3f34df40aee859747d92be8bcdaaadd05bc02c460c3b75a40f` |
+| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `fa8df94897188cebccd5f9911ce61ebc77d04c9a92037c9d8242745c7fd06a5e` |
 | `hub_download.py` | RISU 自行撰寫；從 Hugging Face 下載模型檔，中斷後接續，比對 SHA-256 後才用最終檔名 | — | — | — |
 | `limits.py` | RISU 自行撰寫；載入、回覆與檢查請求的時間限制：名稱與預設值 | — | — | — |
 | `nginx_audit.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `b2b33fbfdb9732b361d1c9e82d700e8cc3bae413ac4aca60fa69c90256a7fa8a` |

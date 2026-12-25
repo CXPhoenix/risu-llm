@@ -34,14 +34,15 @@ def commit_of(revision):
 
 def files_of(repo, commit):
     folder = ROOT / "repos" / repo / commit
-    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
 def sibling(name, data, metadata):
     """查詢結果裡的一個檔案；metadata 是查詢帶了 blobs。"""
     entry = {"rfilename": name}
     model = name.endswith(MODEL_FILES)
-    stated = behaviour("stated-size") if model else None  # 模型檔宣稱的大小；none 是大小與 lfs 都不給
+    # 宣稱的大小：stated-size-<檔名> 只管那個檔，stated-size 管每個模型檔；none 是大小與 lfs 都不給。
+    stated = behaviour(f"stated-size-{name}") or (behaviour("stated-size") if model else None)
     if metadata and stated != "none":
         entry["size"] = len(data) if stated is None else int(stated)
         if model:

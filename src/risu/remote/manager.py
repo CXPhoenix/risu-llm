@@ -1078,7 +1078,7 @@ def verify(conf, rows, when='saved', revoked=None):
 
 def download(conf, recheck=False):
     # 要在裝 filter 之前匯入：函式庫的 log handler 匯入後才存在。
-    from huggingface_hub import HfApi, snapshot_download
+    import huggingface_hub.utils.logging  # noqa: F401
 
     # 函式庫把下載站的警告直接印到 stderr，不經過最後的錯誤處理，所以在這裡遮掉 token。
     def hide_token(record):
@@ -1090,15 +1090,9 @@ def download(conf, recheck=False):
     if re.search(r'[\s\x00-\x1f\x7f-\x9f]', HUB_TOKEN):
         raise ValueError('Hugging Face token 含有空白或控制字元，請重新設定。')
     if conf.get('engine') == 'vllm':
-        commit = HfApi(token=token).model_info(conf['repo'], revision=conf['revision']).sha
-        conf['commit'] = commit
-        revision_id = hashlib.sha256(commit.encode()).hexdigest()[:12]
-        directory = MODELS / conf['repo'].replace('/', '--') / revision_id
-        directory.mkdir(parents=True, exist_ok=True)
-        directory = directory / 'transformers'
-        say(f"下載／檢查 Transformers 模型：{conf['repo']} @ {commit}")
-        snapshot_download(repo_id=conf['repo'], revision=commit, local_dir=directory, token=token,
-                          ignore_patterns=['*.gguf', '*.bin', '*.pt', '*.pth', '*.onnx', '*.h5', '*.msgpack'])
+        say(f"下載／檢查 Transformers 模型：{conf['repo']}")
+        conf['commit'], directory = hub_download.fetch(
+            MODELS, conf['repo'], conf['revision'], token, say, recheck=recheck)
         conf['path'] = str(transformers_directory(directory))
         return
     say(f"下載／檢查：{conf['repo']} / {conf['file']}")

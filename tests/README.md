@@ -159,7 +159,7 @@ point_main(machine.container, models.OLDER)
 | `download-delay` | 內容是秒數；取檔案內容（GET）的請求記下事件後才延遲回覆。要小於 `huggingface_hub` 的 10 秒逾時 |
 | `refuse-look-up` | 內容是 HTTP status；查詢與列檔以它回覆 |
 | `refuse-files` | 內容是 HTTP status；第二個 port 以它回覆（只有模型檔的 GET） |
-| `stated-size` | 內容是數字：查詢宣稱模型檔是這麼大（檔案本身不變）；`none`：查詢不給模型檔的大小與 `lfs` |
+| `stated-size` | 內容是數字：查詢宣稱模型檔是這麼大（檔案本身不變）；`none`：查詢不給模型檔的大小與 `lfs`。行為檔名 `stated-size-<檔名>` 只套用在那個檔 |
 | `hold-transfer` | 內容是 byte 數；第二個 port 送出這麼多後記下 `held`，行為檔移除後送完。停得比下載端的逾時久時，用 `HF_HUB_DOWNLOAD_TIMEOUT` 加長它 |
 | `reset-transfer` | 內容是 byte 數；第二個 port 送出這麼多後以 RST 斷線。只做一次，替身會移除行為檔 |
 
