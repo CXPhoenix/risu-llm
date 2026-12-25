@@ -5,7 +5,7 @@
 | 檔案 | 來源 | 取得日期 | SHA-256 取得時（LF 行尾） | SHA-256 隨套件發行（LF 行尾） |
 |---|---|---|---|---|
 | `deploy_student_llama.sh` | <https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `944302dd79758b7f39fb4b45b15a0eb24f8865af6a835d559cf3633fd40314be` |
-| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `773e7fcd8f9279fc5242bb18966e1b74474b020a29b3511ef1809da1b6f52928` |
+| `manager.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `5b9e19d788d22956282f1e0c3a6d596accfda57f65cace8f84ed6b1c3e2eb0e5` |
 | `limits.py` | RISU 自行撰寫；載入、回覆與檢查請求的時間限制：名稱與預設值 | — | — | — |
 | `nginx_audit.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `b2b33fbfdb9732b361d1c9e82d700e8cc3bae413ac4aca60fa69c90256a7fa8a` |
 | `supervise_vllm.py` | 內嵌在 `deploy_student_llama.sh` 的 Python：<https://llm-classroom-lab.cxphoenix.chatgpt.site/downloads/deploy_student_llama.sh> | 2026-12-22 | `49ca519a9c352864a355ecce8a0a9c9db39f2d5848f0090d2f3b1a0d383684fd` | `afb98b59c019f1e1fdaee8a232cc5f217c52b466386cb01b67226706a7eab69c` |

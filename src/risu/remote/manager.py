@@ -62,6 +62,11 @@ def shown(message):
     return re.sub(r'sk-[A-Za-z0-9_-]{32,}', '[REDACTED]', text)
 
 
+def saved_word(value):
+    """保存的引擎名稱或數字：認得的照原樣，很短的 Key 才不會蓋掉它；其他的是外部的值，要遮蔽。"""
+    return value if re.fullmatch(r'llama\.cpp|vllm|[0-9]*', str(value)) else shown(value)
+
+
 def error_text(exc):
     """例外要顯示的文字。"""
     if isinstance(exc, subprocess.TimeoutExpired):
@@ -730,7 +735,7 @@ def compare(conf, running):
     differences = []
     engine, saved_engine = os.getenv('INFERENCE_ENGINE'), conf.get('engine', 'llama.cpp')
     if engine and engine != saved_engine:
-        differences.append(('engine', saved_engine, engine))
+        differences.append(('engine', saved_word(saved_engine), engine))
     if os.getenv('MODEL_SOURCE') and (model := model_difference(conf)):
         differences.append(('model', *model))
     for item, variable in (('name', 'MODEL_NAME'), ('context', 'CTX_SIZE'), ('parallel', 'PARALLEL')):
@@ -988,11 +993,9 @@ def report_services(conf):
 
 
 def report_saved(conf):
-    # 引擎名稱與數字照原樣送，很短的 Key 才不會蓋掉它們；其他的是 CLI 看不懂的值，會原樣印出，所以遮蔽。
-    engine, context, parallel = (
-        value if re.fullmatch(r'llama\.cpp|vllm|[0-9]*', str(value)) else shown(value)
-        for value in (conf.get('engine', 'llama.cpp'), conf.get('context', ''), conf.get('parallel', '')))
-    fact('saved', engine, shown(conf['name']), shown(conf['path']), context, parallel)
+    # CLI 看不懂 saved 的值時會原樣印出那一行。
+    fact('saved', saved_word(conf.get('engine', 'llama.cpp')), shown(conf['name']), shown(conf['path']),
+         saved_word(conf.get('context', '')), saved_word(conf.get('parallel', '')))
 
 
 def report_gone(conf, found, before, when='saved'):

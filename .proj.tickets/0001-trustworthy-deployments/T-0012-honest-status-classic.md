@@ -336,6 +336,10 @@ acceptance of 2026-12-24. Corrected, each with its test first:
 - Results of checks without readable saved settings: "the checks were not finished", exit 1, with the reasons that are known and, for an
   open Gateway, `risu stop`. A value of the saved settings that RISU does not know is hidden like any other value from outside.
 - The stand-in records the value of `reasoning_effort`, and the test compares it with `none`.
+- Confirmation of these changes found one more: a saved engine name that RISU does not know was shown as it is in the list of differences
+  of a refused `deploy`. It is hidden now, by the same function as in the saved settings. Every place that reports a result was then
+  followed to the source of each value; no other was found.
+- Without readable saved settings, the command that `status` names keeps the `--engine` that was given.
 
 Not changed: the version of Python (3.14 or later is required), a conversation with a wrong key that happens to be answered with 503, and
 a reasoning text that is blank.

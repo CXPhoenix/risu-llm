@@ -379,10 +379,10 @@ def _report_check(args: argparse.Namespace, check: deploy.Check) -> None:
 
 
 def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusion: str) -> list[str]:
-    """status 最後的下一步；沒有要做的時是空的。指令的引擎是主機保存的那一個；殘留服務沒有保存的設定，由家族決定。"""
+    """status 最後的下一步；沒有要做的時是空的。指令的引擎是主機保存的那一個，看不懂時是這次給的；殘留服務由家族決定。"""
     checks = [item for item in results if isinstance(item, deploy.Check)]
     saved, leftover = _first(results, deploy.Saved), _first(results, deploy.Leftover)
-    engine = saved.engine if saved else None
+    engine = saved.engine if saved else args.engine
     if leftover:
         engine = "basalt" if leftover.family == "basalt" else "llama.cpp"
     files = _first(results, deploy.Files)

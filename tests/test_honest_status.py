@@ -639,6 +639,12 @@ def test_status_says_which_part_of_the_key_check_failed(new_host, client_key):
     told = host.status(1)
     assert f"RISU-FACT\tsaved\tllama.cpp\t[REDACTED]-x\t{_WEIGHTS}\t8192\t[REDACTED]" in told, told
     assert "無法判斷狀態：檢查沒有做完。" in told and "parallel：已保存 [REDACTED]；執行中 2" in told, told
+    # 被拒絕的 deploy 列出的引擎：認得的名稱照原樣（test_different_settings.py），其他的遮蔽。
+    in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", config, input=kept)
+    in_host(host.name, "sed", "-i", 's/"engine": "llama.cpp"/"engine": "class"/', config)
+    code, out, err = risu("deploy", *host.host, "--engine", "llama.cpp")
+    assert (code, "class" in out + err) == (1, False), out + err
+    assert "  引擎：已保存 [REDACTED]；這次要求 llama.cpp" in err.splitlines(), out + err
     in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", config, input=kept)
     in_host(host.name, "cp", _WEIGHTS, other)
     code, out, err = risu("deploy", *host.host, "--model-path", other, "--name", "class-y")

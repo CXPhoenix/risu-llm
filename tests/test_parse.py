@@ -906,6 +906,9 @@ def test_status_reports_leftover_services_an_operation_in_progress_and_a_script_
             f"RISU-FACT\t{unread}", incomplete, "parallel：已保存 None；執行中 2", open_line, _GATEWAY_LINE,
             "先停止服務：risu stop gpu",
         ), "")
+    # 指令沿用這次給的 --engine：兩種部署並存時，沒有它的 stop 會被拒絕。
+    code, out, _ = _script_ends(capsys, "status gpu --engine vllm", 0, unread, _GATEWAY_UP, *checks, opened)
+    assert (code, out.splitlines()[-1]) == (1, "先停止服務：risu stop gpu --engine vllm")
 
 
 def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsys):
