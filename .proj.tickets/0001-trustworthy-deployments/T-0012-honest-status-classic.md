@@ -2,7 +2,7 @@
 id: T-0012
 title: "`verify` and `status` tell the truth: llama.cpp and vLLM"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0002, T-0009]
 ---
 
@@ -366,3 +366,15 @@ and f1b7f28) were not run on a real Remote Host.
 `main` is d1e645c and is contained in this branch.
 
 READY TO MERGE at f1b7f2870f35499da73cdb847f0c783260c7cd4d
+
+### 2026-12-26 — merged
+
+Checked on a rented machine with an RTX 5090 (Ubuntu 22.04) with the product of 423aaf2: vLLM 0.24.0 as a first `deploy` (69 checks) and
+llama.cpp as a Deployment of v0.1.0 from PyPI that was then upgraded (60 checks), each with a Gemma 4 model. All passed. Seen with each engine: 20
+conversations at once, still "running"; `status` while a `restart` loads the model; the Gateway ended; the saved context changed; the engine
+ended; stopped and started again; no key in any output. For llama.cpp one Ubuntu package of `prepare` was put on the machine by hand,
+because its address no longer answers; this has nothing to do with the ticket. The corrections after 423aaf2 were checked in containers only.
+
+Merged into the local `main` at c231e6f with `--no-ff`; not pushed. The user authorised local merges for T-0010 to T-0019 on the condition of a
+review against the global context, a committee of several models and a complete test run. All three members agreed, one after
+corrections of the code. The code and tests on `main` equal the gated commit f1b7f28 (289 tests on Linux, 188 on Windows), so the suite was not run again.
