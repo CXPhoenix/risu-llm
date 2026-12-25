@@ -3,7 +3,8 @@
 內容放在 ROOT/repos/<owner>/<name>/<commit>/；main 指向哪一個 commit 每次請求都從 ROOT/main 讀。
 查詢、列檔與取檔的請求各記一個事件：look-up、list 或 file。模型檔的 GET 和真的下載站一樣，轉到第二個 port
 送內容（事件 content）；兩邊都接受 Range: bytes=N-。
-行為檔控制私人倉庫、回應裡帶出的 token、延遲、拒絕、宣稱的大小，以及停住或被重設的傳輸（見 tests/README.md）。
+行為檔控制私人倉庫、回應裡帶出的 token、延遲、拒絕、宣稱的大小、commit 與多出的檔名，以及停住或被重設的傳輸
+（見 tests/README.md）。
 """
 
 import hashlib
@@ -122,9 +123,12 @@ class Handler(BaseHTTPRequestHandler):
                     {"type": "file", "path": name, "size": len(data), "oid": hashlib.sha1(data).hexdigest()}
                     for name, data in files.items()
                 ])
+            siblings = [sibling(name, data, "blobs" in urlsplit(self.path).query) for name, data in files.items()]
+            if extra := behaviour("extra-file"):
+                siblings.append({"rfilename": extra})
             return self.send_json({
-                "id": repo, "sha": commit,
-                "siblings": [sibling(name, data, "blobs" in urlsplit(self.path).query) for name, data in files.items()],
+                "id": repo, "sha": behaviour("stated-commit") or commit,
+                "siblings": siblings,
                 "private": False, "tags": [], "downloads": 0, "likes": 0,
             })
         if parts[2:3] == ["resolve"] and len(parts) >= 5:

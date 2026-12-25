@@ -1945,7 +1945,7 @@ def main(action, value=None):
         target['path'] = existing_model_path(target[field], engine, source)
         say(f"使用伺服器上已有的模型：{target['path']}")
     elif action != 'restart':
-        # 同一個倉庫而保存的模型和載入時不同：大小相符的檔案也比對內容。在 download 之前判斷。
+        # 同一個倉庫而保存的模型和載入時不同：大小相符的檔案也比對內容。
         download(target, recheck=bool(old) and target['repo'] == old.get('repo') and model_state(old) != 'intact')
         # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
         requested = (target['repo'], target.get('file'), target['revision'])

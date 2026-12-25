@@ -213,6 +213,7 @@ if [[ "$ACTION" == status ]]; then
   if running_pid "$PIDFILE"; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
   if running_pid "$CADDY_PIDFILE"; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
   answer "模型：${S_NAME:-尚未部署}"
+  [[ -z "$S_MODEL" ]] || answer "模型檔：$S_MODEL"
   answer "推論引擎：basalt（$S_HOME）"
   answer "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
   exit 0
@@ -490,12 +491,12 @@ trimmed() {
   printf '%s' "${v%"${v##*[![:space:]]}"}"
 }
 
-# fetch_model <repo> <file> <revision> [recheck]：下載到 $APP/models 底下；recheck 非空時，已有的檔案也比對內容。
+# fetch_model <repo> <file> <revision> <recheck>：下載到 $APP/models 底下；recheck 非空時，已有的檔案也比對內容。
 # stdout 只有一行「commit<TAB>路徑」（經 fd 9），其他輸出都經 hide_keys 到 stderr。
 # HUB_PROGRAM（hub_download.py）的參數以 NUL 分隔經 stdin 交給它：token 不在任何程序的參數或環境裡。
 fetch_model() {
   {
-    printf '%s\0' "$APP/models" "$1" "$2" "$3" "$HUB_TOKEN" "${4:-}" \
+    printf '%s\0' "$APP/models" "$1" "$2" "$3" "$HUB_TOKEN" "$4" \
       | "$UV" tool run --python '>=3.10' --from "huggingface-hub==$HUB_VERSION" python -I -c "$HUB_PROGRAM" \
         2>&1 >&9 9>&- \
       | hide_keys >&2

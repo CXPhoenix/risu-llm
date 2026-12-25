@@ -61,12 +61,13 @@ def runnable_script(name: str) -> str:
 def _script(name: str) -> str:
     """部署腳本與它用到的 Python；operation.sh、processes.sh 與 settings.sh 由呼叫端組在前面。"""
     script = remote_script(name)
-    # Python 3.8 讀不了 stdin 裡很長的非 ASCII 行，所以各檔內容用 ascii() 寫成字串。
     if name == _BASALT.script:
-        # deploy_basalt.sh 只用下載模型的程式，以 python -c 執行。
+        # deploy_basalt.sh 只用下載模型的程式，以 python -c 執行。參數依主機的 locale 解碼，
+        # 用 ascii() 寫成字串，程式裡的中文訊息才不受它影響。
         source = ascii(remote_script("hub_download.py"))
         variables = {"HUB_PROGRAM": f"exec(compile({source}, 'hub_download.py', 'exec'))"}
     else:
+        # Python 3.8 讀不了 stdin 裡很長的非 ASCII 行，所以各檔內容用 ascii() 寫成字串。
         program = ["import sys, types"]
         for module in _MODULES:
             program += [

@@ -186,7 +186,7 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-# 下載的程序：完整的參數與動作都要相符。classic 的可以在環境裡有 token，Basalt 的經 stdin 拿。
+# 下載的程序。classic 的完整參數與動作都要相符，可以在環境裡有 token；Basalt 的經 stdin 拿。
 _CLASSIC_DOWNLOADER = ("/workspace/student-llm/hf-venv/bin/python", "/dev/stdin")
 
 
@@ -425,7 +425,7 @@ def test_the_hosts_own_token_reaches_only_the_download_step(new_host, client_key
             expected = None if engine == "basalt" else winner
             assert download.environment.get("HF_TOKEN") == expected, (command, model, download.args)
             assert "HUGGING_FACE_HUB_TOKEN" not in download.environment, download.args
-        if engine == "basalt":
+        if engine == "basalt" and model == "older":  # 只有這一段給了 --revision
             assert not _arguments_holding(downloads, [models.OLDER])
 
     for check in checks:
