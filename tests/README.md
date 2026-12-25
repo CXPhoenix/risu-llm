@@ -163,7 +163,7 @@ point_main(machine.container, models.OLDER)
 | `hold-transfer` | 內容是 byte 數；第二個 port 送出這麼多後記下 `held`，行為檔移除後送完。停得比下載端的逾時久時，用 `HF_HUB_DOWNLOAD_TIMEOUT` 加長它 |
 | `reset-transfer` | 內容是 byte 數；第二個 port 送出這麼多後以 RST 斷線。只做一次，替身會移除行為檔 |
 
-行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，`file` 另附檔名與 `start`（Range 的起點，沒有帶是 null）；第二個 port 的 `content` 附檔名、`start` 與 `authorization`（有沒有帶 `Authorization`），另有 `held`。都不記 token。第一個請求之前沒有這個檔。llama.cpp 與 vLLM 先 `look-up` 再取 `file`；Basalt 下載單一檔案，只有 `file`；模型檔的 GET 之後都有 `content`。
+行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，`file` 另附檔名與 `start`（Range 的起點，沒有帶是 null）；第二個 port 的 `content` 附檔名、`start` 與 `authorization`（有沒有帶 `Authorization`），另有 `held`。都不記 token。第一個請求之前沒有這個檔。三個引擎都先 `look-up` 再取 `file`；模型檔的 GET 之後都有 `content`。
 
 ## exec 紀錄與快照
 

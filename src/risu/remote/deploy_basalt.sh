@@ -32,6 +32,8 @@ CADDY_LOG="$APP/logs/caddy.log"
 # 釘住的官方 release 與其 SHA-256（取自該 release 的 release.json，2026-12-22）。
 BASALT_VERSION=0.10.0
 BASALT_SHA256_AMD64=9770620da927d1cb6e6d3e0a5235f04f3cd12d49457ae837060ded0833251392
+# 下載模型用的 huggingface-hub，由 uv 裝在它的工具環境。
+HUB_VERSION=2.8.0
 # Ubuntu 22.04 這類 glibc 低於 2.38 的主機：官方預先編譯版無法直接執行。做法是把 Ubuntu 24.04 的
 # glibc 與 libstdc++ 解到私有目錄，再用 patchelf 讓 Basalt 的執行檔改用它們；不動系統的函式庫。
 SYSROOT_URL=https://archive.ubuntu.com/ubuntu/pool/main/g
@@ -488,11 +490,17 @@ trimmed() {
   printf '%s' "${v%"${v##*[![:space:]]}"}"
 }
 
-# 在 uv 的工具環境裡執行：token 從 stdin 讀，放進自己的環境，再換成 hf。uv 本身拿不到 token。
-HUB_LAUNCHER='import os, sys
-os.environ["HF_TOKEN"] = sys.stdin.read()
-hf = os.path.join(os.path.dirname(sys.executable), "hf")
-os.execv(sys.executable, [sys.executable, hf, *sys.argv[1:]])'
+# fetch_model <repo> <file> <revision> [recheck]：下載到 $APP/models 底下；recheck 非空時，已有的檔案也比對內容。
+# stdout 只有一行「commit<TAB>路徑」（經 fd 9），其他輸出都經 hide_keys 到 stderr。
+# HUB_PROGRAM（hub_download.py）的參數以 NUL 分隔經 stdin 交給它：token 不在任何程序的參數或環境裡。
+fetch_model() {
+  {
+    printf '%s\0' "$APP/models" "$1" "$2" "$3" "$HUB_TOKEN" "${4:-}" \
+      | "$UV" tool run --python '>=3.10' --from "huggingface-hub==$HUB_VERSION" python -I -c "$HUB_PROGRAM" \
+        2>&1 >&9 9>&- \
+      | hide_keys >&2
+  } 9>&1
+}
 
 # 模型與設定。
 NAME="${MODEL_NAME:-${S_NAME:-class-llm}}"; CTX="${CTX_SIZE:-${S_CTX:-8192}}"
@@ -512,7 +520,6 @@ if [[ "$ACTION" != restart && -z "$REUSED" ]]; then
       [[ "${MODEL_REPO:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || fail 'MODEL_REPO 請填 owner/repo。'
       [[ "${MODEL_FILE:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_./-]*\.basalt$ && "$MODEL_FILE" != *..* ]] \
         || fail 'MODEL_FILE 必須是倉庫內的 .basalt 檔名。'
-      target="$APP/models/${MODEL_REPO//\//--}"
       # 同一個倉庫與檔案而沒給 revision：沿用保存的，不換成 main。
       wanted="${HF_REVISION:-}"
       [[ -n "$wanted" || "$S_SOURCE" != huggingface || "$MODEL_REPO" != "$S_REPO" || "$MODEL_FILE" != "$S_FILE" ]] \
@@ -522,19 +529,15 @@ if [[ "$ACTION" != restart && -z "$REUSED" ]]; then
       [[ -n "$HUB_TOKEN" ]] || HUB_TOKEN="$(trimmed "${HUGGING_FACE_HUB_TOKEN:-}")"
       say "下載／檢查：$MODEL_REPO / $MODEL_FILE"
       [[ ! "$HUB_TOKEN" =~ [[:space:][:cntrl:]] ]] || fail 'Hugging Face token 含有空白或控制字元，請重新設定。'
-      if [[ -z "$HUB_TOKEN" ]]; then
-        "$UV" tool run --from huggingface-hub hf download "$MODEL_REPO" "$MODEL_FILE" \
-          --revision "$wanted" --local-dir "$target" >&2 || fail '模型下載失敗。'
-      else
-        printf '%s' "$HUB_TOKEN" | "$UV" tool run --from huggingface-hub python -I -c "$HUB_LAUNCHER" \
-          download "$MODEL_REPO" "$MODEL_FILE" --revision "$wanted" --local-dir "$target" \
-          2>&1 | hide_keys >&2 || fail '模型下載失敗。'
+      # 同一個倉庫而保存的模型和載入時不同：大小相符的檔案也比對內容。
+      recheck=''
+      if [[ "$ACTION" == switch && "$S_SOURCE" == huggingface && "$MODEL_REPO" == "$S_REPO" ]]; then
+        saved_states
+        [[ "$MODEL_STATE" == intact ]] || recheck=1
       fi
-      MODEL="$target/$MODEL_FILE"
-      SOURCE=huggingface REPO=$MODEL_REPO FILE=$MODEL_FILE REVISION=$wanted COMMIT=''
-      # hub 函式庫在下載的檔案旁記下 commit；讀不到不是錯誤。
-      { IFS= read -r COMMIT < "$target/.cache/huggingface/download/$MODEL_FILE.metadata"; } 2>/dev/null || true
-      [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || COMMIT=''
+      fetched="$(fetch_model "$MODEL_REPO" "$MODEL_FILE" "$wanted" "$recheck")" || fail '模型下載失敗。'
+      MODEL=${fetched#*$'\t'}
+      SOURCE=huggingface REPO=$MODEL_REPO FILE=$MODEL_FILE REVISION=$wanted COMMIT=${fetched%%$'\t'*}
       # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
       [[ -z "$S_COMMIT" || "$wanted" != "$S_COMMIT" || "$REPO" != "$S_REPO" || "$FILE" != "$S_FILE" ]] \
         || REVISION=$S_REVISION

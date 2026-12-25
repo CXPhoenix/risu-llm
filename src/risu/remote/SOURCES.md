@@ -20,7 +20,7 @@
 | `settings.sh` | RISU 自行撰寫；決定指令操作哪一個家族的部署，不能進行時回報原因 | — | — | — |
 | `deploy_basalt.sh` | RISU 自行撰寫；Caddyfile 的內容取自 `deploy_student_llama.sh`；Basalt 與 Caddy 的版本與 SHA-256 釘在腳本開頭 | — | — | — |
 
-`manager.py`、`nginx_audit.py` 與 `supervise_vllm.py` 原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把 `operation.sh`、`processes.sh`、`settings.sh`、五個 `.py` 檔和腳本組成一段文字；要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：
+`manager.py`、`nginx_audit.py` 與 `supervise_vllm.py` 原本內嵌在 `deploy_student_llama.sh`，「取得時」記的是那支腳本的雜湊。RISU 送出前把 `operation.sh`、`processes.sh`、`settings.sh`、五個 `.py` 檔和腳本組成一段文字；Basalt 的腳本只帶其中的 `hub_download.py`，以 `python -c` 在 `uv` 的工具環境執行（`huggingface-hub` 的版本釘在 `deploy_basalt.sh` 開頭）。要在 checkout 寫出可以用 `bash deploy.sh <動作>` 單獨執行的檔案：
 
 ```bash
 uv run python -c "import pathlib; from risu.deploy import runnable_script; pathlib.Path('deploy.sh').write_bytes(runnable_script('deploy_student_llama.sh').encode())"

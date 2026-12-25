@@ -6,9 +6,10 @@ import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, redirect_stdout, suppress
 from pathlib import Path, PurePosixPath
 
 # 磁碟滿或超過配額：再試也寫不進去。
@@ -184,3 +185,26 @@ def _progress(part, size, say):
         yield
     finally:
         done.set()
+
+
+def _main():
+    """deploy_basalt.sh 的進入點：stdin 是以 NUL 分隔的模型資料夾、倉庫、檔名、revision、token、recheck。
+
+    stdout 只有一行「commit<TAB>路徑」。
+    """
+    def say(message):
+        print(message, file=sys.stderr, flush=True)
+
+    try:
+        root, repo, file, revision, token, recheck, _ = map(os.fsdecode, sys.stdin.buffer.read().split(b'\0'))
+        # 函式庫若印到 stdout，會混進答案，也繞過呼叫端的遮蔽。
+        with redirect_stdout(sys.stderr):
+            commit, path = fetch(root, repo, revision, token or None, say, file, bool(recheck))
+    except Exception as exc:
+        say(' '.join(str(exc).split()))
+        sys.exit(1)
+    print(f'{commit}\t{path}')
+
+
+if __name__ == '__main__':
+    _main()

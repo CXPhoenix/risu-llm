@@ -13,14 +13,16 @@ from stand_ins import models
 
 _REPO = "risu-test/large"
 _VLLM_REPO = "risu-test/large-vllm"
+_BASALT_REPO = "risu-test/large-basalt"
 _WEIGHTS = "model.safetensors"
 _SIZE = 24 * 1024 * 1024
 # 傳輸停住或被重設的位置。huggingface_hub 每收滿 10 MiB 寫一次，這裡讓檔案裡剛好有一段。
 _HALF = 15 * 1024 * 1024
 _KEY = "/workspace/student-llm/secrets/api-key.txt"
+_BASALT_KEY = "/workspace/basalt-llm/secrets/api-key.txt"
 _CONFIG = "/workspace/student-llm/config.json"
 
-# 在下載站放一個版本：模型檔的開頭是 GGUF 或 safetensors 標頭，其餘由 commit 決定，每次相同。印出它的 SHA-256。
+# 在下載站放一個版本：模型檔的內容由 commit 決定，每次相同（GGUF 與 safetensors 有各自的標頭）。印出它的 SHA-256。
 # vLLM 的版本另有設定等小檔，以及一個不該下載的 pytorch_model.bin。
 _PUBLISH = """
 import hashlib, json, pathlib, struct, sys
@@ -30,6 +32,8 @@ folder.mkdir(parents=True)
 body = hashlib.shake_256(commit.encode()).digest
 if file == "model.gguf":
     data = b"GGUF" + struct.pack("<I", 3) + body(size - 8)
+elif file == "model.basalt":
+    data = body(size)
 else:
     def header(n):
         return json.dumps({"weight": {"dtype": "U8", "shape": [n], "data_offsets": [0, n]}}).encode()
@@ -43,10 +47,11 @@ else:
 print(hashlib.sha256(data).hexdigest())
 """
 
-# 正在下載模型的 manager.py。
+# 正在下載模型的 python：llama.cpp 與 vLLM 的是 manager.py，Basalt 的是 uv 工具環境裡的（不是 uv 自己）。
 _DOWNLOADER = (
     "for p in /proc/[0-9]*; do tr '\\0' ' ' 2>/dev/null < $p/cmdline "
-    "| grep -q '^/workspace/student-llm/hf-venv/bin/python /dev/stdin ' && echo ${p#/proc/}; done; true"
+    "| grep -qE '^(/workspace/student-llm/hf-venv/bin/python /dev/stdin |([^ ]*/)?python[0-9.]* -I -c )' "
+    "&& echo ${p#/proc/}; done; true"
 )
 
 
@@ -81,7 +86,8 @@ def _run(host: list[str], command: str, *options: str, expected: int = 0) -> str
 
 def _partial_files(container: str) -> dict[str, int]:
     """還沒下載完的檔案與大小。"""
-    found = in_host(container, "find", "/workspace/models", "-name", "*.part", "-printf", "%s %p\\n").decode()
+    where = ["/workspace", "-path", "*/models/*", "-name", "*.part"]
+    found = in_host(container, "find", *where, "-printf", "%s %p\\n").decode()
     return {path: int(size) for size, path in (line.split(" ", 1) for line in found.splitlines())}
 
 
@@ -99,7 +105,7 @@ def _sha256(container: str, path: str) -> str:
 
 def _loaded(container: str, engine: str = "llama.cpp") -> tuple[str, str]:
     """引擎載入的路徑與權重檔的 SHA-256；vLLM 的路徑是資料夾。"""
-    key = in_host(container, "cat", _KEY).decode().strip()
+    key = in_host(container, "cat", _BASALT_KEY if engine == "basalt" else _KEY).decode().strip()
     path = loaded_model(container, engine, key)[1]
     return path, _sha256(container, f"{path}/{_WEIGHTS}" if engine == "vllm" else path)
 
@@ -144,7 +150,7 @@ def _refused_switch(
     name: str, host: list[str], behaviour: str, *options: str, value: str = "403", engine: str = "llama.cpp"
 ) -> tuple[str, list]:
     """下載站照行為檔回應（預設以 403 拒絕）時 switch 以 1 結束，引擎仍是原來的程序與模型；回傳輸出與取檔請求。"""
-    process = "vllm" if engine == "vllm" else "llama-server"
+    process = "llama-server" if engine == "llama.cpp" else engine
     before = pids_named(name, process), _loaded(name, engine)
     set_behaviour(name, behaviour, value)
     since = clock(name)
@@ -450,3 +456,61 @@ def test_a_whole_repository_download_continues_and_leaves_the_loaded_folder_alon
     assert code == 0, out + err
     assert _loaded(name, "vllm") == (path, newer)
     assert _hashes(name, path) == _published(name, models.NEWER)
+
+
+def test_a_basalt_download_continues_and_leaves_the_file_in_use_alone(new_host, client_key):
+    machine = new_host(environment={"HF_HUB_DOWNLOAD_TIMEOUT": "60"})
+    name, host = machine.container, ssh_options(machine, client_key)
+    in_host(name, "touch", "/opt/risu-test/log/hub.jsonl")
+    newer = _publish(name, models.NEWER, _BASALT_REPO, "model.basalt")
+    source = ["--engine", "basalt", "--repo", _BASALT_REPO, "--file", "model.basalt"]
+
+    # 首次 deploy 下載到一半被結束；同一個指令從已經收到的位置接續。
+    code, output, part = _kill_half_way(name, host, "deploy", *source)
+    assert code == 1, output
+    size = _partial_files(name)[part]
+    since = clock(name)
+    _run(host, "deploy", *source)
+    assert _file_requests(name, since) == [("file", size), ("content", size)]
+    path, digest = _loaded(name, "basalt")
+    assert digest == newer
+    # 和 llama.cpp、vLLM 一樣，每個 commit 各有自己的資料夾。
+    assert re.fullmatch("/workspace/basalt-llm/models/risu-test--large-basalt/[0-9a-f]{12}/model.basalt", path), path
+    assert not _partial_files(name)
+
+    # 另一版還沒下載：下載站拒絕查詢，或只拒絕取檔；主機上有現在這一版，也不改用它。
+    older = _publish(name, models.OLDER, _BASALT_REPO, "model.basalt")
+    other = [*source, "--revision", models.OLDER]
+    assert _refused_switch(name, host, "refuse-look-up", *other, engine="basalt")[1] == []
+    output, asked = _refused_switch(name, host, "refuse-files", *other, engine="basalt")
+    assert asked == [("file", None), ("content", None)] and "403" in output, (asked, output)
+    assert "madeup-signature" not in output, output
+
+    # 切到另一版（同檔名、同大小、內容不同）：傳輸停住時與完成後，使用中的檔案都不變。
+    before = _file_state(name, path)
+    set_behaviour(name, "hold-transfer", str(_HALF))
+    since = clock(name)
+    run = start_risu("switch", *host, *other)
+    try:
+        _wait_until_held(name, since, run)
+        assert _file_state(name, path) == before
+        clear_behaviour(name, "hold-transfer")
+        code, out, err = run.wait()
+    finally:
+        run.kill()
+    assert code == 0, out + err
+    assert _file_state(name, path) == before
+    assert _loaded(name, "basalt")[1] == older
+
+    # 切回前一版：它還完整地在主機上，不再取檔。
+    since = clock(name)
+    _run(host, "switch", *source, "--revision", "main")
+    assert _file_requests(name, since) == []
+    assert _loaded(name, "basalt") == (path, newer)
+
+    # 保存的模型檔和載入時不同（大小相同）：deploy 印出的 switch 比對內容，不只看大小。
+    replace = partial(_copy_published, name, models.OLDER, path, _BASALT_REPO, "model.basalt")
+    words = _stop_and_follow_deploy(name, host, source, replace)
+    code, out, err = risu(*words)
+    assert code == 0, out + err
+    assert _loaded(name, "basalt") == (path, newer)
