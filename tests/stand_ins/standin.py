@@ -1,7 +1,8 @@
 """替身共用的行為檔與事件紀錄，以及三個引擎替身的 API Key 檢查與 OpenAI 相容回應。
 
-模型清單的回應照固定版本：llama.cpp b12864 `tools/server/server-http.cpp`（載入中的 503 在檢查 Key 之前回應）、
-vLLM 0.24.0 帶 `root` 的模型清單。行為檔每個請求讀一次。
+回應照固定版本：`loading` 照 llama.cpp b12864 `tools/server/server-http.cpp`（載入中的 503 在檢查 Key 之前回應），
+模型清單照 llama.cpp 與 vLLM 0.24.0（帶 `root`）。`models-status`、`props-status`、`props-text` 只換掉帶有效 Key 的回應。
+回應用的行為檔每個請求讀一次，啟動用的只在啟動時讀。
 """
 
 import ctypes
@@ -78,7 +79,16 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             self.end_headers()
             return True
 
+        def loading(self):
+            """載入模型中：不看 Key，每個路徑都回 503。"""
+            if behaviour("loading") != "503":
+                return False
+            self.reply(503, {})
+            return True
+
         def do_GET(self):
+            if self.loading():
+                return
             if self.path == "/v1/models" and self.redirected("models-redirect"):
                 return
             if self.path == "/v1/models" and self.authorized():
@@ -89,6 +99,11 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
                 time.sleep(float(behaviour("models-delay") or 0))
                 if status := behaviour("models-status"):
                     return self.reply(int(status), {})
+            if self.path == "/props" and self.authorized():
+                if status := behaviour("props-status"):
+                    return self.reply(int(status), {})
+                if (text := behaviour("props-text")) is not None:
+                    return self.send(200, text.encode())
             if self.path == "/health":
                 record(engine, "health", authorization="Authorization" in self.headers)
             if needs_key(self.path) and not self.authorized():
@@ -100,6 +115,8 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.loading():
+                return
             if needs_key(self.path) and not self.authorized():
                 return self.reply(401, {"error": "unauthorized"})
             if self.path != "/v1/chat/completions":

@@ -105,7 +105,9 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
         assert {process, "caddy-2.11.9"} <= {PurePosixPath(p.args[0]).name for p in running}
         assert not [p.args for p in running for token in _TOKENS if token in "".join(p.environment.values())]
 
-    run("status")
+    told = run("status").splitlines()
+    if engine != "basalt":
+        assert "正在執行：程序、模型與 Key 的檢查都通過。" in told, told
     since = clock(container)
     run("verify")
     if engine == "llama.cpp":

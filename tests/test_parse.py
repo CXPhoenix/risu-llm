@@ -562,6 +562,7 @@ def test_the_conclusion_of_status_is_the_first_that_applies():
         ("unknown", _check("model", "unknown", "format"), _check("key", "fail", "valid", "500")),
         ("unknown", _check("model", "unknown", "not-asked"), _check("key", "open", "chat", "none", "200")),
         ("key-failed", _check("model", "unknown", "key-refused", "401"), _check("key", "fail", "valid", "401")),
+        ("key-failed", _check("model", "unknown", "key-refused", "401"), passed["key"]),
         ("key-failed", _check("model", "unknown", "key-file"), _check("key", "fail", "key-file", "/key")),
         ("key-failed", passed["model"], _check("key", "open", "models", "none", "200")),
         ("unknown", _check("model", "unknown", "internal-key", "refused"), passed["key"]),
@@ -714,7 +715,7 @@ def test_status_says_when_to_look_again_and_when_the_model_cannot_be_told(capsys
         return _text(conclusion, *reasons, _SAVED_LINE, _ENGINE_LINE, _GATEWAY_LINE, *steps)
 
     silent = "沒有回應：服務可能正忙，或還在載入模型。"
-    untold = "無法判斷狀態：下列原因。"
+    untold = "無法判斷狀態，原因如下："
     again = "稍後再看一次：risu status gpu --engine llama.cpp"
     restart = "一直這樣時重新啟動：risu restart gpu --engine llama.cpp"
     later = ["一直這樣時，才照下面的步驟做：", *_RELOAD_LINES]
@@ -758,7 +759,7 @@ def test_status_reports_a_failed_key_check_and_always_an_open_gateway(capsys):
         return _text(conclusion, *reasons, _SAVED_LINE, _ENGINE_LINE, _GATEWAY_LINE, *steps)
 
     failed = "Key 檢查沒有通過："
-    untold = "無法判斷狀態：下列原因。"
+    untold = "無法判斷狀態，原因如下："
     stop = "先停止服務：risu stop gpu --engine llama.cpp"
     for check, reason in (
         ("engine\t200", "推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。"),
@@ -833,6 +834,8 @@ def test_status_reports_leftover_services_an_operation_in_progress_and_a_script_
         0, _text(running, "Gateway 沒有在執行。", open_line, _SAVED_LINE, _ENGINE_LINE, f"等那個操作結束，{stop}"), ""
     )
     assert status(0, busy) == (0, _text(running), "")
+    # 操作進行中時，殘留服務不另外下結論，也不給停止指令。
+    assert status(0, busy, "leftover\tclassic") == (0, _text(running), "")
     assert status(0, "busy") == (0, _text("操作進行中：另一個 risu 指令，開始時間不明"), "")
     # 操作進行中而指令被拒絕：兩行都說，exit 1。
     needed = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
@@ -912,6 +915,7 @@ def test_every_reason_of_a_check_has_its_own_sentence(capsys):
         ("saved", "process\tfail\tsilent\tgateway\t18081", "Gateway 有程序，但沒有在監聽 port 18081。"),
         ("saved", "process\tfail\tforeign\t18080\t\t", "Port 18080 被別的程式占用，這台主機沒有顯示是哪個程式。"),
         ("saved", "process\tfail\tforeign\t18081\t7\tcaddy", "Port 18081 被別的程式占用：caddy（PID 7）。"),
+        ("saved", "model\tfail\tengine\tllama.cpp\tvllm", "引擎：已保存 llama.cpp；執行中 vllm"),
         ("saved", "model\tfail\tname\ta\tb\x1b[31mc", "名稱：已保存 a；執行中 bc"),
         ("saved", "model\tfail\tpath\t/m/a\t/m/b", "模型：已保存 /m/a；執行中 /m/b"),
         ("requested", "model\tfail\tcontext\t8192\t4096", "context：這次要求 8192；執行中 4096"),

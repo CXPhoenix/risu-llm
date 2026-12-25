@@ -416,7 +416,7 @@ def conclude(results: Sequence[Result]) -> str | None:
     # 因為 Key 而問不到模型時不停在這裡：先看 Key 檢查。
     if not model or any(check.reason in ("http", "format", "not-asked") for check in model):
         return "unknown"
-    if any(check.result in ("fail", "open") for check in key):
+    if any(check.result in ("fail", "open") for check in key) or any(check.reason == "key-refused" for check in model):
         return "key-failed"
     if not key or any(check.result == "unknown" for check in key) or any(check.result != "pass" for check in model):
         return "unknown"
@@ -449,7 +449,7 @@ _CHECKS = {
     ("process", "fail", "stopped"): (_SERVICE,),
     ("process", "fail", "silent"): (_SERVICE, _NUMBER),
     ("process", "fail", "foreign"): (_NUMBER, "[0-9]{0,10}", ".*"),
-    **{("model", "fail", setting): (".*", ".*") for setting in ("name", "path", "context", "parallel")},
+    **{("model", "fail", setting): (".*", ".*") for setting in ("engine", "name", "path", "context", "parallel")},
     ("model", "no-answer", "timeout"): (),
     ("model", "no-answer", "busy"): (_NUMBER,),
     ("model", "unknown", "http"): (_NUMBER,),

@@ -5,7 +5,8 @@ import time
 import v010
 from probes import (
     ENGINE_PORT, GATEWAY_PORT, assert_line_with_start_time, clear_behaviour, clock, date, events, file_hashes, hold_lock,
-    in_host, install, listening_ports, pids_named, refused, refused_unchanged, send_signal, set_behaviour,
+    in_host, install, listening_ports, pids_named, refused, refused_unchanged, send_signal, service_pids, set_behaviour,
+    workspace_state,
 )
 from risu_cli import risu, start_risu, ssh_options
 
@@ -174,6 +175,19 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         started = assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
         assert "模型：class-llm" in (out + err).splitlines(), out + err
         assert (file_hashes(container), pids_named(container, "basalt")) == (files, services)
+
+        # 指定的另一個家族只有保存的設定：status 一樣以進行中的操作為唯一的結論，什麼都不改。
+        config = "/workspace/student-llm/config.json"
+        lay_out = 'mkdir -p "${1%/*}" && printf "$2" > "$1"'
+        saved = '{"name": "class-llm", "path": "/models/local.gguf"}'
+        in_host(container, "sh", "-c", lay_out, "sh", config, saved)
+        left = workspace_state(container), service_pids(container)
+        code, out, err = risu("status", *host, "--engine", "llama.cpp")
+        assert code == 0, out + err
+        assert [line.split("：")[0] for line in out.splitlines() if line.startswith(_CONCLUSIONS)] == ["操作進行中"], out
+        assert "已保存的設定：引擎 llama.cpp，名稱 class-llm，模型 /models/local.gguf" in out.splitlines(), out + err
+        assert (workspace_state(container), service_pids(container)) == left
+        in_host(container, "rm", "-r", "/workspace/student-llm")
 
         # 按一次 Ctrl+C 指令就結束；主機上的操作照常進行。
         restart.interrupt()
@@ -525,8 +539,10 @@ def test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome(new
     restart = _start_held(container, "llama-server", "/workspace/student-llm/run/llama.json", host, "restart")
     try:
         # 操作進行中就是結論：引擎這時回答不了，status 仍以 0 結束，也沒有第二個結論。
+        left = workspace_state(container), service_pids(container)
         code, out, err = risu("status", *host)
         assert code == 0, out + err
+        assert (workspace_state(container), service_pids(container)) == left
         assert [line.split("：")[0] for line in out.splitlines() if line.startswith(_CONCLUSIONS)] == ["操作進行中"], out
         assert "推論引擎沒有在監聽，所以沒有問它載入的模型。" in out.splitlines(), out
         (python,) = in_host(container, "sh", "-c", _RESTART_PYTHON).split()

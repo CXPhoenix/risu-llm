@@ -60,7 +60,7 @@ _CONCLUSIONS = {
     "no-processes": "無法判斷狀態：查不出服務是否正在執行。",
     "incomplete": "無法判斷狀態：檢查沒有做完。",
     "no-answer": "沒有回應：服務可能正忙，或還在載入模型。",
-    "unknown": "無法判斷狀態：下列原因。",
+    "unknown": "無法判斷狀態，原因如下：",
     "key-failed": "Key 檢查沒有通過：",
     "stopped": "已停止：推論引擎與 Gateway 都沒有在執行。",
     "partly": "部分執行：推論引擎與 Gateway 沒有都正常執行。",
@@ -379,7 +379,7 @@ def _report_check(args: argparse.Namespace, check: deploy.Check) -> None:
 
 
 def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusion: str) -> list[str]:
-    """status 最後的下一步；沒有要做的時是空的。指令的引擎一律是主機保存的那一個。"""
+    """status 最後的下一步；沒有要做的時是空的。指令的引擎是主機保存的那一個；殘留服務沒有保存的設定，由家族決定。"""
     checks = [item for item in results if isinstance(item, deploy.Check)]
     saved, leftover = _first(results, deploy.Saved), _first(results, deploy.Leftover)
     engine = saved.engine if saved else None
@@ -552,7 +552,7 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact, results: list[depl
 class _Stream:
     """即時轉印遠端輸出，並記住是否被拒絕。
 
-    只說明原因的事實收在 results，之後有拒絕就和它一起印。
+    回報狀況的事實收在 results：拒絕訊息列出的差異，和 status、verify 的結論與下一步都取自它。
 
     stdout 逐行處理，腳本回報事實的行才不會原樣印出。
     """

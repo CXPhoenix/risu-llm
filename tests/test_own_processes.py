@@ -99,6 +99,24 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
     assert "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。" in told, told
     assert told[-2:] == ["先處理占用 port 的那個程式，再做下面的步驟。", f"重新啟動：{restart}"], told
     assert foreign_received(name, 18080) == [], told
+    # 程式名稱是主機給的值：和 API Key 檔的 Key 相同時不顯示。
+    key_file = "/workspace/student-llm/secrets/api-key.txt"
+    key = in_host(name, "cat", key_file)
+    in_host(name, "sh", "-c", 'echo python3 > "$1"', "sh", key_file)
+    told = run("status").splitlines()
+    assert f"Port 18080 被別的程式占用：[REDACTED]（PID {foreign}）。" in told, told
+    assert foreign_received(name, 18080) == [], told
+    in_host(name, "sh", "-c", 'cat > "$1"', "sh", key_file, input=key)
+    end_foreign(name, foreign)
+    run("stop")
+
+    # Gateway 的 port 被別的程式占用：status 照樣回答並說出它，它收不到任何請求。
+    run("restart")
+    _kill(name, *pids_named(name, "caddy*"))
+    foreign = start_foreign(name, 18081)
+    told = run("status").splitlines()
+    assert told[0] == _PARTLY and f"Port 18081 被別的程式占用：python3（PID {foreign}）。" in told, told
+    assert foreign_received(name, 18081) == [], told
     end_foreign(name, foreign)
     run("stop")
 
@@ -484,11 +502,9 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
     run_to_success("deploy", "--engine", "vllm", "--model-path", "/models/local-transformers")
     install(name, "/usr/local/bin/awk", _AWK_THAT_WAITS)
 
-    # verify 不使用這個共用的暫存檔名：這裡以資料夾占住它。
-    report = "/workspace/student-llm/logs/inference-test.json.tmp"
-    in_host(name, "mkdir", report)
+    # 通過的 verify 不把模型的回覆存到主機上。
     run_to_success("verify")
-    in_host(name, "rmdir", report)
+    in_host(name, "test", "!", "-e", "/workspace/student-llm/logs/inference-test.json")
 
     # 服務把帶 Key 的請求轉到別的網址：以第一個回應判斷，不跟隨轉址。
     foreign = start_foreign(name, 18099)
@@ -505,7 +521,7 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
     set_behaviour(name, "stream-redirect", "http://127.0.0.1:18099")
     code, out, err = risu("verify", *host)
     assert code == 0, out + err
-    assert any(line.startswith("警告：沒有確認串流回覆") for line in err.splitlines()), err
+    assert "警告：沒有確認串流回覆（SSE）：HTTP 302" in err.splitlines(), err
     assert foreign_received(name, 18099) == [], out + err
     clear_behaviour(name, "stream-redirect")
     end_foreign(name, foreign)

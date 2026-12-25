@@ -97,6 +97,9 @@ finally:
 | `stream-redirect` | 同 `models-redirect`，用在串流的對話請求（記下 `chat` 之後） |
 | `models-delay` | 內容是秒數，或 `held`（等到行為檔移除）；帶有效 Key 的 `GET /v1/models` 記下 `models` 後延遲回覆 |
 | `models-status` | 內容是 HTTP status；帶有效 Key 的 `GET /v1/models` 以它回覆（在 `models-delay` 之後） |
+| `props-status` | 內容是 HTTP status；帶有效 Key 的 `GET /props` 以它回覆 |
+| `props-text` | 帶有效 Key 的 `GET /props` 以 200 回覆這段文字（`props-status` 優先） |
+| `loading` | 內容是 `503`：每個路徑的 GET 與 POST 都在檢查 Key 之前回 503，像載入模型中的 llama.cpp |
 | `accept-any-key` | 任何請求（不論帶不帶 Key）都當成帶了有效 Key |
 | `reply-status` | 內容是 HTTP status；帶有效 Key 的對話請求記下 `chat` 後以它回覆 |
 | `refuse-reasoning-field` | 帶有效 Key、帶著 `reasoning_effort` 欄位的對話請求記下 `chat` 後回 400；不帶該欄位的照常回覆 |

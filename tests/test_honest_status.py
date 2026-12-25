@@ -21,7 +21,7 @@ _ENGINE, _MOVED = "/usr/local/bin/llama-server", "/opt/risu-test/real/llama-serv
 # 包裝引擎的腳本：要求的 context 是指定的值時，引擎實際以 2048 啟動。
 _SMALLER_CONTEXT = 'for arg do shift; [ "$arg" != {} ] || arg=2048; set -- "$@" "$arg"; done\nexec ' + _MOVED + ' "$@"'
 _NO_ANSWER = "沒有回應：服務可能正忙，或還在載入模型。"
-_UNKNOWN = "無法判斷狀態：下列原因。"
+_UNKNOWN = "無法判斷狀態，原因如下："
 _SAVED = f"已保存的設定：引擎 llama.cpp，名稱 class-llm，模型 {_WEIGHTS}，context 8192，parallel 2"
 
 
@@ -40,7 +40,7 @@ class _Deployment:
         return out
 
     def status(self, code: int = 0) -> list[str]:
-        """status 的輸出；它什麼都不建立、更改或刪除。"""
+        """status 的輸出；logs/ 之外它什麼都不建立、更改或刪除。"""
         before = workspace_state(self.name), service_pids(self.name)
         exit_status, out, err = risu("status", *self.host)
         assert (exit_status, err) == (code, ""), out + err
@@ -202,7 +202,7 @@ def test_status_says_a_service_that_does_not_answer_apart_from_one_that_answers_
     code, out, err = risu("switch", *host.host, "--model-path", _WEIGHTS, "--context", "4096")
     lines = err.splitlines()
     assert code == 1, out + err
-    for line in ("模型檢查沒有通過：context：這次要求 4096；執行中 2048", "[ERROR] 模型檢查沒有通過。", "原服務狀態已恢復。"):
+    for line in ("模型檢查沒有通過：context：這次要求 4096；執行中 2048", "[ERROR] 模型檢查沒有通過。", "推論引擎已重新載入已保存的模型；目前的狀態請看 risu status。"):
         assert line in lines, err
     assert not any(line.startswith("恢復原本的設定後") for line in lines), err
     assert in_host(host.name, "cat", f"{_APP}/config.json") == config
@@ -232,6 +232,10 @@ def test_status_says_a_service_that_does_not_answer_apart_from_one_that_answers_
     reasons = ["推論引擎以 HTTP 503 回應模型清單的查詢。", "Gateway 以 HTTP 503 回應模型清單的查詢。"]
     assert host.status() == [_NO_ANSWER, *reasons, *facts, *again]
 
+    set_behaviour(host.name, "models-status", "502")
+    reasons = ["推論引擎以 HTTP 502 回應，無法得知載入的模型。", "Gateway 以 HTTP 502 回應模型清單的查詢。"]
+    assert host.status() == [_NO_ANSWER, *reasons, *facts, *again]
+
     set_behaviour(host.name, "models-status", "500")
     reasons = ["推論引擎以 HTTP 500 回應，無法得知載入的模型。",
                "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 500。"]
@@ -242,6 +246,37 @@ def test_status_says_a_service_that_does_not_answer_apart_from_one_that_answers_
     assert host.status(1) == [_UNKNOWN, "看不懂推論引擎的回答，無法得知載入的模型。", *facts, *again]
     clear_behaviour(host.name, "models-status")
 
+    # 載入中的引擎不看 Key，每個請求都回 503：是沒有回應，不是引擎接受錯誤的 Key。
+    set_behaviour(host.name, "loading", "503")
+    reasons = ["推論引擎以 HTTP 503 回應模型清單的查詢。", "Gateway 以 HTTP 503 回應模型清單的查詢。"]
+    assert host.status() == [_NO_ANSWER, *reasons, *facts, *again]
+    assert host.verify() == (
+        [f"模型檢查沒有通過：{reasons[0]}", f"Key 檢查沒有通過：{reasons[1]}"],
+        ["[ERROR] 模型檢查、Key 檢查沒有通過。"],
+    )
+    clear_behaviour(host.name, "loading")
+
+    # /props 沒有給出路徑：看不懂回答，載入的設定不印 None；問得到的差異照樣比出來。
+    unread = "看不懂推論引擎的回答，無法得知載入的模型。"
+    without_path = "載入的設定：名稱 class-llm，context 8192，parallel 2"
+    set_behaviour(host.name, "props-text", '{"model_path": null}')
+    assert host.status(1) == [_UNKNOWN, unread, _SAVED, without_path, *host.services(), *again]
+    path = f"{_APP}/config.json"
+    kept = in_host(host.name, "cat", path)
+    in_host(host.name, "sed", "-i", 's/"name": "class-llm"/"name": "course"/', path)
+    assert host.status() == [
+        "和保存的設定不同：執行中的模型或設定不是已保存的。", unread, "名稱：已保存 course；執行中 class-llm",
+        _SAVED.replace("class-llm", "course"), without_path, *host.services(),
+        f"載入已保存的設定：{host.command('restart')}",
+    ]
+    in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", path, input=kept)
+    clear_behaviour(host.name, "props-text")
+    # 模型清單以外的請求回 503 不算沒有回應。
+    set_behaviour(host.name, "props-status", "503")
+    reason = "推論引擎以 HTTP 503 回應，無法得知載入的模型。"
+    assert host.status(1) == [_UNKNOWN, reason, _SAVED, without_path, *host.services(), *again]
+    clear_behaviour(host.name, "props-status")
+
     # 暫停的 Gateway 仍握著監聽的 port，但什麼請求都不回。
     (gateway,) = pids_named(host.name, "caddy*")
     send_signal(host.name, gateway, "STOP")
@@ -251,6 +286,10 @@ def test_status_says_a_service_that_does_not_answer_apart_from_one_that_answers_
             _NO_ANSWER, "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。",
             _SAVED, loaded, *host.services(), *again,
         ]
+        assert host.verify() == (
+            ["Key 檢查沒有通過：Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。"],
+            ["[ERROR] Key 檢查沒有通過。"],
+        )
     finally:
         send_signal(host.name, gateway, "CONT")
 
@@ -331,6 +370,40 @@ def test_status_and_verify_ask_the_running_vllm_and_never_create_or_repair_its_i
     assert err == ["[ERROR] 模型檢查沒有通過。"]
     host.run("restart")
 
+    # 執行中的是另一個引擎：說出引擎，再照那個引擎的方式問它載入的模型。
+    def write_config(content: bytes) -> None:
+        in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", config, input=content)
+
+    def another_engine(engine: str, path: str, running: str, running_path: str) -> None:
+        """保存的是 engine 與 path、執行中的是 running 時的 status 與 verify。"""
+        differences = [f"引擎：已保存 {engine}；執行中 {running}", f"模型：已保存 {path}；執行中 {running_path}"]
+        told = host.status()
+        (gateway,) = pids_named(host.name, "caddy*")
+        restart = command_words(host.machine, client_key, "restart", "--engine", engine)
+        assert told[:3] == ["和保存的設定不同：執行中的模型或設定不是已保存的。", *differences], told
+        assert told[3:5] == [
+            f"已保存的設定：引擎 {engine}，名稱 class-llm，模型 {path}，context 8192，parallel 2",
+            f"載入的設定：名稱 class-llm，模型 {running_path}，context 8192，parallel 2",
+        ], told
+        assert told[-2:] == [
+            f"Gateway：PID {gateway}，port 18081", f"載入已保存的設定：{command_text(['risu', *restart])}",
+        ], told
+        assert told[5].startswith("推論引擎：PID ") and len(told) == 8, told
+        out, err = host.verify()
+        assert out == [f"模型檢查沒有通過：{difference}" for difference in differences], err
+        assert err == ["[ERROR] 模型檢查沒有通過。"]
+
+    vllm_config = in_host(host.name, "cat", config)
+    host.run("switch", "--engine", "llama.cpp", "--model-path", _WEIGHTS)
+    llama_config = in_host(host.name, "cat", config)
+    write_config(vllm_config)
+    another_engine("vllm", model, "llama.cpp", _WEIGHTS)
+    host.run("restart")  # 保存的引擎回來了
+    write_config(llama_config)
+    another_engine("llama.cpp", _WEIGHTS, "vllm", model)
+    write_config(vllm_config)
+    assert host.status()[0] == "正在執行：程序、模型與 Key 的檢查都通過。"
+
     # 回覆檢查：要求不推理的欄位得到 HTTP 400 時，去掉它再送一次，以第二次的回應判斷。
     def reply_requests(code: int) -> tuple[list[str], list[bool]]:
         """verify 的 stdout，以及它的回覆檢查送到引擎的請求各帶不帶那個欄位。"""
@@ -398,8 +471,29 @@ def test_status_says_a_gateway_that_does_not_check_the_key_and_only_says_to_stop
         ["[ERROR] Key 檢查沒有通過。"],
     )
 
-    # 引擎不在，Gateway 連沒帶 Key 的請求都回 200。
+    # 這個部署自己的設定，只多放行改一個字的 Key。這樣的 Key 含有有效的 Key，只在引擎監聽時送。
+    key = in_host(host.name, "cat", f"{_APP}/secrets/api-key.txt").decode().strip()
+    altered = f'        @altered header Authorization "Bearer {key}x"\n        respond @altered 200\n'
+    replace_gateway(host.name, own.replace(refusal, altered + refusal))
+    told = host.status()
+    assert told == [
+        "Key 檢查沒有通過：",
+        "Gateway 沒有檢查 API Key：帶錯誤 Key 的模型清單請求得到 HTTP 200，不是 401。",
+        *facts, f"載入的設定：名稱 class-llm，模型 {_WEIGHTS}，context 8192，parallel 2", *host.services(), stop,
+    ]
+    assert shows_no_key("\n".join(told), key)
+
+    # 引擎不在：那把 Key 沒有送出，所以不說 Gateway 沒有檢查 Key。
     host.kill_the_engine()
+    (gateway,) = pids_named(host.name, "caddy*")
+    assert host.status() == [
+        _PARTLY,
+        "推論引擎沒有在執行。",
+        _NOT_ASKED,
+        *facts, f"Gateway：PID {gateway}，port 18081", f"重新啟動：{host.command('restart')}",
+    ]
+
+    # 引擎不在，Gateway 連沒帶 Key 的請求都回 200。
     gateway = replace_gateway(host.name, "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n")
     assert host.status() == [
         _PARTLY,
@@ -502,3 +596,50 @@ def test_status_says_which_part_of_the_key_check_failed(new_host, client_key):
         ],
         ["[ERROR] 模型檢查、Key 檢查沒有通過。"],
     )
+
+    # /props 拒絕現在的 Key 和模型清單拒絕時一樣是 Key 的問題。引擎放行任何 Key，模型清單才問得過、輪到 /props。
+    set_behaviour(host.name, "accept-any-key")
+    set_behaviour(host.name, "props-status", "401")
+    assert host.status() == [
+        "Key 檢查沒有通過：",
+        "推論引擎不接受 API Key 檔現在的 Key（HTTP 401），無法得知載入的模型。",
+        "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。",
+        "推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。",
+        _SAVED, "載入的設定：名稱 class-llm，context 8192，parallel 2", *host.services(), restart,
+    ]
+    clear_behaviour(host.name, "props-status")
+    clear_behaviour(host.name, "accept-any-key")
+
+    # 很短的 Key 只遮蔽主機給的值，RISU 自己的字詞照常讀得懂。
+    for short, path in (("model", "/[REDACTED]s/local.gguf"), ("llama", _WEIGHTS)):
+        in_host(host.name, "sh", "-c", 'echo "$2" > "$1"', "sh", key_file, short)
+        host.run("restart")
+        assert host.status() == [
+            "正在執行：程序、模型與 Key 的檢查都通過。",
+            _SAVED.replace(_WEIGHTS, path),
+            f"載入的設定：名稱 class-llm，模型 {path}，context 8192，parallel 2",
+            *host.services(),
+        ], short
+
+    # 名稱與路徑裡含 Key 時遮蔽：保存的、執行中的、兩者的差異，和被拒絕的 deploy 列出的差異。
+    in_host(host.name, "sh", "-c", 'echo class > "$1"', "sh", key_file)
+    host.run("restart")
+    config, other = f"{_APP}/config.json", "/models/class.gguf"
+    kept = in_host(host.name, "cat", config)
+    in_host(host.name, "sed", "-i", 's/"name": "class-llm"/"name": "class-x"/', config)
+    told = host.status()
+    for line in (
+        "名稱：已保存 [REDACTED]-x；執行中 [REDACTED]-llm",
+        f"已保存的設定：引擎 llama.cpp，名稱 [REDACTED]-x，模型 {_WEIGHTS}，context 8192，parallel 2",
+        f"載入的設定：名稱 [REDACTED]-llm，模型 {_WEIGHTS}，context 8192，parallel 2",
+    ):
+        assert line in told, told
+    in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", config, input=kept)
+    in_host(host.name, "cp", _WEIGHTS, other)
+    code, out, err = risu("deploy", *host.host, "--model-path", other, "--name", "class-y")
+    assert code == 1, out + err
+    for line in (
+        f"  模型：已保存 --model-path {_WEIGHTS}；這次要求 --model-path /models/[REDACTED].gguf",
+        "  名稱：已保存 [REDACTED]-llm；這次要求 [REDACTED]-y",
+    ):
+        assert line in err.splitlines(), out + err
