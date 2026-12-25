@@ -8,7 +8,8 @@ from functools import partial
 from exec_record import recording_execs
 from probes import (
     clear_behaviour, end_foreign, events, gateway_status, in_host, install, listening_ports, loaded_model, pids_named,
-    refused_unchanged, send_signal, service_pids, set_behaviour, start_foreign, wait_until_gone, workspace_state,
+    refused_unchanged, replace_gateway, send_signal, service_pids, set_behaviour, start_foreign, wait_until_gone,
+    workspace_state,
 )
 from risu_cli import command_text, command_words, risu, ssh_options
 from stand_ins import models
@@ -368,16 +369,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     run("deploy", "--model-path", link)
 
     # 被拒絕的 deploy 不動正在執行的服務，包括換過設定的 Gateway。
-    (gateway,) = pids_named(name, "caddy*")
-    send_signal(name, gateway, "TERM")
-    wait_until_gone(name, gateway)
-    write("/root/open.Caddyfile", "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n")
-    open_gateway = (
-        "RISU_SERVICE=classic XDG_DATA_HOME=/tmp/open XDG_CONFIG_HOME=/tmp/open setsid "
-        f"{_APP}/bin/caddy-2.11.9 run --config /root/open.Caddyfile --adapter caddyfile >/tmp/open.log 2>&1 </dev/null & "
-        "until curl -s -o /dev/null http://127.0.0.1:18081/; do sleep 0.1; done"
-    )
-    in_host(name, "timeout", "30", "sh", "-c", open_gateway)
+    replace_gateway(name, "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n")
     assert refused("deploy", "--context", "2048")[0] == _DIFFERS
     assert gateway_status(name, "/v1/models") == "200"
 

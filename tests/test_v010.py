@@ -9,7 +9,7 @@ import pytest
 from deploy_host import vllm_wheels
 from exec_record import snapshot
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, events, gateway_status, in_host, listening_ports, loaded_model, pids_named,
+    ENGINE_PORT, GATEWAY_PORT, clock, events, gateway_status, in_host, listening_ports, loaded_model, pids_named,
     shows_no_key,
 )
 from risu_cli import command_words, risu, ssh_options
@@ -55,7 +55,11 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
 ):
     machine = new_host()
     container, host = machine.container, ssh_options(machine, client_key)
-    v010_deployment(machine, engine, {"HF_TOKEN": _TOKENS[0]})
+    # llama.cpp 的舊版設定存著驗證用的 token 數；RISU 不再用它，也不把它當成差異。
+    tokens = {"CLASSROOM_TEST_MAX_TOKENS": "1024"} if engine == "llama.cpp" else {}
+    v010_deployment(machine, engine, {"HF_TOKEN": _TOKENS[0], **tokens})
+    if tokens:
+        assert b'"test_tokens": 1024' in in_host(container, "cat", f"/workspace/{app}/config.json")
     key_file = f"/workspace/{app}/secrets/api-key.txt"
     original = in_host(container, "cat", key_file)
     key = original.decode().strip()
@@ -101,8 +105,15 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
         assert {process, "caddy-2.11.9"} <= {PurePosixPath(p.args[0]).name for p in running}
         assert not [p.args for p in running for token in _TOKENS if token in "".join(p.environment.values())]
 
-    run("status")
+    told = run("status").splitlines()
+    if engine != "basalt":
+        assert "正在執行：程序、模型與 Key 的檢查都通過。" in told, told
+    since = clock(container)
     run("verify")
+    if engine == "llama.cpp":
+        # 回覆檢查固定要 512 tokens。
+        chats = [e for e in events(container, process) if e["event"] == "chat" and e["time"] > since]
+        assert [e["max_tokens"] for e in chats if not e["stream"]] == [512], chats
     code, out, err = risu("key", *host)
     assert (code, out.strip()) == (0, key), err
 

@@ -3,7 +3,8 @@ from contextlib import closing
 
 import pytest
 
-from risu.cli import _parser, _Stream
+from risu import deploy
+from risu.cli import _finish, _parser, _Stream
 from risu.preflight import Check, ProtocolError, parse_report
 
 
@@ -465,8 +466,52 @@ def test_a_line_that_is_not_a_whole_known_fact_is_shown_as_ordinary_text(capsys)
         "different\tintact\tintact\trunning\t--repo\ta/b\t--file\tm.gguf",
         "different\tintact\tintact\trunning\t--repo\ta/b\t--revision\t",
         "different\tintact\tintact\trunning\t--name\tx",
+        "saved\tllama.cpp\tn\t/m\t1", "saved\tother\tn\t/m\t1\t1", "saved\tvllm\tn\t/m\tmany\t1",
+        "saved\tvllm\tn\t/m\t1\t1\textra",
+        "files\tintact", "files\tgone\tintact", "files\tintact\tintact\t--model-path", "files\tintact\tintact\trunning",
+        "service\tproxy\tstopped\t18080\t", "service\tengine\tdead\t18080\t", "service\tengine\tstopped\t0\t",
+        "service\tengine\tlistening\t18080\tone", "service\tengine\tlistening\t18080",
+        "loaded\tn\t/m\t1", "loaded\tn\t/m\t1\t1\textra",
+        "leftover", "leftover\tvllm", "leftover\tclassic\textra",
+        "check\tsaved\tprocess", "check\tnow\tprocess\tpass", "check\tsaved\tdisk\tpass",
+        "check\tsaved\tprocess\tpass\textra", "check\tsaved\tprocess\tfail",
+        "check\tsaved\tprocess\topen\tstopped\tengine",
+        "check\tsaved\tprocess\tfail\tstopped\tproxy", "check\tsaved\tprocess\tfail\tsilent\tengine",
+        "check\tsaved\tprocess\tfail\tforeign\teighty\t1\tp", "check\tsaved\tmodel\tfail\tname\ta",
+        "check\tsaved\tmodel\tunknown\thttp\tabc", "check\tsaved\tmodel\tunknown\tinternal-key\tlost",
+        "check\tsaved\tkey\topen\tmodels\tsome\t200", "check\tsaved\tkey\tfail\toutside\t/x",
+        "check\tsaved\treply\tfail\tempty\textra",
     ):
         assert _deploy_shows(capsys, [], values) == (f"RISU-FACT\t{values}\n", ""), values
+
+    # 認得的結果先收著，不印任何東西，也不算被拒絕。
+    stream = _Stream(_parser().parse_args(["status", "gpu"]))
+    with closing(stream):
+        for values in (
+            "saved\tllama.cpp\tclass-llm\t/m/a.gguf\t8192\t", "files\tchanged\tintact\t--model-path\t/m/a.gguf",
+            "service\tengine\tsilent\t18080\t101 102", "service\tgateway\tstopped\t18081\t",
+            "loaded\t\t/m/a.gguf\t\t", "leftover\tbasalt\tother", "check\tsaved\tprocess\tpass",
+            "check\tearlier\tprocess\tfail\tforeign\t18080\t\t",
+        ):
+            stream("stdout", f"RISU-FACT\t{values}\n")
+    assert stream.refused is False
+    assert stream.results == [
+        deploy.Saved("llama.cpp", "class-llm", "/m/a.gguf", "8192", ""),
+        deploy.Files("changed", "intact", ("--model-path", "/m/a.gguf")),
+        deploy.Service("engine", "silent", 18080, ("101", "102")),
+        deploy.Service("gateway", "stopped", 18081, ()),
+        deploy.Loaded("", "/m/a.gguf", "", ""),
+        deploy.Leftover("basalt", True),
+        deploy.Check("saved", "process", "pass"),
+        deploy.Check("earlier", "process", "fail", "foreign", ("18080", "", "")),
+    ]
+    assert tuple(capsys.readouterr()) == ("", "")
+    # 保存的設定先回報時，拒絕訊息只列差異。
+    saved = "saved\tllama.cpp\tclass-llm\t/m/a.gguf\t8192\t2"
+    difference, different = "difference\tname\ta\tb", "different\tintact\tintact\tstopped"
+    assert _deploy_shows(capsys, ["--name", "b"], saved, difference, different) == _deploy_shows(
+        capsys, ["--name", "b"], difference, different
+    )
 
     # 沒有收到換行的最後一行不解讀成事實。
     for values in (
@@ -478,3 +523,478 @@ def test_a_line_that_is_not_a_whole_known_fact_is_shown_as_ordinary_text(capsys)
             stream("stdout", f"RISU-FACT\t{values}")
         assert (stream.refused, stream.results) == (False, []), values
         assert tuple(capsys.readouterr()) == (f"RISU-FACT\t{values}", ""), values
+
+
+def _check(item: str, result: str, reason: str = "", *values: str) -> deploy.Check:
+    return deploy.Check("saved", item, result, reason, values)
+
+
+_SAVED = deploy.Saved("llama.cpp", "class-llm", "/models/a.gguf", "8192", "2")
+
+
+def test_the_conclusion_of_status_is_the_first_that_applies():
+    stopped = [deploy.Service("engine", "stopped", 18080, ()), deploy.Service("gateway", "stopped", 18081, ())]
+    passed = {item: _check(item, "pass") for item in ("process", "model", "key")}
+    # 依結論的順序：讓它成立的一項檢查。
+    order = [
+        ("partly", _check("process", "fail", "stopped", "engine")),
+        ("no-answer", _check("key", "no-answer", "timeout")),
+        ("different", _check("model", "fail", "name", "class-llm", "other")),
+        ("unknown", _check("model", "unknown", "http", "500")),
+        ("key-failed", _check("key", "fail", "valid", "401")),
+    ]
+    every = [check for _, check in order]
+
+    assert deploy.conclude([deploy.Leftover("classic", False), _SAVED, *stopped, *every]) == "leftover"
+    assert deploy.conclude([*stopped, *every]) is None
+    assert deploy.conclude([_SAVED, *stopped, *every[1:]]) == "no-processes"
+    assert deploy.conclude([_SAVED, *stopped, *every]) == "stopped"
+    # 只有一個服務沒有在執行，不是已停止。
+    assert deploy.conclude([_SAVED, stopped[0], *every]) == "partly"
+    for position, (expected, _) in enumerate(order):
+        later = every[position:] if position == 0 else [passed["process"], *every[position:]]
+        # 模型檢查沒有回報比 Key 檢查沒有通過先成立，所以只剩 Key 那一項時補上通過的模型檢查。
+        if not any(check.item == "model" for check in later):
+            later = [*later, passed["model"]]
+        assert deploy.conclude([_SAVED, *later]) == expected, expected
+    for expected, model, key in (
+        ("no-answer", _check("model", "no-answer", "busy", "503"), passed["key"]),
+        ("unknown", _check("model", "unknown", "format"), _check("key", "fail", "valid", "500")),
+        ("unknown", _check("model", "unknown", "not-asked"), _check("key", "open", "chat", "none", "200")),
+        ("key-failed", _check("model", "unknown", "key-refused", "401"), _check("key", "fail", "valid", "401")),
+        ("key-failed", _check("model", "unknown", "key-refused", "401"), passed["key"]),
+        ("key-failed", _check("model", "unknown", "key-file"), _check("key", "fail", "key-file", "/key")),
+        ("key-failed", passed["model"], _check("key", "open", "models", "none", "200")),
+        ("unknown", _check("model", "unknown", "internal-key", "refused"), passed["key"]),
+        ("unknown", passed["model"], _check("key", "unknown", "not-asked")),
+        ("unknown", passed["model"], None),
+        ("unknown", None, passed["key"]),
+        ("running", passed["model"], passed["key"]),
+    ):
+        checks = [check for check in (passed["process"], model, key) if check]
+        assert deploy.conclude([_SAVED, *checks]) == expected, checks
+
+
+def _script_ends(capsys, command: str, status: int, *lines: str) -> tuple[int, str, str]:
+    """`risu <command>` 收到這幾行事實、腳本以 status 結束時的 exit status、stdout 與 stderr。"""
+    args = _parser().parse_args(command.split())
+    with closing(_Stream(args)) as stream:
+        for line in lines:
+            stream("stdout", f"RISU-FACT\t{line}\n")
+    code = _finish(args, stream, status)
+    return (code, *capsys.readouterr())
+
+
+def _text(*lines: str) -> str:
+    return "".join(f"{line}\n" for line in lines)
+
+
+_HOST_SAVED = "saved\tllama.cpp\tclass-llm\t/m/a.gguf\t8192\t2"
+_SAVED_LINE = "已保存的設定：引擎 llama.cpp，名稱 class-llm，模型 /m/a.gguf，context 8192，parallel 2"
+_LOADED = "loaded\tclass-llm\t/m/a.gguf\t8192\t2"
+_LOADED_LINE = "載入的設定：名稱 class-llm，模型 /m/a.gguf，context 8192，parallel 2"
+_INTACT = "files\tintact\tintact\t--model-path\t/m/a.gguf"
+_CHANGED = "files\tchanged\tintact\t--model-path\t/m/a.gguf"
+_ENGINE_UP = "service\tengine\tlistening\t18080\t101 102"
+_GATEWAY_UP = "service\tgateway\tlistening\t18081\t103"
+_ENGINE_LINE = "推論引擎：PID 101、102，port 18080"
+_GATEWAY_LINE = "Gateway：PID 103，port 18081"
+_PROCESS_OK = "check\tsaved\tprocess\tpass"
+_MODEL_OK = "check\tsaved\tmodel\tpass"
+_KEY_OK = "check\tsaved\tkey\tpass"
+_MODEL_NOT_ASKED = "check\tsaved\tmodel\tunknown\tnot-asked"
+_KEY_NOT_ASKED = "check\tsaved\tkey\tunknown\tnot-asked"
+_NOT_ASKED_LINE = "推論引擎沒有在監聽，所以沒有問它載入的模型。"
+# 下一步裡 AC-59 的那幾行：保存的模型檔變了，服務還在執行。
+_RELOAD_LINES = [
+    "已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。",
+    "先停止服務：risu stop gpu --engine llama.cpp",
+    "重新載入模型：risu switch gpu --engine llama.cpp --model-path /m/a.gguf",
+]
+
+
+def test_status_concludes_from_the_checks_and_says_the_next_step(capsys):
+    def status(*lines: str) -> tuple[int, str, str]:
+        return _script_ends(capsys, "status gpu", 0, *lines)
+
+    running = "正在執行：程序、模型與 Key 的檢查都通過。"
+    healthy = [_ENGINE_UP, _GATEWAY_UP, _PROCESS_OK, _MODEL_OK, _KEY_OK]
+    assert status(_HOST_SAVED, _INTACT, _LOADED, *healthy) == (0, _text(
+        running, _SAVED_LINE, _LOADED_LINE, _ENGINE_LINE, _GATEWAY_LINE
+    ), "")
+    # 空的值連名稱一起省略；讀不到執行中的 context 或 parallel 時說出來，Basalt 沒有 parallel。
+    unread = "讀不到執行中的 {}，沒有列入檢查。"
+    for engine, missing in (("llama.cpp", ["context", "parallel"]), ("basalt", ["context"])):
+        assert status(f"saved\t{engine}\tn\t/m\t\t", "loaded\t\t/m\t\t", *healthy[2:]) == (0, _text(
+            running, *map(unread.format, missing), f"已保存的設定：引擎 {engine}，名稱 n，模型 /m", "載入的設定：模型 /m"
+        ), "")
+    assert status("saved\tllama.cpp\tn\t/m\t\t", "loaded\t\t\t\t", *healthy[2:]) == (
+        0, _text(running, "已保存的設定：引擎 llama.cpp，名稱 n，模型 /m"), ""
+    )
+
+    # 已停止：原因不重複列出沒有執行的服務，Gateway 沒有在監聽時不說沒有檢查它；沒有下一步。
+    assert status(
+        _HOST_SAVED, _CHANGED, "service\tengine\tstopped\t18080\t", "service\tgateway\tstopped\t18081\t",
+        "check\tsaved\tprocess\tfail\tstopped\tengine", "check\tsaved\tprocess\tfail\tstopped\tgateway",
+        _MODEL_NOT_ASKED, _KEY_NOT_ASKED,
+    ) == (0, _text("已停止：推論引擎與 Gateway 都沒有在執行。", _NOT_ASKED_LINE, _SAVED_LINE), "")
+
+    partly = "部分執行：推論引擎與 Gateway 沒有都正常執行。"
+    assert status(
+        _HOST_SAVED, _INTACT, "service\tengine\tstopped\t18080\t", _GATEWAY_UP,
+        "check\tsaved\tprocess\tfail\tforeign\t18080\t555\tpy\x1b[31mthon3", _MODEL_NOT_ASKED, _KEY_NOT_ASKED,
+    ) == (0, _text(
+        partly,
+        "Port 18080 被別的程式占用：python3（PID 555）。",
+        _NOT_ASKED_LINE,
+        "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。",
+        _SAVED_LINE, _GATEWAY_LINE,
+        "先處理占用 port 的那個程式，再做下面的步驟。",
+        "重新啟動：risu restart gpu --engine llama.cpp",
+    ), "")
+    # 保存的模型檔變了時，下一步改成重新載入的步驟。
+    assert status(
+        _HOST_SAVED, _CHANGED, "service\tengine\tsilent\t18080\t101", _GATEWAY_UP,
+        "check\tsaved\tprocess\tfail\tsilent\tengine\t18080", _MODEL_NOT_ASKED, _KEY_OK,
+    ) == (0, _text(
+        partly, "推論引擎有程序，但沒有在監聽 port 18080。", _NOT_ASKED_LINE, _SAVED_LINE,
+        "推論引擎：PID 101，port 18080", _GATEWAY_LINE, *_RELOAD_LINES,
+    ), "")
+
+    # 下一步的引擎是主機保存的那一個。
+    assert status(
+        "saved\tvllm\tclass-llm\t/m/dir\t8192\t2", "files\tintact\tintact\t--model-path\t/m/dir",
+        "loaded\to\x1b[31mther\t/m/other\t4096\t1", _ENGINE_UP, _GATEWAY_UP, _PROCESS_OK,
+        "check\tsaved\tmodel\tfail\tname\tclass-llm\to\x1b[31mther",
+        "check\tsaved\tmodel\tfail\tpath\t/m/dir\t/m/other",
+        "check\tsaved\tmodel\tfail\tcontext\t8192\t4096", "check\tsaved\tmodel\tfail\tparallel\t2\t1", _KEY_OK,
+    ) == (0, _text(
+        "和保存的設定不同：執行中的模型或設定不是已保存的。",
+        "名稱：已保存 class-llm；執行中 other",
+        "模型：已保存 /m/dir；執行中 /m/other",
+        "context：已保存 8192；執行中 4096",
+        "parallel：已保存 2；執行中 1",
+        "已保存的設定：引擎 vllm，名稱 class-llm，模型 /m/dir，context 8192，parallel 2",
+        "載入的設定：名稱 other，模型 /m/other，context 4096，parallel 1",
+        _ENGINE_LINE, _GATEWAY_LINE,
+        "載入已保存的設定：risu restart gpu --engine vllm",
+    ), "")
+
+    # 沒有回報檔案狀態時給 restart；保存的模型是下載的時，指令不沿用路徑，也不說會載入那個路徑的檔案。
+    repo = ["--repo", "owner/repo", "--file", "m.gguf", "--revision", "abc123"]
+    stopped_gateway = "check\tsaved\tprocess\tfail\tstopped\tgateway"
+    for files, steps in (
+        ([], ["重新啟動：risu restart gpu --engine llama.cpp"]),
+        (["\t".join(["files", "changed", "intact", *repo])], [
+            "已保存的模型檔，大小或修改時間和載入時不同。",
+            "先停止服務：risu stop gpu --engine llama.cpp",
+            f"重新載入模型：risu switch gpu --engine llama.cpp {' '.join(repo)}",
+        ]),
+    ):
+        assert status(_HOST_SAVED, *files, _ENGINE_UP, stopped_gateway, _MODEL_OK, _KEY_OK) == (
+            0, _text(partly, "Gateway 沒有在執行。", _SAVED_LINE, _ENGINE_LINE, *steps), ""
+        ), files
+
+
+def test_status_uses_the_latest_report_of_a_service(capsys):
+    # 檢查途中服務不見了：腳本再回報一次，結論、服務行與下一步都用最後一次。
+    assert _script_ends(
+        capsys, "status gpu", 0, _HOST_SAVED, _CHANGED, _ENGINE_UP, _GATEWAY_UP, _PROCESS_OK,
+        "service\tengine\tstopped\t18080\t", "check\tsaved\tprocess\tfail\tstopped\tengine", _MODEL_NOT_ASKED,
+    ) == (0, _text(
+        "部分執行：推論引擎與 Gateway 沒有都正常執行。", "推論引擎沒有在執行。", _NOT_ASKED_LINE, _SAVED_LINE, _GATEWAY_LINE,
+        *_RELOAD_LINES,
+    ), "")
+
+
+def test_status_says_when_to_look_again_and_when_the_model_cannot_be_told(capsys):
+    def status(files: str, *checks: str) -> tuple[int, str, str]:
+        return _script_ends(capsys, "status gpu", 0, _HOST_SAVED, files, _ENGINE_UP, _GATEWAY_UP, _PROCESS_OK, *checks)
+
+    def said(conclusion: str, reasons: list[str], *steps: str) -> str:
+        return _text(conclusion, *reasons, _SAVED_LINE, _ENGINE_LINE, _GATEWAY_LINE, *steps)
+
+    silent = "沒有回應：服務可能正忙，或還在載入模型。"
+    untold = "無法判斷狀態，原因如下："
+    again = "稍後再看一次：risu status gpu --engine llama.cpp"
+    restart = "一直這樣時重新啟動：risu restart gpu --engine llama.cpp"
+    later = ["一直這樣時，才照下面的步驟做：", *_RELOAD_LINES]
+    for check, reason in (
+        ("model\tno-answer\ttimeout", "推論引擎沒有回答模型的查詢。"),
+        ("model\tno-answer\tbusy\t503", "推論引擎以 HTTP 503 回應模型清單的查詢。"),
+        ("key\tno-answer\tunconfirmed", "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。"),
+        ("key\tno-answer\ttimeout", "檢查 API Key 的請求沒有得到回應。"),
+        ("key\tno-answer\tbusy\t502", "Gateway 以 HTTP 502 回應模型清單的查詢。"),
+    ):
+        other = _KEY_OK if check.startswith("model") else _MODEL_OK
+        lines = (f"check\tsaved\t{check}", other)
+        assert status(_INTACT, *lines) == (0, said(silent, [reason], again, restart), ""), check
+        assert status(_CHANGED, *lines) == (0, said(silent, [reason], again, *later), ""), check
+
+    for check, reason in (
+        ("http\t500", "推論引擎以 HTTP 500 回應，無法得知載入的模型。"),
+        ("format", "看不懂推論引擎的回答，無法得知載入的模型。"),
+    ):
+        lines = (f"check\tsaved\tmodel\tunknown\t{check}", _KEY_OK)
+        assert status(_INTACT, *lines) == (1, said(untold, [reason], again, restart), ""), check
+        assert status(_CHANGED, *lines) == (1, said(untold, [reason], again, *later), ""), check
+
+    # 部分執行，又有沒有回應的檢查：檔案不完好時一樣先再看一次，不急著停止服務；完好時照舊。
+    partly = "部分執行：推論引擎與 Gateway 沒有都正常執行。"
+    lines = (
+        "service\tgateway\tstopped\t18081\t", "check\tsaved\tprocess\tfail\tstopped\tgateway",
+        "check\tsaved\tmodel\tno-answer\ttimeout", _KEY_NOT_ASKED,
+    )
+    reasons = ["Gateway 沒有在執行。", "推論引擎沒有回答模型的查詢。"]
+    for files, steps in ((_CHANGED, [again, *later]), (_INTACT, ["重新啟動：risu restart gpu --engine llama.cpp"])):
+        assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, files, _ENGINE_UP, *lines) == (
+            0, _text(partly, *reasons, _SAVED_LINE, _ENGINE_LINE, *steps), ""
+        ), files
+
+    # vLLM 的內部金鑰：檔案不在或被拒絕時重新啟動；格式不能用時不給，restart 會拒絕它。
+    for value, reason, restarts in (
+        ("missing", "vLLM 的內部金鑰檔不在，無法得知載入的模型。", True),
+        ("refused", "vLLM 不接受內部金鑰檔現在的金鑰，無法得知載入的模型。", True),
+        ("unusable", "vLLM 的內部金鑰檔不能用，無法得知載入的模型。", False),
+    ):
+        lines = (f"check\tsaved\tmodel\tunknown\tinternal-key\t{value}", _KEY_OK)
+        steps = ["重新啟動：risu restart gpu --engine llama.cpp"] if restarts else []
+        assert status(_INTACT, *lines) == (1, said(untold, [reason], *steps), ""), value
+        assert status(_CHANGED, *lines) == (1, said(untold, [reason], *(_RELOAD_LINES if restarts else [])), ""), value
+
+
+def test_status_reports_a_failed_key_check_and_always_an_open_gateway(capsys):
+    def status(*lines: str) -> tuple[int, str, str]:
+        return _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _CHANGED, _ENGINE_UP, _GATEWAY_UP, *lines)
+
+    def said(conclusion: str, reasons: list[str], *steps: str) -> str:
+        return _text(conclusion, *reasons, _SAVED_LINE, _ENGINE_LINE, _GATEWAY_LINE, *steps)
+
+    failed = "Key 檢查沒有通過："
+    untold = "無法判斷狀態，原因如下："
+    stop = "先停止服務：risu stop gpu --engine llama.cpp"
+    for check, reason in (
+        ("engine\t200", "推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。"),
+        ("engine\t503", "推論引擎以 HTTP 503 回應，無法確認它會不會拒絕錯誤的 Key。"),
+        ("valid\t401", "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。"),
+        ("outside\t/metrics\t200", "/metrics 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。"),
+    ):
+        lines = (_PROCESS_OK, _MODEL_OK, f"check\tsaved\tkey\tfail\t{check}")
+        assert status(*lines) == (0, said(failed, [reason], *_RELOAD_LINES), ""), check
+
+    refused = "推論引擎不接受 API Key 檔現在的 Key（HTTP 401），無法得知載入的模型。"
+    assert status(
+        _PROCESS_OK, "check\tsaved\tmodel\tunknown\tkey-refused\t401", "check\tsaved\tkey\tfail\tvalid\t401"
+    ) == (0, said(failed, [refused, "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。"], *_RELOAD_LINES), "")
+    unusable = [
+        "API Key 檔不能用，所以沒有問推論引擎載入的模型。", "API Key 檔不存在、讀不到或內容不能用：/w/api-key.txt",
+    ]
+    key_file = [
+        _PROCESS_OK, "check\tsaved\tmodel\tunknown\tkey-file", "check\tsaved\tkey\tfail\tkey-file\t/w/api-key.txt",
+    ]
+    # Key 檔不能用，保存的檔案又不完好：switch 會因為 Key 檔被拒絕，所以先恢復它，不停止還在提供服務的引擎。
+    restore = [
+        "先恢復 API Key 檔：/w/api-key.txt", "恢復之前不要停止服務。",
+        "恢復之後再看一次：risu status gpu --engine llama.cpp",
+    ]
+    assert status(*key_file) == (0, said(failed, unusable, *restore), "")
+    assert status(_PROCESS_OK, _MODEL_OK, key_file[2]) == (0, said(failed, unusable[1:], *restore), "")
+    unconfirmed = "check\tsaved\tkey\tno-answer\tunconfirmed"
+    unconfirmed_line = "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。"
+    assert status(*key_file, unconfirmed) == (
+        0, said("沒有回應：服務可能正忙，或還在載入模型。", [*unusable, unconfirmed_line], *restore), ""
+    )
+    # 沒有服務在執行時不說不要停止；檔案完好時照舊給 restart，它拒絕時不停止服務。
+    assert _script_ends(
+        capsys, "status gpu", 0, _HOST_SAVED, _CHANGED, "check\tsaved\tprocess\tfail\tstopped\tengine", *key_file[1:]
+    ) == (0, _text(
+        "部分執行：推論引擎與 Gateway 沒有都正常執行。", "推論引擎沒有在執行。", *unusable, _SAVED_LINE, restore[0], restore[2]
+    ), "")
+    assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *key_file) == (
+        0, _text(failed, *unusable, _SAVED_LINE, "重新啟動：risu restart gpu --engine llama.cpp"), ""
+    )
+
+    # Gateway 沒有檢查 API Key 時，不論結論是什麼，都說出來並只給停止指令。
+    opened = "check\tsaved\tkey\topen\tmodels\tnone\t200"
+    open_line = "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。"
+    assert status(*key_file, opened) == (0, said(failed, [*unusable, open_line], stop), "")
+    assert status(_PROCESS_OK, _MODEL_OK, "check\tsaved\tkey\topen\tchat\twrong\t200") == (
+        0, said(failed, ["Gateway 沒有檢查 API Key：帶錯誤 Key 的對話請求得到 HTTP 200，不是 401。"], stop), ""
+    )
+    for code, conclusion, checks, reasons in (
+        (0, "部分執行：推論引擎與 Gateway 沒有都正常執行。",
+         [_MODEL_NOT_ASKED, "check\tsaved\tprocess\tfail\tstopped\tengine"],
+         [_NOT_ASKED_LINE, "推論引擎沒有在執行。"]),
+        (0, "沒有回應：服務可能正忙，或還在載入模型。",
+         [_PROCESS_OK, "check\tsaved\tmodel\tno-answer\ttimeout"], ["推論引擎沒有回答模型的查詢。"]),
+        (0, "和保存的設定不同：執行中的模型或設定不是已保存的。",
+         [_PROCESS_OK, "check\tsaved\tmodel\tfail\tname\tclass-llm\tb"], ["名稱：已保存 class-llm；執行中 b"]),
+        (1, untold, [_PROCESS_OK, "check\tsaved\tmodel\tunknown\tformat"],
+         ["看不懂推論引擎的回答，無法得知載入的模型。"]),
+    ):
+        assert status(*checks, opened) == (code, said(conclusion, [*reasons, open_line], stop), ""), conclusion
+
+
+def test_status_reports_leftover_services_an_operation_in_progress_and_a_script_that_fails(capsys):
+    def status(code: int, *lines: str) -> tuple[int, str, str]:
+        return _script_ends(capsys, "status gpu", code, *lines)
+
+    started = 1766480000
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started))
+    opened = "check\tsaved\tkey\topen\tmodels\tnone\t200"
+    open_line = "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。"
+    stop = "先停止服務：risu stop gpu --engine llama.cpp"
+
+    # 殘留服務：指令的引擎由家族決定；另一個家族有部署時，最後說怎麼操作它。
+    for values, family, another, engine in (
+        ("classic", "llama.cpp／vLLM", [], "llama.cpp"),
+        ("basalt\tother", "Basalt", ["這台主機有另一種部署，要操作它請加 --engine llama.cpp（vLLM 亦可）。"], "basalt"),
+    ):
+        said = f"殘留服務：{family} 沒有保存的設定，但 RISU 啟動的服務還在執行。"
+        assert status(0, _ENGINE_UP, f"leftover\t{values}") == (
+            0, _text(said, _ENGINE_LINE, f"停止它們：risu stop gpu --engine {engine}", *another), ""
+        )
+
+    # 操作進行中就是結論：收到時印出那一行，腳本的 exit status 不影響，只有沒有檢查 Key 時給下一步。
+    busy = f"busy\tswitch\tclassic\t{started}"
+    running = f"操作進行中：switch（llama.cpp／vLLM），開始時間 {when}"
+    results = [_HOST_SAVED, _CHANGED, _ENGINE_UP, "check\tsaved\tprocess\tfail\tstopped\tgateway"]
+    shown = [running, "Gateway 沒有在執行。", _SAVED_LINE, _ENGINE_LINE]
+    for code in (0, 1):
+        assert status(code, busy, *results) == (0, _text(*shown), "")
+    assert status(1, busy, *results, opened) == (
+        0, _text(running, "Gateway 沒有在執行。", open_line, _SAVED_LINE, _ENGINE_LINE, f"等那個操作結束，{stop}"), ""
+    )
+    assert status(0, busy) == (0, _text(running), "")
+    # 操作進行中時，殘留服務不另外下結論，也不給停止指令。
+    assert status(0, busy, "leftover\tclassic") == (0, _text(running), "")
+    assert status(0, "busy") == (0, _text("操作進行中：另一個 risu 指令，開始時間不明"), "")
+    # 操作進行中而指令被拒絕：兩行都說，exit 1。
+    needed = "這台主機同時有兩種部署，請加上 --engine 指定要操作哪一個。"
+    assert status(1, busy, "engine-needed") == (1, _text(running), _text(needed))
+    assert status(1, "engine-needed") == (1, "", _text(needed))
+    assert status(1, "no-deployment\tclassic") == (1, "", "尚未完成首次部署。請先執行 risu deploy。\n")
+    # prepare 不是操作：照常下結論。
+    healthy = [_ENGINE_UP, _GATEWAY_UP, _PROCESS_OK, _MODEL_OK, _KEY_OK]
+    assert status(0, f"busy\tprepare\t-\t{started}", _HOST_SAVED, *healthy) == (0, _text(
+        f"正在安裝推論引擎（risu prepare），開始時間 {when}", "正在執行：程序、模型與 Key 的檢查都通過。",
+        _SAVED_LINE, _ENGINE_LINE, _GATEWAY_LINE,
+    ), "")
+
+    # 腳本沒有正常結束：不下其他結論；只有沒有檢查 Key 時給下一步。
+    assert status(1, _HOST_SAVED, _CHANGED, _ENGINE_UP) == (
+        1, _text("無法判斷狀態：查不出服務是否正在執行。", _SAVED_LINE, _ENGINE_LINE), ""
+    )
+    assert status(2, _HOST_SAVED, _ENGINE_UP, "check\tsaved\tprocess\tfail\tstopped\tgateway") == (
+        1, _text("無法判斷狀態：檢查沒有做完。", "Gateway 沒有在執行。", _SAVED_LINE, _ENGINE_LINE), ""
+    )
+    assert status(1, _HOST_SAVED, _CHANGED, _GATEWAY_UP, _PROCESS_OK, opened) == (
+        1, _text("無法判斷狀態：檢查沒有做完。", open_line, _SAVED_LINE, _GATEWAY_LINE, stop), ""
+    )
+    assert status(1, _ENGINE_UP) == (1, "", "")
+    # 沒有回報保存的設定，也沒有檢查結果（Basalt 的腳本）：不加任何東西。
+    assert status(0, _ENGINE_UP) == (0, "", "")
+    # 有檢查結果，卻看不懂保存的設定：檢查沒有做完；仍說出原因，也不漏掉沒有檢查 Key 的 Gateway。
+    unread = "saved\tllama.cpp\tclass-llm\t/m/a.gguf\t8192\tNone"
+    incomplete = "無法判斷狀態：檢查沒有做完。"
+    checks = [_PROCESS_OK, "check\tsaved\tmodel\tfail\tparallel\tNone\t2"]
+    for code in (0, 1):
+        assert status(code, unread, _INTACT, _GATEWAY_UP, *checks, _KEY_OK) == (
+            1, _text(f"RISU-FACT\t{unread}", incomplete, "parallel：已保存 None；執行中 2", _GATEWAY_LINE), ""
+        )
+        assert status(code, unread, _INTACT, _GATEWAY_UP, *checks, opened) == (1, _text(
+            f"RISU-FACT\t{unread}", incomplete, "parallel：已保存 None；執行中 2", open_line, _GATEWAY_LINE,
+            "先停止服務：risu stop gpu",
+        ), "")
+    # 指令沿用這次給的 --engine：兩種部署並存時，沒有它的 stop 會被拒絕。
+    code, out, _ = _script_ends(capsys, "status gpu --engine vllm", 0, unread, _GATEWAY_UP, *checks, opened)
+    assert (code, out.splitlines()[-1]) == (1, "先停止服務：risu stop gpu --engine vllm")
+
+
+def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsys):
+    lines = [
+        "check\trequested\tmodel\tfail\tcontext\t4096\t8192",
+        "check\tsaved\tprocess\tpass",
+        "check\tsaved\tmodel\tunknown\tnot-asked",
+        "check\tsaved\tkey\tunknown\tnot-asked",
+        "check\tearlier\tprocess\tfail\tstopped\tgateway",
+    ]
+    named = _text(
+        "模型檢查沒有通過：context：這次要求 4096；執行中 8192",
+        "恢復原本的設定後，程序檢查沒有通過：Gateway 沒有在執行。",
+    )
+    for command in ("deploy", "switch", "restart"):
+        stream = _Stream(_parser().parse_args([command, "gpu"]))
+        with closing(stream):
+            for line in lines:
+                stream("stdout", f"RISU-FACT\t{line}\n")
+        assert (stream.refused, tuple(capsys.readouterr())) == (False, ("", named)), command
+    assert _script_ends(capsys, "restart gpu", 1, *lines) == (1, "", named)
+    assert _script_ends(capsys, "restart gpu", 0) == (0, "\n要顯示 API Key：risu key gpu\n", "")
+    assert _script_ends(capsys, "stop gpu", 0) == (0, "", "")
+
+    # verify 寫到 stdout；沒有通過時只為開著的 Gateway 與不能用的 Key 檔加下一步，引擎取自保存的設定。
+    saved = "saved\tvllm\tclass-llm\t/m/dir\t8192\t2"
+    wrong = "check\tsaved\tkey\tfail\tvalid\t401"
+    opened = "check\tsaved\tkey\topen\tmodels\tnone\t200"
+    key_file = "check\tsaved\tkey\tfail\tkey-file\t/w/api-key.txt"
+    wrong_line = "Key 檢查沒有通過：帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。"
+    open_line = "Key 檢查沒有通過：Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。"
+    file_line = "Key 檢查沒有通過：API Key 檔不存在、讀不到或內容不能用：/w/api-key.txt"
+    assert _script_ends(capsys, "verify gpu", 1, saved, wrong) == (1, _text(wrong_line), "")
+    assert _script_ends(capsys, "verify gpu", 1, saved, key_file, opened) == (
+        1, _text(file_line, open_line, "先停止服務：risu stop gpu --engine vllm"), ""
+    )
+    assert _script_ends(capsys, "verify gpu", 1, saved, key_file) == (
+        1, _text(file_line, "重新啟動：risu restart gpu --engine vllm"), ""
+    )
+    # 沒有做的檢查不說成沒有通過。
+    assert _script_ends(capsys, "verify gpu", 1, saved, *lines[2:4]) == (1, "", "")
+    assert _script_ends(capsys, "verify gpu", 0, saved, _PROCESS_OK, _MODEL_OK, _KEY_OK) == (0, "", "")
+
+
+def test_every_reason_of_a_check_has_its_own_sentence(capsys):
+    named = {"process": "程序檢查", "model": "模型檢查", "key": "Key 檢查", "reply": "回覆檢查"}
+    for when, values, sentence in (
+        ("saved", "process\tfail\tstopped\tengine", "推論引擎沒有在執行。"),
+        ("saved", "process\tfail\tstopped\tgateway", "Gateway 沒有在執行。"),
+        ("saved", "process\tfail\tsilent\tengine\t18080", "推論引擎有程序，但沒有在監聽 port 18080。"),
+        ("saved", "process\tfail\tsilent\tgateway\t18081", "Gateway 有程序，但沒有在監聽 port 18081。"),
+        ("saved", "process\tfail\tforeign\t18080\t\t", "Port 18080 被別的程式占用，這台主機沒有顯示是哪個程式。"),
+        ("saved", "process\tfail\tforeign\t18081\t7\tcaddy", "Port 18081 被別的程式占用：caddy（PID 7）。"),
+        ("saved", "model\tfail\tengine\tllama.cpp\tvllm", "引擎：已保存 llama.cpp；執行中 vllm"),
+        ("saved", "model\tfail\tname\ta\tb\x1b[31mc", "名稱：已保存 a；執行中 bc"),
+        ("saved", "model\tfail\tpath\t/m/a\t/m/b", "模型：已保存 /m/a；執行中 /m/b"),
+        ("requested", "model\tfail\tcontext\t8192\t4096", "context：這次要求 8192；執行中 4096"),
+        ("requested", "model\tfail\tparallel\t2\t1", "parallel：這次要求 2；執行中 1"),
+        ("saved", "model\tno-answer\ttimeout", "推論引擎沒有回答模型的查詢。"),
+        ("saved", "model\tno-answer\tbusy\t503", "推論引擎以 HTTP 503 回應模型清單的查詢。"),
+        ("saved", "model\tunknown\thttp\t500", "推論引擎以 HTTP 500 回應，無法得知載入的模型。"),
+        ("saved", "model\tunknown\tformat", "看不懂推論引擎的回答，無法得知載入的模型。"),
+        ("saved", "model\tunknown\tkey-refused\t403",
+         "推論引擎不接受 API Key 檔現在的 Key（HTTP 403），無法得知載入的模型。"),
+        ("saved", "model\tunknown\tkey-file", "API Key 檔不能用，所以沒有問推論引擎載入的模型。"),
+        ("saved", "model\tunknown\tinternal-key\tmissing", "vLLM 的內部金鑰檔不在，無法得知載入的模型。"),
+        ("saved", "model\tunknown\tinternal-key\tunusable", "vLLM 的內部金鑰檔不能用，無法得知載入的模型。"),
+        ("saved", "model\tunknown\tinternal-key\trefused", "vLLM 不接受內部金鑰檔現在的金鑰，無法得知載入的模型。"),
+        ("saved", "key\topen\tmodels\twrong\t403",
+         "Gateway 沒有檢查 API Key：帶錯誤 Key 的模型清單請求得到 HTTP 403，不是 401。"),
+        ("saved", "key\topen\tchat\tnone\t200",
+         "Gateway 沒有檢查 API Key：沒有帶 Key 的對話請求得到 HTTP 200，不是 401。"),
+        ("saved", "key\tno-answer\tunconfirmed", "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。"),
+        ("saved", "key\tno-answer\ttimeout", "檢查 API Key 的請求沒有得到回應。"),
+        ("saved", "key\tno-answer\tbusy\t504", "Gateway 以 HTTP 504 回應模型清單的查詢。"),
+        ("saved", "key\tfail\tengine\t503", "推論引擎以 HTTP 503 回應，無法確認它會不會拒絕錯誤的 Key。"),
+        ("saved", "key\tfail\tengine\t400", "推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 400）。"),
+        ("saved", "key\tfail\tvalid\t403", "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 403。"),
+        ("saved", "key\tfail\toutside\t/m\x1b[31metrics\t200",
+         "/metrics 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。"),
+        ("saved", "key\tfail\tkey-file\t/w/api\x07-key.txt", "API Key 檔不存在、讀不到或內容不能用：/w/api-key.txt"),
+        ("saved", "reply\tfail\tempty", "模型的回覆是空的。"),
+        ("saved", "reply\tfail\treasoning", "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。"),
+        ("saved", "reply\tfail\tformat", "看不懂模型的回覆。"),
+        ("saved", "reply\tfail\thttp\t500", "對話請求得到 HTTP 500。"),
+        ("saved", "reply\tfail\ttimeout", "對話請求沒有得到完整的回應。"),
+    ):
+        said = f"{named[values.partition(chr(9))[0]]}沒有通過：{sentence}\n"
+        assert _script_ends(capsys, "verify gpu", 0, f"check\t{when}\t{values}") == (0, said, ""), values

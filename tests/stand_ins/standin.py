@@ -1,4 +1,9 @@
-"""替身共用的行為檔與事件紀錄，以及三個引擎替身的 API Key 檢查與 OpenAI 相容回應。"""
+"""替身共用的行為檔與事件紀錄，以及三個引擎替身的 API Key 檢查與 OpenAI 相容回應。
+
+回應照固定版本：`loading` 照 llama.cpp b12864 `tools/server/server-http.cpp`（載入中的 503 在檢查 Key 之前回應），
+模型清單照 llama.cpp 與 vLLM 0.24.0（帶 `root`）。`models-status`、`props-status`、`props-text` 只換掉帶有效 Key 的回應。
+回應用的行為檔每個請求讀一次，啟動用的只在啟動時讀。
+"""
 
 import ctypes
 import json
@@ -23,7 +28,7 @@ def behaviour(name):
 
 
 def record(engine, event, **details):
-    """記下事件名稱、時間與 details（真假值或 HTTP 方法），不記 Key 與 token。
+    """記下事件名稱、時間與 details（真假值、數目或 HTTP 方法），不記 Key 與 token。
 
     時間是容器的 monotonic clock，和 probes.clock() 同一個時鐘。
     """
@@ -60,7 +65,8 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             self.send(status, json.dumps(body).encode())
 
         def authorized(self):
-            return self.headers.get("Authorization", "") in ["Bearer " + key for key in keys]
+            given = self.headers.get("Authorization", "")
+            return behaviour("accept-any-key") is not None or given in ["Bearer " + key for key in keys]
 
         def redirected(self, name):
             """有行為檔 name 而且請求帶著有效的 Key：回 302 到檔案內容加上原本的路徑。"""
@@ -73,9 +79,31 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             self.end_headers()
             return True
 
+        def loading(self):
+            """載入模型中：不看 Key，每個路徑都回 503。"""
+            if behaviour("loading") != "503":
+                return False
+            self.reply(503, {})
+            return True
+
         def do_GET(self):
+            if self.loading():
+                return
             if self.path == "/v1/models" and self.redirected("models-redirect"):
                 return
+            if self.path == "/v1/models" and self.authorized():
+                if behaviour("models-delay") is not None:
+                    record(engine, "models")
+                while behaviour("models-delay") == "held":
+                    time.sleep(0.1)
+                time.sleep(float(behaviour("models-delay") or 0))
+                if status := behaviour("models-status"):
+                    return self.reply(int(status), {})
+            if self.path == "/props" and self.authorized():
+                if status := behaviour("props-status"):
+                    return self.reply(int(status), {})
+                if (text := behaviour("props-text")) is not None:
+                    return self.send(200, text.encode())
             if self.path == "/health":
                 record(engine, "health", authorization="Authorization" in self.headers)
             if needs_key(self.path) and not self.authorized():
@@ -87,14 +115,22 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.loading():
+                return
             if needs_key(self.path) and not self.authorized():
                 return self.reply(401, {"error": "unauthorized"})
             if self.path != "/v1/chat/completions":
                 return self.reply(404, {})
-            stream = bool(json.loads(body).get("stream"))
-            record(engine, "chat", stream=stream)
+            asked = json.loads(body)
+            stream, reasoning_field = bool(asked.get("stream")), asked.get("reasoning_effort")
+            record(engine, "chat", stream=stream, max_tokens=asked.get("max_tokens"), reasoning_field=reasoning_field)
             if self.redirected("stream-redirect" if stream else "chat-redirect"):
                 return
+            # vLLM 0.24.0 對有些模型以 400 拒絕 reasoning_effort 的值（serve/render/serving.py）。
+            if self.authorized() and reasoning_field and behaviour("refuse-reasoning-field") is not None:
+                return self.reply(400, {})
+            if self.authorized() and (status := behaviour("reply-status")):
+                return self.reply(int(status), {})
             delay = behaviour("reply-delay") or (stream and behaviour("stream-delay"))
             if delay == "held":
                 # 測試移除行為檔之後才回覆。
