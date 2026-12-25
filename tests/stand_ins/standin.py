@@ -105,10 +105,13 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             if self.path != "/v1/chat/completions":
                 return self.reply(404, {})
             asked = json.loads(body)
-            stream = bool(asked.get("stream"))
-            record(engine, "chat", stream=stream, max_tokens=asked.get("max_tokens"))
+            stream, reasoning_field = bool(asked.get("stream")), "reasoning_effort" in asked
+            record(engine, "chat", stream=stream, max_tokens=asked.get("max_tokens"), reasoning_field=reasoning_field)
             if self.redirected("stream-redirect" if stream else "chat-redirect"):
                 return
+            # vLLM 0.24.0 對有些模型以 400 拒絕 reasoning_effort 的值（serve/render/serving.py）。
+            if self.authorized() and reasoning_field and behaviour("refuse-reasoning-field") is not None:
+                return self.reply(400, {})
             if self.authorized() and (status := behaviour("reply-status")):
                 return self.reply(int(status), {})
             delay = behaviour("reply-delay") or (stream and behaviour("stream-delay"))

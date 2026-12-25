@@ -1,4 +1,4 @@
-"""llama.cpp 的 `status` 與 `verify` 詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
+"""llama.cpp 與 vLLM 的 `status` 與 `verify` 詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
 
 import json
 import time
@@ -31,7 +31,7 @@ class _Deployment:
     def __init__(self, new_host, client_key, engine: str = "llama.cpp", model: str = _WEIGHTS) -> None:
         self.machine, self.client_key = new_host(environment=_ENVIRONMENT), client_key
         self.name, self.host = self.machine.container, ssh_options(self.machine, client_key)
-        self.engine = engine
+        self.engine, self.stand_in = engine, "llama-server" if engine == "llama.cpp" else "vllm"
         self.run("deploy", "--engine", engine, "--model-path", model)
 
     def run(self, command: str, *options: str) -> str:
@@ -57,7 +57,7 @@ class _Deployment:
 
     def chats(self) -> list[dict]:
         """引擎收到的、帶有效 Key 的對話請求。"""
-        return [event for event in events(self.name, "llama-server") if event["event"] == "chat"]
+        return [event for event in events(self.name, self.stand_in) if event["event"] == "chat"]
 
     def streams(self) -> int:
         """引擎收到的串流請求數。"""
@@ -69,8 +69,15 @@ class _Deployment:
 
     def services(self) -> list[str]:
         """兩個服務都在執行時的兩行。"""
-        (engine,), (gateway,) = pids_named(self.name, "llama-server"), pids_named(self.name, "caddy*")
+        engine, (gateway,) = "、".join(map(str, self.engine_pids())), pids_named(self.name, "caddy*")
         return [f"推論引擎：PID {engine}，port 18080", f"Gateway：PID {gateway}，port 18081"]
+
+    def engine_pids(self) -> list[int]:
+        """推論引擎的程序；vLLM 另有監管程序（引擎的父程序），排在引擎之前。"""
+        if self.engine == "llama.cpp":
+            return pids_named(self.name, self.stand_in)
+        (engine,) = pids_named(self.name, self.stand_in)
+        return [int(in_host(self.name, "awk", "/^PPid:/ {print $2}", f"/proc/{engine}/status")), engine]
 
     def kill_the_engine(self) -> None:
         (engine,) = pids_named(self.name, "llama-server")
@@ -266,7 +273,7 @@ def test_status_says_a_service_that_does_not_answer_apart_from_one_that_answers_
     assert out.splitlines() == [_PARTLY, "推論引擎沒有在執行。", _NOT_ASKED, _SAVED, services[1], restart]
 
 
-def test_status_reads_the_vllm_internal_key_and_neither_creates_nor_repairs_it(new_host, client_key):
+def test_status_and_verify_ask_the_running_vllm_and_never_create_or_repair_its_internal_key(new_host, client_key):
     host = _Deployment(new_host, client_key, "vllm", "/models/local-transformers")
     path = f"{_APP}/secrets/vllm-backend.key"
 
@@ -292,6 +299,80 @@ def test_status_reads_the_vllm_internal_key_and_neither_creates_nor_repairs_it(n
 
     in_host(host.name, "rm", path)
     assert told("vLLM 的內部金鑰檔不在，無法得知載入的模型。")[-1] == restart
+    assert host.verify() == (
+        ["模型檢查沒有通過：vLLM 的內部金鑰檔不在，無法得知載入的模型。"],
+        ["[ERROR] 模型檢查沒有通過。"],
+    )
+    host.run("restart")
+
+    model, other, config = "/models/local-transformers", "/models/other-transformers", f"{_APP}/config.json"
+    in_host(host.name, "cp", "-r", model, other)
+    kept = in_host(host.name, "cat", config)
+    host.run("switch", "--engine", "vllm", "--model-path", other, "--name", "course", "--context", "4096",
+             "--parallel", "3")
+    in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", config, input=kept)
+    differences = [
+        "名稱：已保存 class-llm；執行中 course",
+        f"模型：已保存 {model}；執行中 {other}",
+        "context：已保存 8192；執行中 4096",
+        "parallel：已保存 2；執行中 3",
+    ]
+    saved = f"已保存的設定：引擎 vllm，名稱 class-llm，模型 {model}，context 8192，parallel 2"
+    assert host.status() == [
+        "和保存的設定不同：執行中的模型或設定不是已保存的。",
+        *differences,
+        saved,
+        f"載入的設定：名稱 course，模型 {other}，context 4096，parallel 3",
+        *host.services(),
+        f"載入已保存的設定：{host.command('restart')}",
+    ]
+    out, err = host.verify()
+    assert out == [f"模型檢查沒有通過：{difference}" for difference in differences], err
+    assert err == ["[ERROR] 模型檢查沒有通過。"]
+    host.run("restart")
+
+    # 回覆檢查：要求不推理的欄位得到 HTTP 400 時，去掉它再送一次，以第二次的回應判斷。
+    def reply_requests(code: int) -> tuple[list[str], list[bool]]:
+        """verify 的 stdout，以及它的回覆檢查送到引擎的請求各帶不帶那個欄位。"""
+        sent = len(host.chats())
+        out, _ = host.verify(code)
+        return out, [chat["reasoning_field"] for chat in host.chats()[sent:] if not chat["stream"]]
+
+    set_behaviour(host.name, "refuse-reasoning-field")
+    assert reply_requests(0) == ([_PASSED], [True, False])
+    clear_behaviour(host.name, "refuse-reasoning-field")
+    # 兩個請求都得到 400：只送這兩個。
+    set_behaviour(host.name, "reply-status", "400")
+    assert reply_requests(1) == (["回覆檢查沒有通過：對話請求得到 HTTP 400。"], [True, False])
+    clear_behaviour(host.name, "reply-status")
+
+    # 只有監管程序結束、引擎仍在監聽：服務照常。
+    (supervisor, engine), (_, gateway) = host.engine_pids(), host.services()
+    send_signal(host.name, supervisor, "KILL")
+    wait_until_gone(host.name, supervisor)
+    assert host.status() == [
+        "正在執行：程序、模型與 Key 的檢查都通過。",
+        saved,
+        f"載入的設定：名稱 class-llm，模型 {model}，context 8192，parallel 2",
+        f"推論引擎：PID {engine}，port 18080",
+        gateway,
+    ]
+
+    # 引擎結束、模型檔的時間改了：status 沒有給 --engine，印出的指令仍帶保存的引擎。
+    send_signal(host.name, engine, "KILL")
+    wait_until_gone(host.name, engine)
+    in_host(host.name, "touch", "-d", "2001-02-03 04:05:06", f"{model}/model.safetensors")
+    switch = command_words(host.machine, client_key, "switch", "--engine", "vllm", "--model-path", model)
+    assert host.status() == [
+        _PARTLY,
+        "推論引擎沒有在執行。",
+        _NOT_ASKED,
+        saved,
+        gateway,
+        "已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。",
+        f"先停止服務：{host.command('stop')}",
+        f"重新載入模型：{command_text(['risu', *switch])}",
+    ]
 
 
 def test_status_says_a_gateway_that_does_not_check_the_key_and_only_says_to_stop_it(new_host, client_key):

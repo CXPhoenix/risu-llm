@@ -171,7 +171,7 @@ def _parser() -> argparse.ArgumentParser:
 
     for name, text in (
         ("status", "顯示服務狀態"),
-        ("verify", "在遠端主機上以 API Key 實際送出一次請求"),
+        ("verify", "在遠端主機上以 API Key 實際送請求，驗證服務"),
         ("restart", "重新啟動服務"),
         ("stop", "停止服務（保留模型、設定與金鑰）"),
         ("key", "顯示 API Key"),

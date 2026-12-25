@@ -62,8 +62,8 @@ risu deploy <host> --engine basalt --repo jesdga/Qwen4-35B-A3B-Basalt --file Qwe
 
 | 指令 | 作用 |
 |---|---|
-| `risu status <host>` | 顯示服務狀態 |
-| `risu verify <host>` | 在遠端主機上用 API Key 實際送一次請求 |
+| `risu status <host>` | 顯示服務狀態；llama.cpp 與 vLLM 會詢問執行中的服務，有問題時說明原因與下一步 |
+| `risu verify <host>` | 在遠端主機上實際送請求驗證；llama.cpp 與 vLLM 檢查程序、模型、Key 與回覆，沒通過時指出是哪一項 |
 | `risu key <host>` | 顯示 API Key（只有這個指令會印出它） |
 | `risu switch <host> --model-path …` | 更換模型或設定，一定要指定模型（換引擎時加 `--engine`） |
 | `risu restart <host>`／`risu stop <host>` | 重新啟動／停止服務（模型、設定與金鑰都保留） |

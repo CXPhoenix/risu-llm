@@ -5,7 +5,7 @@ import time
 import v010
 from probes import (
     ENGINE_PORT, GATEWAY_PORT, assert_line_with_start_time, clear_behaviour, clock, date, events, file_hashes, hold_lock,
-    in_host, install, listening_ports, pids_named, refused, send_signal, set_behaviour,
+    in_host, install, listening_ports, pids_named, refused, refused_unchanged, send_signal, set_behaviour,
 )
 from risu_cli import risu, start_risu, ssh_options
 
@@ -656,13 +656,17 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
         assert code == 0, out + err
         code, key, err = risu("key", *host)
         assert code == 0 and key.strip(), err
-        # restart 記下模型檔現在的大小與修改時間。T-0012 之後改經指令檢查。
+        # restart 記下模型檔現在的大小與修改時間：之後被拒絕的 deploy 不說它和載入時不同，時間再改才說。
+        def model_changed() -> bool:
+            told = refused_unchanged(container, host, "deploy", "--engine", "basalt", "--name", "other")
+            return any("大小或修改時間" in line for line in told)
+
         in_host(container, "touch", "-d", "2001-02-03 04:05:06", "/models/local.basalt")
         code, out, err = risu("restart", *host)
         assert code == 0, out + err
-        size, mtime = in_host(container, "stat", "-L", "-c", "%s %Y", "/models/local.basalt").decode().split()
-        saved = in_host(container, "cat", "/workspace/basalt-llm/risu.env").decode().splitlines()
-        assert f"SIZE={size}" in saved and f"MTIME={mtime}" in saved, saved
+        assert not model_changed()
+        in_host(container, "touch", "-d", "2002-02-03 04:05:06", "/models/local.basalt")
+        assert model_changed()
 
         # 再沒有 grep：無法判斷另一個家族的服務。只回答的指令照樣回答，要啟動服務的停下。
         grep = in_host(container, "sh", "-c", 'command -v grep').decode().strip()

@@ -224,7 +224,7 @@ def test_unreadable_settings_keep_every_operation_but_stop_out(new_host, client_
     in_host(name, "mv", _CLASSIC_SETTINGS, "/root/config.json.unreadable")
     run("deploy", *basalt_model)
 
-    # 紀錄裡的來源。T-0012 之後改經指令檢查。
+    # 紀錄裡的來源。不改經指令檢查：舊紀錄的六行原樣留著，只有紀錄檔看得出來。
     six = in_host(name, "cat", _BASALT_SETTINGS).decode().splitlines()[:6]
     origin = ("SOURCE", "REPO", "FILE", "REVISION", "COMMIT")
 

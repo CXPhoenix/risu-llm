@@ -1,14 +1,13 @@
 """三種 Inference Engine 的首次部署：真的 risu、sshd 與 Caddy，引擎與模型下載站是替身。"""
 
 import json
-import posixpath
 import re
 import shlex
 
 import pytest
 
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, shows_no_key,
+    ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, refused_unchanged, shows_no_key,
 )
 from risu_cli import command_text, command_words, risu, ssh_options
 from stand_ins import models
@@ -21,30 +20,48 @@ def _assert_answer(out: str, *expected: str) -> None:
     assert len(lines) == len(patterns) and all(map(re.fullmatch, patterns, lines)), out
 
 
-def _size_and_time(container: str, path: str) -> list[int]:
-    return [int(value) for value in in_host(container, "stat", "-L", "-c", "%s %Y", path).split()]
+def _assert_saved_facts(machine, client_key, engine: str, repo: str, file: str | None, path: str) -> None:
+    """保存的來源、版本、大小與修改時間和主機上的檔案相符；以被拒絕的 deploy 查看。path 是引擎載入的路徑。"""
+    name, host = machine.container, ssh_options(machine, client_key)
+    source = ["--repo", repo] + (["--file", file] if file else [])
 
+    def told(*options: str) -> list[str]:
+        return refused_unchanged(name, host, "deploy", "--engine", engine, *source, *options)
 
-# T-0012 之後改經指令檢查。
-def _assert_saved_facts(container: str, engine: str, repo: str, file: str | None) -> None:
-    """保存的來源、版本、大小與修改時間和主機上的檔案相符。"""
+    def switch(*options: str) -> str:
+        words = command_words(machine, client_key, "switch", "--engine", engine, *options)
+        return f"執行這個變更：{command_text(['risu', *words])}"
+
+    # 只改名稱：印出的 switch 指向保存的倉庫與檔案，固定在當時的 commit。
+    renamed = [
+        "這次要求的設定和已保存的不同：",
+        "  名稱：已保存 class-llm；這次要求 other",
+        switch(*source, "--revision", models.NEWER, "--name", "other"),
+    ]
+    assert told("--name", "other") == renamed
+    # 要求舊版：列出保存的 revision 是 main。
+    asked = " ".join(source)
+    assert told("--revision", models.OLDER) == [
+        "這次要求的設定和已保存的不同：",
+        f"  模型：已保存 {asked} --revision main；這次要求 {asked} --revision {models.OLDER}",
+        switch(*source, "--revision", models.OLDER),
+    ]
+
+    # 記下的大小與時間是這些檔案的：任一個的時間改了，同樣的指令都說出來。
+    names = ("config.json", "tokenizer.json", "merges.txt", "model.safetensors")
+    for loaded in [f"{path}/{each}" for each in names] if engine == "vllm" else [path]:
+        in_host(name, "touch", "-r", loaded, "/root/loaded-at")
+        in_host(name, "touch", "-d", "2001-02-03 04:05:06", loaded)
+        assert "已保存的模型檔，大小或修改時間和載入時不同。" in told("--name", "other"), loaded
+        in_host(name, "touch", "-r", "/root/loaded-at", loaded)
+    if engine == "vllm":  # 不是模型的檔案沒有記下
+        in_host(name, "touch", "-d", "2001-02-03 04:05:06", f"{path}/README.md", f"{path}/LICENSE.txt")
+    assert told("--name", "other") == renamed
+
     if engine == "basalt":
-        lines = in_host(container, "cat", "/workspace/basalt-llm/risu.env").decode().splitlines()
-        saved = dict(line.split("=", 1) for line in lines)
-        facts = [saved.get(key) for key in ("SOURCE", "REPO", "FILE", "REVISION", "COMMIT")]
-        assert facts == ["huggingface", repo, file, "main", models.NEWER], saved
-        assert saved["LOCATION"] == in_host(container, "realpath", saved["MODEL"]).decode().strip()
-        assert [int(saved["SIZE"]), int(saved["MTIME"])] == _size_and_time(container, saved["MODEL"])
-        return
-    saved = json.loads(in_host(container, "cat", "/workspace/student-llm/config.json"))
-    facts = [saved.get(key) for key in ("model_source", "repo", "file", "revision", "commit")]
-    assert facts == ["huggingface", repo, file, "main", models.NEWER], saved
-    if engine == "vllm":
-        folder, names = saved["path"], ("config.json", "tokenizer.json", "merges.txt", "model.safetensors")
-    else:
-        folder, names = posixpath.dirname(saved["path"]), (file,)
-    files = {name: _size_and_time(container, f"{folder}/{name}") for name in names}
-    assert saved["model_files"] == {"path": saved["path"], "files": files}
+        # 下載的模型記下的位置沒有指令會用到或顯示，只有紀錄看得出來。
+        record = in_host(name, "cat", "/workspace/basalt-llm/risu.env").decode().splitlines()
+        assert f"LOCATION={in_host(name, 'realpath', path).decode().strip()}" in record, record
 
 
 @pytest.mark.parametrize(
@@ -160,7 +177,7 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     loaded = f"{path}/{weights}" if weights else path
     assert in_host(name, "cat", loaded) == models.REPOS[repo][models.NEWER][weights or file]
 
-    _assert_saved_facts(name, engine, repo, file)
+    _assert_saved_facts(machine, client_key, engine, repo, file, path)
 
     assert gateway_status(name, "/v1/models") == "401"
     assert gateway_status(name, "/v1/models", "sk-wrong-key") == "401"
