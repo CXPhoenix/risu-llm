@@ -107,7 +107,7 @@ finally:
 | `worker` | 引擎啟動時多開一個不理會 SIGTERM、環境是空的子程序，程序名稱是 `engine-worker`。引擎啟動前設定 |
 | `log-text` | 只有 `basalt`：記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束。引擎啟動前設定 |
 
-事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流，`max_tokens` 是請求要的 token 數，`reasoning_field` 表示請求有沒有帶 `reasoning_effort`）、`models`（`models-delay` 生效時）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
+事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流，`max_tokens` 是請求要的 token 數，`reasoning_field` 是請求裡 `reasoning_effort` 的值，沒有帶是 null）、`models`（`models-delay` 生效時）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
 
 ```python
 set_behaviour(container, "reply-delay", "60")

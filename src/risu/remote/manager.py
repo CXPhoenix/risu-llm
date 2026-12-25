@@ -988,8 +988,11 @@ def report_services(conf):
 
 
 def report_saved(conf):
-    fact('saved', conf.get('engine', 'llama.cpp'), shown(conf['name']), shown(conf['path']), conf.get('context', ''),
-         conf.get('parallel', ''))
+    # 引擎名稱與數字照原樣送，很短的 Key 才不會蓋掉它們；其他的是 CLI 看不懂的值，會原樣印出，所以遮蔽。
+    engine, context, parallel = (
+        value if re.fullmatch(r'llama\.cpp|vllm|[0-9]*', str(value)) else shown(value)
+        for value in (conf.get('engine', 'llama.cpp'), conf.get('context', ''), conf.get('parallel', '')))
+    fact('saved', engine, shown(conf['name']), shown(conf['path']), context, parallel)
 
 
 def report_gone(conf, found, before, when='saved'):

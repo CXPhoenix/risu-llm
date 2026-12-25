@@ -387,12 +387,16 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         engine = "basalt" if leftover.family == "basalt" else "llama.cpp"
     files = _first(results, deploy.Files)
     intact = files is None or (files.model, files.executable) == ("intact", "intact")
+    key_file = next((clean_value(check.values[0]) for check in checks if check.reason == "key-file" and check.values), None)
 
     def restart(before: str) -> list[str]:
         """保存的模型與執行檔完好時給 restart，否則改給重新載入的步驟。"""
         if intact:
             return [f"{before}：{_command(args, 'restart', engine)}"]
         running = any(isinstance(item, deploy.Service) and item.state != "stopped" for item in results)
+        if key_file:  # switch 會因為 Key 檔被拒絕：這時停止服務就啟動不回來
+            stay = ["恢復之前不要停止服務。"] if running else []
+            return [f"先恢復 API Key 檔：{key_file}", *stay, f"恢復之後再看一次：{_command(args, 'status', engine)}"]
         same_path = files.options[:1] == ("--model-path",)
         return _reload_steps(args, engine, files.model, files.executable, running, [], files.options, same_path)
 
@@ -406,16 +410,21 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         return [f"停止它們：{_command(args, 'stop', engine)}", *other]
     # 模型檢查的原因與它的值。
     model = [(check.reason, *check.values) for check in checks if check.item == "model"]
-    if conclusion == "no-answer" or conclusion == "unknown" and any(said[0] in ("http", "format") for said in model):
+    foreign = any(check.reason == "foreign" for check in checks)
+    first = ["先處理占用 port 的那個程式，再做下面的步驟。"] if foreign else []
+    silent = conclusion == "partly" and not intact and any(check.result == "no-answer" for check in checks)
+    if silent or conclusion == "no-answer" or (
+        conclusion == "unknown" and any(said[0] in ("http", "format") for said in model)
+    ):
         lasting = restart("一直這樣時重新啟動")
+        if key_file and not intact:
+            return [*first, *lasting]
         if not intact:
             lasting = ["一直這樣時，才照下面的步驟做：", *lasting]
-        return [f"稍後再看一次：{_command(args, 'status', engine)}", *lasting]
+        return [*first, f"稍後再看一次：{_command(args, 'status', engine)}", *lasting]
     if conclusion == "unknown" and {("internal-key", "missing"), ("internal-key", "refused")} & set(model):
         return restart("重新啟動")
     if conclusion == "partly":
-        foreign = any(check.reason == "foreign" for check in checks)
-        first = ["先處理占用 port 的那個程式，再做下面的步驟。"] if foreign else []
         return [*first, *restart("重新啟動")]
     if conclusion == "key-failed":
         return restart("重新啟動")
@@ -429,17 +438,19 @@ def _print_status(args: argparse.Namespace, stream: _Stream, status: int) -> int
     if stream.refused:
         return EXIT_FAILED
     results = stream.results
+    checks = [item for item in results if isinstance(item, deploy.Check)]
     saved, loaded = _first(results, deploy.Saved), _first(results, deploy.Loaded)
     failed = status != 0 and not stream.busy
     if stream.busy:
         conclusion = "busy"  # 這一行在收到時已經印出
     elif failed:
-        if saved is None:
+        if saved is None and not checks:
             return EXIT_FAILED
-        checked = any(isinstance(item, deploy.Check) and item.item == "process" for item in results)
-        conclusion = "incomplete" if checked else "no-processes"
+        conclusion = "incomplete" if any(check.item == "process" for check in checks) else "no-processes"
     elif (conclusion := deploy.conclude(results)) is None:
-        return EXIT_OK
+        if not checks:
+            return EXIT_OK
+        conclusion = "incomplete"  # 有檢查結果，卻看不懂保存的設定
     lines = []
     if conclusion == "leftover":
         lines.append(_CONCLUSIONS[conclusion].format(_FAMILIES[_first(results, deploy.Leftover).family]))
@@ -447,8 +458,8 @@ def _print_status(args: argparse.Namespace, stream: _Stream, status: int) -> int
         lines.append(_CONCLUSIONS[conclusion])
     services = [item for item in results if isinstance(item, deploy.Service)]
     listening = any(service.name == "gateway" and service.state == "listening" for service in services)
-    for check in results:
-        if not isinstance(check, deploy.Check) or check.result == "pass":
+    for check in checks:
+        if check.result == "pass":
             continue
         # 「已停止」已經說了；Gateway 沒有在監聽時，沒有檢查它的 Key 檢查不必說。
         if check.reason == "stopped" and conclusion == "stopped":
@@ -476,7 +487,7 @@ def _print_status(args: argparse.Namespace, stream: _Stream, status: int) -> int
     lines += _next_steps(args, results, conclusion)
     for line in lines:
         print(line)
-    return EXIT_FAILED if failed or conclusion in ("no-processes", "unknown") else EXIT_OK
+    return EXIT_FAILED if failed or conclusion in ("no-processes", "incomplete", "unknown") else EXIT_OK
 
 
 def _report_fact(args: argparse.Namespace, fact: deploy.Fact, results: list[deploy.Result] | None = None) -> None:

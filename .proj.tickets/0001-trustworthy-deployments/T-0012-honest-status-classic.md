@@ -311,6 +311,7 @@ as before.
 - After a failed operation that had not stopped the engine, RISU says that the services are as before, also in the rare case that the
   engine ended by itself in the meantime and was started again.
 - An answer of the engine without any name, or of vLLM without a path, cannot be read; the other settings are then not compared.
+- If the context or parallel of the running engine cannot be read, `verify` neither compares it nor says so; `status` says so.
 - `deploy` with equal settings stops an engine that is too busy to answer and loads it again, until T-0016.
 
 ### 2026-12-26 — after the corrections
@@ -323,3 +324,18 @@ as before.
   does not check keys, another engine than the saved one, a Gateway that does not answer. The commands that `status` printed were run
   as printed and did what they say; `status` changed nothing on the host; no output contained a key; the key of v0.1.0 was kept. A real
   Remote Host with real engines was not used.
+
+### 2026-12-26 — review committee, round 1
+
+Three reviewers on 423aaf2: two agree, one agrees after changes. The master checked the points and decided them under the user's advance
+acceptance of 2026-12-24. Corrected, each with its test first:
+
+- With a key file that cannot be used and saved files that are not intact, `status` asks for the key file to be restored and then for
+  another `status`. It no longer names `risu stop` and `risu switch`, because that `switch` is refused. An open Gateway still comes first.
+- Partly running, with a check that got no answer and saved files that are not intact: another `status` comes first, as for "no answer".
+- Results of checks without readable saved settings: "the checks were not finished", exit 1, with the reasons that are known and, for an
+  open Gateway, `risu stop`. A value of the saved settings that RISU does not know is hidden like any other value from outside.
+- The stand-in records the value of `reasoning_effort`, and the test compares it with `none`.
+
+Not changed: the version of Python (3.14 or later is required), a conversation with a wrong key that happens to be answered with 503, and
+a reasoning text that is blank.

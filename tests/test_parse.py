@@ -739,6 +739,18 @@ def test_status_says_when_to_look_again_and_when_the_model_cannot_be_told(capsys
         assert status(_INTACT, *lines) == (1, said(untold, [reason], again, restart), ""), check
         assert status(_CHANGED, *lines) == (1, said(untold, [reason], again, *later), ""), check
 
+    # 部分執行，又有沒有回應的檢查：檔案不完好時一樣先再看一次，不急著停止服務；完好時照舊。
+    partly = "部分執行：推論引擎與 Gateway 沒有都正常執行。"
+    lines = (
+        "service\tgateway\tstopped\t18081\t", "check\tsaved\tprocess\tfail\tstopped\tgateway",
+        "check\tsaved\tmodel\tno-answer\ttimeout", _KEY_NOT_ASKED,
+    )
+    reasons = ["Gateway 沒有在執行。", "推論引擎沒有回答模型的查詢。"]
+    for files, steps in ((_CHANGED, [again, *later]), (_INTACT, ["重新啟動：risu restart gpu --engine llama.cpp"])):
+        assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, files, _ENGINE_UP, *lines) == (
+            0, _text(partly, *reasons, _SAVED_LINE, _ENGINE_LINE, *steps), ""
+        ), files
+
     # vLLM 的內部金鑰：檔案不在或被拒絕時重新啟動；格式不能用時不給，restart 會拒絕它。
     for value, reason, restarts in (
         ("missing", "vLLM 的內部金鑰檔不在，無法得知載入的模型。", True),
@@ -780,7 +792,27 @@ def test_status_reports_a_failed_key_check_and_always_an_open_gateway(capsys):
     key_file = [
         _PROCESS_OK, "check\tsaved\tmodel\tunknown\tkey-file", "check\tsaved\tkey\tfail\tkey-file\t/w/api-key.txt",
     ]
-    assert status(*key_file) == (0, said(failed, unusable, *_RELOAD_LINES), "")
+    # Key 檔不能用，保存的檔案又不完好：switch 會因為 Key 檔被拒絕，所以先恢復它，不停止還在提供服務的引擎。
+    restore = [
+        "先恢復 API Key 檔：/w/api-key.txt", "恢復之前不要停止服務。",
+        "恢復之後再看一次：risu status gpu --engine llama.cpp",
+    ]
+    assert status(*key_file) == (0, said(failed, unusable, *restore), "")
+    assert status(_PROCESS_OK, _MODEL_OK, key_file[2]) == (0, said(failed, unusable[1:], *restore), "")
+    unconfirmed = "check\tsaved\tkey\tno-answer\tunconfirmed"
+    unconfirmed_line = "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。"
+    assert status(*key_file, unconfirmed) == (
+        0, said("沒有回應：服務可能正忙，或還在載入模型。", [*unusable, unconfirmed_line], *restore), ""
+    )
+    # 沒有服務在執行時不說不要停止；檔案完好時照舊給 restart，它拒絕時不停止服務。
+    assert _script_ends(
+        capsys, "status gpu", 0, _HOST_SAVED, _CHANGED, "check\tsaved\tprocess\tfail\tstopped\tengine", *key_file[1:]
+    ) == (0, _text(
+        "部分執行：推論引擎與 Gateway 沒有都正常執行。", "推論引擎沒有在執行。", *unusable, _SAVED_LINE, restore[0], restore[2]
+    ), "")
+    assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *key_file) == (
+        0, _text(failed, *unusable, _SAVED_LINE, "重新啟動：risu restart gpu --engine llama.cpp"), ""
+    )
 
     # Gateway 沒有檢查 API Key 時，不論結論是什麼，都說出來並只給停止指令。
     opened = "check\tsaved\tkey\topen\tmodels\tnone\t200"
@@ -860,8 +892,20 @@ def test_status_reports_leftover_services_an_operation_in_progress_and_a_script_
         1, _text("無法判斷狀態：檢查沒有做完。", open_line, _SAVED_LINE, _GATEWAY_LINE, stop), ""
     )
     assert status(1, _ENGINE_UP) == (1, "", "")
-    # 沒有回報保存的設定（Basalt 的腳本）：不加任何東西。
+    # 沒有回報保存的設定，也沒有檢查結果（Basalt 的腳本）：不加任何東西。
     assert status(0, _ENGINE_UP) == (0, "", "")
+    # 有檢查結果，卻看不懂保存的設定：檢查沒有做完；仍說出原因，也不漏掉沒有檢查 Key 的 Gateway。
+    unread = "saved\tllama.cpp\tclass-llm\t/m/a.gguf\t8192\tNone"
+    incomplete = "無法判斷狀態：檢查沒有做完。"
+    checks = [_PROCESS_OK, "check\tsaved\tmodel\tfail\tparallel\tNone\t2"]
+    for code in (0, 1):
+        assert status(code, unread, _INTACT, _GATEWAY_UP, *checks, _KEY_OK) == (
+            1, _text(f"RISU-FACT\t{unread}", incomplete, "parallel：已保存 None；執行中 2", _GATEWAY_LINE), ""
+        )
+        assert status(code, unread, _INTACT, _GATEWAY_UP, *checks, opened) == (1, _text(
+            f"RISU-FACT\t{unread}", incomplete, "parallel：已保存 None；執行中 2", open_line, _GATEWAY_LINE,
+            "先停止服務：risu stop gpu",
+        ), "")
 
 
 def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsys):

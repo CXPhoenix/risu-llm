@@ -405,18 +405,18 @@ def test_status_and_verify_ask_the_running_vllm_and_never_create_or_repair_its_i
     assert host.status()[0] == "正在執行：程序、模型與 Key 的檢查都通過。"
 
     # 回覆檢查：要求不推理的欄位得到 HTTP 400 時，去掉它再送一次，以第二次的回應判斷。
-    def reply_requests(code: int) -> tuple[list[str], list[bool]]:
-        """verify 的 stdout，以及它的回覆檢查送到引擎的請求各帶不帶那個欄位。"""
+    def reply_requests(code: int) -> tuple[list[str], list[str | None]]:
+        """verify 的 stdout，以及它的回覆檢查送到引擎的請求裡那個欄位的值；沒有帶是 None。"""
         sent = len(host.chats())
         out, _ = host.verify(code)
         return out, [chat["reasoning_field"] for chat in host.chats()[sent:] if not chat["stream"]]
 
     set_behaviour(host.name, "refuse-reasoning-field")
-    assert reply_requests(0) == ([_PASSED], [True, False])
+    assert reply_requests(0) == ([_PASSED], ["none", None])
     clear_behaviour(host.name, "refuse-reasoning-field")
     # 兩個請求都得到 400：只送這兩個。
     set_behaviour(host.name, "reply-status", "400")
-    assert reply_requests(1) == (["回覆檢查沒有通過：對話請求得到 HTTP 400。"], [True, False])
+    assert reply_requests(1) == (["回覆檢查沒有通過：對話請求得到 HTTP 400。"], ["none", None])
     clear_behaviour(host.name, "reply-status")
 
     # 只有監管程序結束、引擎仍在監聽：服務照常。
@@ -634,6 +634,11 @@ def test_status_says_which_part_of_the_key_check_failed(new_host, client_key):
         f"載入的設定：名稱 [REDACTED]-llm，模型 {_WEIGHTS}，context 8192，parallel 2",
     ):
         assert line in told, told
+    # 看不懂的保存設定會原樣印出那一行：裡面的值也遮蔽。
+    in_host(host.name, "sed", "-i", 's/"parallel": 2/"parallel": "class"/', config)
+    told = host.status(1)
+    assert f"RISU-FACT\tsaved\tllama.cpp\t[REDACTED]-x\t{_WEIGHTS}\t8192\t[REDACTED]" in told, told
+    assert "無法判斷狀態：檢查沒有做完。" in told and "parallel：已保存 [REDACTED]；執行中 2" in told, told
     in_host(host.name, "sh", "-c", 'cat > "$1"', "sh", config, input=kept)
     in_host(host.name, "cp", _WEIGHTS, other)
     code, out, err = risu("deploy", *host.host, "--model-path", other, "--name", "class-y")

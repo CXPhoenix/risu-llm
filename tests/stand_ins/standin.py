@@ -122,7 +122,7 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             if self.path != "/v1/chat/completions":
                 return self.reply(404, {})
             asked = json.loads(body)
-            stream, reasoning_field = bool(asked.get("stream")), "reasoning_effort" in asked
+            stream, reasoning_field = bool(asked.get("stream")), asked.get("reasoning_effort")
             record(engine, "chat", stream=stream, max_tokens=asked.get("max_tokens"), reasoning_field=reasoning_field)
             if self.redirected("stream-redirect" if stream else "chat-redirect"):
                 return
