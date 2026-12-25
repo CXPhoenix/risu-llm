@@ -291,6 +291,9 @@ def test_the_token_reaches_only_the_download_step(
         assert _seen(execs, *step), step
     for service in services:
         assert _seen(running, *service), service
+    # 模型檔由轉址後的另一個 port 送出：它收不到 token。
+    served = [e for e in events(name, "hub") if e["event"] == "content"]
+    assert served and not any(e["authorization"] for e in served), served
     assert not _arguments_holding(processes, tokens)
     assert not [output for output in outputs if any(token in output for token in tokens)]
     assert not files_holding(name, tokens)

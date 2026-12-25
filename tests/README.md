@@ -148,15 +148,22 @@ if behaviour("health-error") is not None and self.path == "/health":
 point_main(machine.container, models.OLDER)
 ```
 
-目前不支援 Range 請求。私人倉庫、拒絕訊息與慢速下載由行為檔開啟，和引擎替身的行為檔放在同一個資料夾：
+查詢帶 `blobs` 時附每個檔案的大小，模型檔（`.gguf`、`.basalt`、`.safetensors`、`.bin`）另附 `lfs` 的 SHA-256。模型檔的 GET 和真的下載站一樣回 302，由第二個 port（8098，網址帶假的簽章）送內容；HEAD 與其他檔案仍由 8099 直接回應。兩邊都支援 `Range: bytes=N-`（206，起點超過檔案回 416）。
+
+私人倉庫、拒絕與中斷的傳輸由行為檔開啟，和引擎替身的行為檔放在同一個資料夾：
 
 | 名稱 | 效果 |
 |---|---|
 | `private` | 內容是必須帶的 token 的 SHA-256；沒帶或不符的請求回 401（JSON 的 `error` 與 `X-Error-Message` 標頭） |
 | `repeat-token` | 拒絕時的錯誤訊息帶上收到的 token；接受的回應附上帶著它的警告標頭 `X-HF-Warning: token; Received token: …`，`huggingface_hub` 會把它印出來 |
 | `download-delay` | 內容是秒數；取檔案內容（GET）的請求記下事件後才延遲回覆。要小於 `huggingface_hub` 的 10 秒逾時 |
+| `refuse-look-up` | 內容是 HTTP status；查詢與列檔以它回覆 |
+| `refuse-files` | 內容是 HTTP status；第二個 port 以它回覆（只有模型檔的 GET） |
+| `stated-size` | 內容是數字：查詢宣稱模型檔是這麼大（檔案本身不變）；`none`：查詢不給模型檔的大小與 `lfs` |
+| `hold-transfer` | 內容是 byte 數；第二個 port 送出這麼多後記下 `held`，行為檔移除後送完。停得比下載端的逾時久時，用 `HF_HUB_DOWNLOAD_TIMEOUT` 加長它 |
+| `reset-transfer` | 內容是 byte 數；第二個 port 送出這麼多後以 RST 斷線。只做一次，替身會移除行為檔 |
 
-行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，不記 token。第一個請求之前沒有這個檔。llama.cpp 與 vLLM 先 `look-up` 再取 `file`；Basalt 下載單一檔案，只有 `file`。
+行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，`file` 另附檔名與 `start`（Range 的起點，沒有帶是 null）；第二個 port 的 `content` 附檔名、`start` 與 `authorization`（有沒有帶 `Authorization`），另有 `held`。都不記 token。第一個請求之前沒有這個檔。llama.cpp 與 vLLM 先 `look-up` 再取 `file`；Basalt 下載單一檔案，只有 `file`；模型檔的 GET 之後都有 `content`。
 
 ## exec 紀錄與快照
 

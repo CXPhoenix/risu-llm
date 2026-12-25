@@ -27,6 +27,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 HUB_TOKEN = os.environ.pop('HF_TOKEN', '').replace('\r', '').replace('\n', '').strip()
 
 # 以下是 RISU 組在同一段文字裡的模組，Remote Host 上沒有它們的檔案。
+import hub_download
 import limits
 import processes  # processes.sh 的文字
 import supervise_vllm
@@ -1075,8 +1076,9 @@ def verify(conf, rows, when='saved', revoked=None):
     say('Chat Completion 最終文字回覆驗證通過。')
 
 
-def download(conf):
-    from huggingface_hub import HfApi, hf_hub_download
+def download(conf, recheck=False):
+    # 要在裝 filter 之前匯入：函式庫的 log handler 匯入後才存在。
+    from huggingface_hub import HfApi, snapshot_download
 
     # 函式庫把下載站的警告直接印到 stderr，不經過最後的錯誤處理，所以在這裡遮掉 token。
     def hide_token(record):
@@ -1087,13 +1089,12 @@ def download(conf):
     token = HUB_TOKEN or None
     if re.search(r'[\s\x00-\x1f\x7f-\x9f]', HUB_TOKEN):
         raise ValueError('Hugging Face token 含有空白或控制字元，請重新設定。')
-    commit = HfApi(token=token).model_info(conf['repo'], revision=conf['revision']).sha
-    conf['commit'] = commit
-    revision_id = hashlib.sha256(commit.encode()).hexdigest()[:12]
-    directory = MODELS / conf['repo'].replace('/', '--') / revision_id
-    directory.mkdir(parents=True, exist_ok=True)
     if conf.get('engine') == 'vllm':
-        from huggingface_hub import snapshot_download
+        commit = HfApi(token=token).model_info(conf['repo'], revision=conf['revision']).sha
+        conf['commit'] = commit
+        revision_id = hashlib.sha256(commit.encode()).hexdigest()[:12]
+        directory = MODELS / conf['repo'].replace('/', '--') / revision_id
+        directory.mkdir(parents=True, exist_ok=True)
         directory = directory / 'transformers'
         say(f"下載／檢查 Transformers 模型：{conf['repo']} @ {commit}")
         snapshot_download(repo_id=conf['repo'], revision=commit, local_dir=directory, token=token,
@@ -1101,10 +1102,9 @@ def download(conf):
         conf['path'] = str(transformers_directory(directory))
         return
     say(f"下載／檢查：{conf['repo']} / {conf['file']}")
-    path = Path(hf_hub_download(repo_id=conf['repo'], filename=conf['file'],
-                               revision=commit, local_dir=directory, token=token))
+    commit, path = hub_download.fetch(MODELS, conf['repo'], conf['revision'], token, say, conf['file'], recheck)
     check_gguf_header(path)
-    conf['path'] = str(path)
+    conf['commit'], conf['path'] = commit, str(path)
 
 
 def check_gguf_header(path):
@@ -1951,7 +1951,8 @@ def main(action, value=None):
         target['path'] = existing_model_path(target[field], engine, source)
         say(f"使用伺服器上已有的模型：{target['path']}")
     elif action != 'restart':
-        download(target)
+        # 同一個倉庫而保存的模型和載入時不同：大小相符的檔案也比對內容。在 download 之前判斷。
+        download(target, recheck=bool(old) and target['repo'] == old.get('repo') and model_state(old) != 'intact')
         # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
         requested = (target['repo'], target.get('file'), target['revision'])
         if old and requested == (old.get('repo'), old.get('file'), old.get('commit')):

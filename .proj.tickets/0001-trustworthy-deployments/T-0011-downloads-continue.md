@@ -247,3 +247,13 @@ for the next 400 MB; four connections together about 12 MB/s. Large files stay o
 
 **Known limits, added.** Faster lines and the transfer of the library (Xet) were not compared. A download may fill the disk to its last byte;
 there is no reserve.
+
+### 2026-12-26 — comparison approved
+
+Decided by the master under the user's advance acceptance of 2026-12-24. The user has been told the result and can overrule it.
+
+- Adjustment 1 is accepted: `recheck` belongs to this ticket, T-0018 and T-0019 only call it. If the comparison or the download fails, the old
+  file, the saved settings and the running services stay as they were.
+- Adjustments 2 to 7, the dropped row 16, the new rows 18 and 19 and the three parts are accepted.
+- The user has not agreed to a download from the real hub. Without that, the supplementary evidence is the measurement of 2026-12-24, and the
+  ticket says what it does not show.

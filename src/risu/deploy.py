@@ -48,7 +48,7 @@ _PROCESSES = "processes.sh"
 _SETTINGS = "settings.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
-_MODULES = ("limits", "nginx_audit", "supervise_vllm")
+_MODULES = ("hub_download", "limits", "nginx_audit", "supervise_vllm")
 
 
 def runnable_script(name: str) -> str:
