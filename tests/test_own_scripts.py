@@ -108,9 +108,9 @@ def write(path, text):
     with open(path, "w") as file:
         file.write(text)
 
-def stand_in(name, family):
+def stand_in(name, family, program="/bin/sleep"):
     quiet = subprocess.DEVNULL
-    return subprocess.Popen([name, "600"], executable="/bin/sleep", start_new_session=True,
+    return subprocess.Popen([name, "600"], executable=program, start_new_session=True,
                             stdin=quiet, stdout=quiet, stderr=quiet, env={**os.environ, "RISU_SERVICE": family}).pid
 
 def start_time(pid):
@@ -141,8 +141,11 @@ write(f"{basalt}/risu.env", "BASALT_HOME=/opt/basalt\nMODEL=/models/local.basalt
       "NAME=class-llm\nCTX=8192\nPORT=18091\nPRIVATE=18090\n")
 
 pids = {"llama.cpp": {}, "basalt": {}}
-for kind, name in (("llama", "llama-server"), ("caddy", "caddy-2.11.9")):
-    pid = pids["llama.cpp"][kind] = stand_in(name, "classic")
+# 程序名稱要是 Caddy 的：以它分辨引擎與 Gateway。
+os.symlink("/bin/sleep", f"{classic}/bin/caddy-2.11.9")
+for kind, name, program in (("llama", "llama-server", "/bin/sleep"),
+                            ("caddy", "caddy-2.11.9", f"{classic}/bin/caddy-2.11.9")):
+    pid = pids["llama.cpp"][kind] = stand_in(name, "classic", program)
     write(f"{classic}/run/{kind}.json",
           json.dumps({"pid": pid, "identity": {"start": start_time(pid), "cmd": [name, "600"]}}, indent=2) + "\n")
 for kind, name in (("basalt", "basalt"), ("caddy", "caddy")):
@@ -181,8 +184,15 @@ def test_status_and_stop_work_without_free_disk_space(request, one_host, client_
     for engine, services in pids.items():
         code, out, err = risu("status", *host, "--engine", engine)
         assert code == 0, out + err
-        for kind, pid in services.items():
-            assert f"{kind}: running PID {pid}" in out + err, out + err
+        lines = out.splitlines()
+        if engine == "basalt":
+            for kind, pid in services.items():
+                assert f"{kind}: running PID {pid}" in lines, out + err
+        else:
+            # 替身不監聽：有程序的兩個服務各說出 PID。
+            assert lines[0] == "部分執行：推論引擎與 Gateway 沒有都正常執行。", out + err
+            assert f"推論引擎：PID {services['llama']}，port 18080" in lines, out + err
+            assert f"Gateway：PID {services['caddy']}，port 18081" in lines, out + err
 
     for engine, services in pids.items():
         if engine == "basalt":

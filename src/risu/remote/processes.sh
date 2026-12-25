@@ -191,6 +191,15 @@ port_free() {
   return 1
 }
 
+# say_unheard <port>：listener 以 2 結束之後說出原因。
+say_unheard() {
+  if [[ -n $HOLDER ]]; then
+    echo "讀不到程序 $HOLDER 的狀態，無法判斷是誰占用 port $1。" >&2
+  else
+    echo "讀不到監聽中的 port（需要 find 與 awk），無法判斷 port $1 是否被占用。" >&2
+  fi
+}
+
 # check_ports <家族> <port>…：都沒有被別人占用時回傳 0。第一個被占用的在 stdout 印一行事實並回傳 1；
 # 事實的值是 port、PID、程式名稱，以及這個家族自己的 Gateway 仍在執行時的 gateway。無法判斷時說明並回傳 2。
 check_ports() {
@@ -198,14 +207,7 @@ check_ports() {
   [[ $family != basalt ]] || app=/workspace/basalt-llm
   shift
   for port; do
-    if ! listener "$family" "$port"; then
-      if [[ -n $HOLDER ]]; then
-        echo "讀不到程序 $HOLDER 的狀態，無法判斷是誰占用 port $port。" >&2
-      else
-        echo "讀不到監聽中的 port（需要 find 與 awk），無法判斷 port $port 是否被占用。" >&2
-      fi
-      return 2
-    fi
+    listener "$family" "$port" || { say_unheard "$port"; return 2; }
     [[ $LISTENER == foreign ]] || continue
     for record in "$app"/run/caddy.pid "$app"/run/caddy.json "$app"/run/nginx.json; do
       ! recorded_service "$family" "$record" || gateway=gateway
@@ -416,4 +418,34 @@ earlier_state() {
   running_members engine
   (( ! ${#alive[@]} )) || up+=x
   case $up in xx) echo running ;; x) echo partly ;; *) echo stopped ;; esac
+}
+
+# service_states <家族> <引擎的 port> <Gateway 的 port>：ENGINE_STATE、GATEWAY_STATE 是 listening、silent（有程序但沒有自己的監聽）
+# 或 stopped；ENGINE_PIDS、GATEWAY_PIDS 是仍在執行的服務程序（含監管程序與子程序）；FOREIGN 的每一項是占住 port 的別的程式：
+# port、PID（可能是空的）、程式名稱，以 tab 分隔。不印到 stdout。2 是無法判斷，原因寫到 stderr。
+service_states() {
+  local family=$1 pid port
+  local -a MEMBERS=() UNKNOWN=() alive=() PARENTS=()
+  list_services "$family"
+  for pid in "${!UNKNOWN[@]}"; do
+    (( pid )) || { say_no_grep "${UNKNOWN[0]}"; return 2; }
+    # 之後已經結束的不算。
+    process_start "$pid" || (( $? != 1 )) || continue
+    say_unreadable "$pid"
+    return 2
+  done
+  running_members engine
+  ENGINE_PIDS=("${!alive[@]}")
+  running_members gateway
+  GATEWAY_PIDS=("${!alive[@]}")
+  ENGINE_STATE=silent GATEWAY_STATE=silent FOREIGN=()
+  (( ${#ENGINE_PIDS[@]} )) || ENGINE_STATE=stopped
+  (( ${#GATEWAY_PIDS[@]} )) || GATEWAY_STATE=stopped
+  for port in "$2" "$3"; do
+    listener "$family" "$port" || { say_unheard "$port"; return 2; }
+    case $LISTENER in
+      foreign) FOREIGN+=("$port"$'\t'"$HOLDER"$'\t'"$PROGRAM") ;;
+      own) if [[ $port == "$2" ]]; then ENGINE_STATE=listening; else GATEWAY_STATE=listening; fi ;;
+    esac
+  done
 }
