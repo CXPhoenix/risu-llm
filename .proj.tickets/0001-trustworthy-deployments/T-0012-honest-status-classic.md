@@ -218,29 +218,29 @@ the path that an engine reports is shown and never part of a command; keys and t
 
 ### 2026-12-25 — stage 5, coverage report table
 
-Commit 0251832, clean tree, Linux: `uv run pytest -n 4 --cov=risu --cov-report=term-missing` with the 19 test files that this ticket
-affects: 276 passed, exit 0. Windows, one process, each file once after the last change that concerns it: exit 0. The full run is the
+Brought up to date after the corrections of the review. Commit 92959b4, clean tree, Linux: `uv run pytest -n 4 --cov=risu --cov-report=term-missing` with the 19 test files that this ticket
+affects: 276 passed, exit 0. Windows, a109b46, the same 19 files, each once: exit 0; after it only a comment of a script changed. The full run is the
 final gate. Left out until then: `test_transport.py`, `test_exec_record.py`, `test_coverage.py`, `test_remote_script.py`. The rows are
 those of the test plan table. In the third column, HS is `test_honest_status.py`.
 
 | # | Seam | Tests | Measured coverage | Acceptance criterion | Uncovered, and why |
 |---|---|---|---|---|---|
-| 1 | the function that derives the conclusion; the CLI after the script has ended | the 8 new tests of `test_parse.py` | `deploy.py` 98 %, `cli.py` 98 % | AC-34, AC-35, AC-37 | An empty model path or name from the engine counts as the same model |
+| 1 | the function that derives the conclusion; the CLI after the script has ended | the new tests of `test_parse.py` | `deploy.py` 98 %, `cli.py` 98 % | AC-34, AC-35, AC-37 | A name that is not a text, and the same for the path of vLLM: same code as the path of llama.cpp, tested in row 4 |
 | 2 | CLI | `test_deployment.py`, 3 Inference Engines | remote scripts have no number | AC-34, AC-35, AC-37 | — |
 | 3 | CLI, A | HS `…names_every_setting…` | as above | AC-34, AC-35, AC-37 | Another path with the same API name alone |
-| 4 | CLI, A | HS `…does_not_answer…` | as above | AC-34 to AC-37, D2 | `verify` in these four states; 502 and 504 of the Gateway; an error of `/props` |
+| 4 | CLI, A | HS `…does_not_answer…` | as above | AC-34 to AC-37, D2 | `verify` with HTTP 500 and an unreadable answer; 504 of the Gateway: same condition as 502 and 503 |
 | 5 | CLI, A | HS `…does_not_answer…` | as above | AC-37 | — |
 | 6 | CLI, A | HS `…partly_running…` | as above | AC-34, AC-35, AC-37, AC-59 | — |
 | 7 | CLI, B | HS `…does_not_check_the_key…` | as above | AC-35, AC-37 | — |
-| 8 | CLI, B | HS `…which_part_of_the_key_check…` | as above | AC-34, AC-37 | An engine that refuses a wrong key with 403 |
+| 8 | CLI, B | HS `…which_part_of_the_key_check…` | as above | AC-34, AC-37 | An engine that refuses a wrong key with 403. The key check when the engine disappears in the middle of it |
 | 9 | CLI, B | HS `…unusable_key_file…` | as above | AC-34, AC-35, AC-37 | A missing and an empty key file: same function, tested in `test_key.py` for other contents |
-| 10 | CLI, C | HS `…running_vllm…` | as above | AC-34 to AC-37 | A saved engine of the other kind |
-| 11 | CLI | `test_a_record_that_points_at_another_process_never_reaches_it` | as above | AC-35, AC-47 | A foreign process on the Gateway's port: only the sentence is tested |
+| 10 | CLI, C | HS `…running_vllm…` | as above | AC-34 to AC-37 | — |
+| 11 | CLI | `test_a_record_that_points_at_another_process_never_reaches_it` | as above | AC-35, AC-47 | — |
 | 12 | CLI | `test_stop_ends_services_that_no_settings_and_no_records_name` | as above | AC-34, AC-35 | The printed command is compared, the one that runs has no `--engine` |
-| 13 | CLI | `test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome` and the older tests of a running operation | as above | AC-34, AC-36 | **Less than the approved plan:** an operation of the other family; files are compared for Basalt only |
-| 14 | CLI | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 Inference Engines | as above | the last criterion | `status` is asserted by its exit status; `verify` proves the health |
+| 13 | CLI | `test_llama_cpp_stop_is_not_held_back_and_an_ended_restart_has_no_outcome` and the older tests of a running operation | as above | AC-34, AC-36 | — |
+| 14 | CLI | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, 3 Inference Engines | as above | the last criterion | The conclusion of `status` for Basalt: T-0013 |
 | 15 | the action `limits` | `test_limits.py` | as above | "No answer" | — |
-| 16 | CLI | `test_a_listener_replaced_during_a_vllm_verify_receives_nothing`, `test_shortened_reply_limit_and_grace_periods_are_obeyed` | as above | AC-37, AC-47 | A wrong limit of the reply check would not be seen |
+| 16 | CLI | `test_a_listener_replaced_during_a_vllm_verify_receives_nothing`, `test_shortened_reply_limit_and_grace_periods_are_obeyed` | as above | AC-37, AC-47 | A time-out of 60 seconds in the check of who listens |
 | 17 | CLI | `test_status_and_stop_work_without_free_disk_space` | as above | AC-34 | — |
 
 Missed lines: `cli.py` 108-109, 218, 226, 619, 785, 802, 810; `deploy.py` 88, 134, 138, 144, 153, 206, 611; `transport.py` 107, 116,
@@ -312,3 +312,14 @@ as before.
   engine ended by itself in the meantime and was started again.
 - An answer of the engine without any name, or of vLLM without a path, cannot be read; the other settings are then not compared.
 - `deploy` with equal settings stops an engine that is too busy to answer and loads it again, until T-0016.
+
+### 2026-12-26 — after the corrections
+
+- **Second review**, one fresh read-only context, b66d701 to a109b46 and the documents: nothing high or medium, 11 low. Sentences that
+  said more than the code does are corrected; the rest stays as it is or is a known limit above.
+- **End to end**, the command line program, installed from the wheel of 92959b4 in an environment of its own, on Windows, against
+  throw-away containers with sshd and stand-ins for the Inference Engines: `deploy`, `status`, `verify`, `switch`, `restart` and `stop`
+  with llama.cpp, with vLLM, and on a Deployment that v0.1.0 had made. Seen: an ended engine, another key in the key file, a Gateway that
+  does not check keys, another engine than the saved one, a Gateway that does not answer. The commands that `status` printed were run
+  as printed and did what they say; `status` changed nothing on the host; no output contained a key; the key of v0.1.0 was kept. A real
+  Remote Host with real engines was not used.
