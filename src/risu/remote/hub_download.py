@@ -18,8 +18,8 @@ from pathlib import Path, PurePosixPath
 
 # 磁碟滿或超過配額：再試也寫不進去。
 _FULL = (errno.ENOSPC, errno.EDQUOT)
-# 磁碟滿而停下時讓出的空間。
-_SPARE = 8 * 1024 * 1024
+# 磁碟滿而停下時讓出的空間：restart 會重新解壓 Caddy（約 51 MB），還要寫操作紀錄。
+_SPARE = 64 * 1024 * 1024
 # 下載整個倉庫時不要的檔案：vLLM 只用 Transformers 格式。
 _IGNORED = ['*.gguf', '*.bin', '*.pt', '*.pth', '*.onnx', '*.h5', '*.msgpack']
 
@@ -172,7 +172,7 @@ def _download(http_get, url, headers, part, item, root, say):
     except Exception as exc:
         full = getattr(exc, 'errno', None) in _FULL
         if full:
-            # 磁碟滿時連操作紀錄都寫不下，服務沒辦法 restart：讓出一點空間。
+            # 讓出空間：清出磁碟之前也能 restart。
             with suppress(OSError):
                 if resumable:
                     os.truncate(part, max(part.stat().st_size - _SPARE, 0))

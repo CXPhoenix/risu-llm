@@ -63,8 +63,10 @@ _DOWNLOADER = (
 )
 
 
-def _publish(container: str, commit: str, repo: str = _REPO, file: str = "model.gguf") -> str:
-    return in_host(container, "python3", "-c", _PUBLISH, repo, commit, str(_SIZE), file).decode().strip()
+def _publish(
+    container: str, commit: str, repo: str = _REPO, file: str = "model.gguf", size: int = _SIZE
+) -> str:
+    return in_host(container, "python3", "-c", _PUBLISH, repo, commit, str(size), file).decode().strip()
 
 
 def _copy_published(container: str, commit: str, path: str, repo: str = _REPO, file: str = "model.gguf") -> None:
@@ -145,12 +147,12 @@ def _file_state(container: str, path: str) -> str:
     return in_host(container, "sh", "-c", script, "sh", path).decode()
 
 
-def _wait_until_held(container: str, since: float, run) -> None:
-    """等到下載站停在半路，而且收到的部分已經寫進檔案。"""
+def _wait_until_held(container: str, since: float, run, written: int = 1) -> None:
+    """等到下載站停在半路，而且收到的部分已經寫進檔案，至少 written bytes。"""
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         held = any(e["event"] == "held" and e["time"] > since for e in events(container, "hub"))
-        if held and any(_partial_files(container).values()):
+        if held and any(size >= written for size in _partial_files(container).values()):
             return
         assert run.process.poll() is None, run.output()
         time.sleep(0.2)
@@ -250,15 +252,17 @@ def _only_the_missing_part_needs_space(name: str, host: list[str], source: list[
 
 
 def _a_full_disk_stops_the_download(name: str, host: list[str], source: list[str]) -> None:
-    """下載途中磁碟被別的東西填滿：不重試、服務不動、收到的部分留著；有空間後接續。"""
-    ninth = _publish(name, "9" * 40)
+    """下載途中磁碟被別的東西填滿：不重試、服務不動、收到的部分留著；清出空間前可以 restart，有空間後接續。"""
+    # 比停下後讓出的空間大，留下的部分才看得出可以接續。
+    ninth = _publish(name, "9" * 40, size=96 << 20)
     to_ninth = [*source, "--revision", "9" * 40]
     before = _services(name)
-    set_behaviour(name, "hold-transfer", str(_HALF))
+    set_behaviour(name, "hold-transfer", str(75 << 20))
     since = clock(name)
     run = start_risu("switch", *host, *to_ninth)
     try:
-        _wait_until_held(name, since, run)
+        # 下載端每 10 MiB 寫一次：等它寫完收到的部分才填滿磁碟。
+        _wait_until_held(name, since, run, written=70 << 20)
         in_host(name, "sh", "-c", "cat /dev/zero > /workspace/models/filler 2>/dev/null; true")
         clear_behaviour(name, "hold-transfer")
         code, out, err = run.wait()
@@ -272,13 +276,14 @@ def _a_full_disk_stops_the_download(name: str, host: list[str], source: list[str
     )
     assert full in out + err, out + err
     assert _services(name) == before
-    ((_, size),) = _partial_files(name).items()
+    ((part, size),) = _partial_files(name).items()
     assert size > 0
 
-    # 還沒清出空間時：下載停下後讓出了一點空間，restart 不因為寫不了操作紀錄而被拒絕，服務不受影響。
-    _, out, err = risu("restart", *host)
-    assert "寫不了操作紀錄" not in out + err, out + err
-    assert _services(name) == before
+    # 還沒清出空間時：下載停下後讓出的空間夠 restart，載入的仍是原來的模型，收到的部分不動。
+    _run(host, "restart")
+    engine, _, loaded = _services(name)
+    assert engine and loaded == before[2]
+    assert _partial_files(name) == {part: size}
 
     in_host(name, "rm", "/workspace/models/filler")
     since = clock(name)
