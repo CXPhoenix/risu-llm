@@ -312,6 +312,7 @@ as before.
   engine ended by itself in the meantime and was started again.
 - An answer of the engine without any name, or of vLLM without a path, cannot be read; the other settings are then not compared.
 - If the context or parallel of the running engine cannot be read, `verify` neither compares it nor says so; `status` says so.
+- API keys are hidden in the saved settings that `status` shows. A saved context or parallel of up to seven digits is shown as a number.
 - `deploy` with equal settings stops an engine that is too busy to answer and loads it again, until T-0016.
 
 ### 2026-12-26 — after the corrections
@@ -337,7 +338,8 @@ acceptance of 2026-12-24. Corrected, each with its test first:
   open Gateway, `risu stop`. A value of the saved settings that RISU does not know is hidden like any other value from outside.
 - The stand-in records the value of `reasoning_effort`, and the test compares it with `none`.
 - Confirmation of these changes found one more: a saved engine name that RISU does not know was shown as it is in the list of differences
-  of a refused `deploy`. It is hidden now, by the same function as in the saved settings. Every place that reports a result was then
+  of a refused `deploy`. It is hidden now, by the same function as in the saved settings: only the known engine names, and numbers of up
+  to seven digits for context and parallel, are shown without a look at the key. Every place that reports a result was then
   followed to the source of each value; no other was found.
 - Without readable saved settings, the command that `status` names keeps the `--engine` that was given.
 
