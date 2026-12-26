@@ -293,3 +293,17 @@ No code is written before T-0013 is merged and the CLI, the stand-ins and the te
 `main` at e725c44 is merged into this branch. Product and tests of T-0013 on `main` equal the commit that had been read (a778dd5), so the
 plan stands. Two details of the next step after a failed `restart`: as in `verify`, `risu restart` is named only if no foreign process
 holds a port; and because the CLI is shared, a failed `restart` of Basalt names `risu status` until T-0015 reports the services.
+
+### 2026-12-26 — part 1 written
+
+The master allowed code to be written. Rows 1, 2, 3, 5, 6 and 13: the engine's process, model and reply checks pass before the Gateway
+starts; a first `deploy` checks its inputs, then stops leftover services before it installs or downloads anything.
+
+- Seen red first because the behaviour was missing: the Gateway port closed while the reply is awaited; leftover services stopped before the
+  download; a mistyped path leaves them running. The other cases of these rows passed at once, because `main` already behaved so; each was seen
+  red with the guarded point broken on purpose, and the file was restored to the same SHA-256.
+- Linux (WSL): the affected files pass. Nine of them (56 tests) ran before a progress line was moved, the new test, `test_deployment.py`,
+  `test_v010.py`, `test_cli.py` and `test_limits.py` with the final content.
+- Existing tests that changed: `test_deployment.py`, because the line about checked keys is no longer true when the reply is asked for; two
+  in `test_cli.py`, because the model path is now checked before the executable.
+- Not tested: an invalid name or context on the Remote Host, which the CLI passes on unchecked, leaves the services alone.

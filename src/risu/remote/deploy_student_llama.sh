@@ -112,6 +112,15 @@ if [[ "$ACTION" == stop ]]; then
   echo '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
+# 首次 deploy：之前留下的服務在建立環境與下載之前停止；停不掉就不繼續。
+if [[ "$ACTION" == deploy ]] && ! risu_saved classic; then
+  rc=0
+  risu_services classic || rc=$?
+  if (( rc != 1 )); then
+    echo '先停止之前留下的服務；部署完成之前沒有服務。' >&2
+    end_services classic gateway engine || exit 1
+  fi
+fi
 # 保存的模型或執行檔不能用而拒絕的 deploy 也留下紀錄；在建立資料夾與任何安裝之前。
 if [[ "$ACTION" == deploy ]] && risu_saved classic; then
   manager check-saved "$running"

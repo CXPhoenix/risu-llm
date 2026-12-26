@@ -198,6 +198,11 @@ def input_config(old):
             'base_url': previous.get('base_url', '')}
 
 
+def check_context(context):
+    if type(context) is not int or not 1024 <= context <= 1048576:
+        raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
+
+
 def requested_llama_options():
     mode = os.getenv('SPEC_MODE', 'off')
     if mode not in ('off', 'mtp', 'dspark'):
@@ -389,7 +394,7 @@ def end_services(*kinds):
     # 逾時要大於它可能等的時間（每一類是寬限時間加 10 秒）；寬限的預設值只定義在 processes.sh，600 秒容得下。
     timeout = 600 + sum(limits.given(f'RISU_{kind.upper()}_GRACE_SECONDS') or 0 for kind in kinds)
     if subprocess.run(command, stdin=subprocess.DEVNULL, timeout=timeout, env=clean_env()).returncode:
-        raise RuntimeError('舊服務沒有停止，沒有啟動新的服務。')
+        raise RuntimeError('舊服務沒有在期限內結束，不再啟動服務。')
 
 
 class ForeignListener(RuntimeError):
@@ -432,7 +437,7 @@ def require_free(port):
     """啟動服務之前：port 沒有任何監聽者。"""
     command = ['bash', '-p', '-c', processes.SOURCE + ASK_FREE, 'risu', str(port)]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
-                            timeout=60, env=clean_env())
+                            timeout=300, env=clean_env())
     if result.returncode:
         raise RuntimeError(result.stdout.strip() or f'無法判斷 port {port} 是否被占用：{result.stderr.strip()}')
 
@@ -812,11 +817,16 @@ def start_backend(conf):
                     raise RuntimeError(f'{spec} 推測解碼初始化失敗。請核對模型配對與 logs/llama.log。')
 
 
-def check_process(conf, found=None):
-    """兩個 port 是否由這個部署的服務監聽；回傳沒有通過的（結果, 原因, 值…）。found 是已經問到的 service_states。"""
+def check_process(conf, found=None, engine_only=False):
+    """兩個 port 是否由這個部署的服務監聽；回傳沒有通過的（結果, 原因, 值…）。
+
+    found 是已經問到的 service_states；engine_only 只看引擎（Gateway 還沒啟動時）。
+    """
     states, foreign = found or service_states(conf)
     problems = []
     for name, (state, port, _) in states.items():
+        if engine_only and name != 'engine':
+            continue
         if state != 'listening':
             problems.append(('fail', state, name, *([port] if state == 'silent' else [])))
         problems += [('fail', 'foreign', *holder) for holder in foreign if holder[0] == int(port)]
@@ -951,15 +961,18 @@ def check_key(conf, key, found=None, revoked=None):
     return problems
 
 
-def check_reply(conf, key):
-    """經 Gateway 帶有效的 Key 要得到有回答文字的回覆；回傳沒有通過的。"""
+def check_reply(conf, key, port=None):
+    """帶有效的 Key 要得到有回答文字的回覆；回傳沒有通過的。port 沒給時經 Gateway，給引擎的 port 時直接問引擎。"""
+    port = port or GATEWAY  # 呼叫時才取：activate_runtime 會改它
+    if port == BACKEND and conf.get('engine') == 'vllm':
+        key = vllm_backend_key()  # vLLM 的 port 只接受內部金鑰
     payload = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply only: OK'}],
                'max_tokens': 512, 'stream': False, 'reasoning_effort': 'none'}
     deadline = time.monotonic() + limits.limit('RISU_REPLY_LIMIT_SECONDS')
 
     def send():
         left = deadline - time.monotonic()
-        return ask(GATEWAY, '/v1/chat/completions', key, payload, timeout=left) if left > 0 else None
+        return ask(port, '/v1/chat/completions', key, payload, timeout=left) if left > 0 else None
 
     answered = send()
     if answered and answered[0] == 400:  # vLLM 對有些模型不接受 none
@@ -1001,9 +1014,9 @@ def report_saved(conf):
          context, parallel)
 
 
-def report_gone(conf, found, before, when='saved'):
+def report_gone(conf, found, before, when='saved', engine_only=False):
     """問到一半服務不是由這個部署監聽了：回報程序檢查現在多出的原因。"""
-    if gone := [problem for problem in check_process(conf, found) if problem not in before]:
+    if gone := [problem for problem in check_process(conf, found, engine_only) if problem not in before]:
         report('process', gone, when)
 
 
@@ -1074,6 +1087,38 @@ def verify(conf, rows, when='saved', revoked=None):
     if failed:
         raise RuntimeError('、'.join(failed) + '沒有通過。')
     say('Chat Completion 最終文字回覆驗證通過。')
+
+
+@contextlib.contextmanager
+def services_kept(conf, when, engine_only=False):
+    """啟動途中的檢查：服務不是由這個部署監聽了算程序檢查沒有通過，之後不再送任何請求。"""
+    try:
+        yield
+    except (ConnectionError, ForeignListener) as lost:
+        report_gone(conf, service_states(conf), [], when, engine_only)
+        raise RuntimeError(f'程序檢查沒有通過：{lost}') from None
+
+
+def start_and_check(conf, key, label):
+    """啟動引擎，它的程序、模型與回覆檢查通過才啟動 Gateway，再檢查兩個服務與 Key；前一項沒過就丟例外。"""
+    def require(name, item, problems):
+        report(item, problems, label)
+        if problems:
+            raise RuntimeError(name + '沒有通過。')
+
+    start_backend(conf)
+    with services_kept(conf, label, engine_only=True):
+        found = service_states(conf)
+        require('程序檢查', 'process', check_process(conf, found, engine_only=True))
+        require('模型檢查', 'model', check_model(conf, key, found))
+        say('執行一次短推論……')
+        require('回覆檢查', 'reply', check_reply(conf, key, BACKEND))
+        say('Chat Completion 最終文字回覆驗證通過。')
+    start_gateway(conf)
+    with services_kept(conf, label):
+        found = service_states(conf)
+        require('程序檢查', 'process', check_process(conf, found))
+        require('Key 檢查', 'key', check_key(conf, key, found))
 
 
 def download(conf, recheck=False):
@@ -1644,7 +1689,7 @@ def gateway_config(conf, rows, candidate=False):
     result = subprocess.run(command, capture_output=True, text=True, timeout=30, env=clean_env())
     write_private(APP / 'logs/gateway-config-test.log', result.stdout + result.stderr)
     if result.returncode:
-        raise RuntimeError('Gateway 設定驗證失敗；舊服務尚未停止，詳見私有 logs/gateway-config-test.log。')
+        raise RuntimeError('Gateway 設定驗證失敗，這一步沒有停止或啟動服務，詳見私有 logs/gateway-config-test.log。')
     return destination
 
 
@@ -1873,6 +1918,12 @@ def main(action, value=None):
         # 在安裝依賴與下載之前檢查：不能用的 Key 檔讓動作在這裡結束。首次部署沒有 Key 檔時留到之後建立。
         if old or KEY.exists():
             read_keys()
+        if not old:  # 首次 deploy：停止任何服務之前，先查不花時間的輸入
+            target = input_config(saved)
+            check_context(target['context'])
+            source = target['model_source']
+            if source in ('local', 'vault'):
+                existing_model_path(target[f'{source}_model_path'], target['engine'], source)
         return
     if action != 'deploy' and not old:
         raise RuntimeError('請先完成首次部署。')
@@ -1915,8 +1966,7 @@ def main(action, value=None):
             target[field] = positive(env, fallback, upper)
         else:
             target.setdefault(field, fallback)
-    if type(target['context']) is not int or not 1024 <= target['context'] <= 1048576:
-        raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
+    check_context(target['context'])
     engine = target.setdefault('engine', 'llama.cpp')
     saved_binary = old if old and old.get('engine', 'llama.cpp') == engine else None
     if reused:
@@ -1985,9 +2035,7 @@ def main(action, value=None):
         stop_services(restart_backend)
         candidate.replace(gateway_path(target))
         activate_runtime(target)
-        start_backend(target)
-        start_gateway(target)
-        verify(target, rows, 'saved' if action == 'restart' else 'requested')
+        start_and_check(target, rows[0][1], 'saved' if action == 'restart' else 'requested')
         write_json(CONFIG, target)
     except BaseException:
         say('新設定未通過，嘗試恢復原設定與服務狀態……' if old else '部署沒有完成，正在停止服務……')

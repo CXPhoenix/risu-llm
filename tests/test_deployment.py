@@ -114,7 +114,9 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
         f"在自己的電腦使用：risu tunnel {host_words}",
         "Base URL 為 http://127.0.0.1:18081/v1",
     )
-    assert progress in err.splitlines() and progress not in out, err
+    # llama.cpp 與 vLLM 啟動時，回覆檢查排在 Key 檢查之前。
+    asking = progress if engine == "basalt" else "執行一次短推論……"
+    assert asking in err.splitlines() and asking not in out, err
     if engine == "basalt":
         started = "啟動 basalt serve（loopback port 18080，模型 class-llm）…"
         assert started in err.splitlines() and started not in out, err

@@ -18,6 +18,7 @@ from risu_cli import (
     command_text, command_words, environment_with_risu, risu, risu_without_a_reader, ssh_options,
 )
 from risu.cli import _parser, _Stream
+from stand_ins import models
 
 
 def test_preflight_passes_on_a_host_that_meets_every_condition(host_b, client_key):
@@ -85,10 +86,10 @@ def test_deploy_passes_the_model_path_to_the_remote_script(fresh_host_b, client_
         "deploy", *ssh_options(fresh_host_b, client_key), "--model-path", "/models/missing.gguf"
     )
 
-    # 假的 llama-server 沒有任何參數說明，部署腳本在檢查它時停下：
+    # 主機上沒有這個檔，部署腳本在檢查它時停下：
     # 這證明腳本與設定都已送達，而且它的失敗會成為 exit 1。
     assert code == 1
-    assert "llama.cpp 缺少參數" in out + err
+    assert "[ERROR] 讀不到模型 /models/missing.gguf；" in err, out + err
     assert "deploy 沒有完成" in err
 
 
@@ -209,12 +210,16 @@ def test_vllm_does_not_accept_a_file_name():
 
 
 def test_vllm_deploy_reaches_the_script_which_reports_vllm_missing(fresh_host_b, client_key):
-    code, out, err = risu(
-        "deploy", *ssh_options(fresh_host_b, client_key), "--engine", "vllm", "--model-path", "/models"
-    )
+    # 模型目錄先通過檢查，才輪到推論引擎。
+    for name, content in models.LOCAL.items():
+        if name.startswith("local-transformers/"):
+            write = 'mkdir -p "${1%/*}" && cat > "$1"'
+            in_host(fresh_host_b.container, "sh", "-c", write, "sh", f"/models/{name}", input=content)
+    model = ("--engine", "vllm", "--model-path", "/models/local-transformers")
+    code, out, err = risu("deploy", *ssh_options(fresh_host_b, client_key), *model)
 
     assert code == 1
-    assert "vllm" in (out + err).lower()
+    assert "[ERROR] 找不到 vllm。" in err, out + err
 
 
 def _assert_output_could_not_be_written(machine, client_key, code: int, err: str) -> None:
