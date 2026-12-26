@@ -287,3 +287,9 @@ Decided by the master under the user's advance acceptance of 2026-12-24: all six
 - The removal of a partly unpacked Caddy concerns only the file that this run created; if its name is a link, only the link is deleted.
 
 No code is written before T-0013 is merged and the CLI, the stand-ins and the tests have been compared with it.
+
+### 2026-12-26 — compared again after T-0013
+
+`main` at e725c44 is merged into this branch. Product and tests of T-0013 on `main` equal the commit that had been read (a778dd5), so the
+plan stands. Two details of the next step after a failed `restart`: as in `verify`, `risu restart` is named only if no foreign process
+holds a port; and because the CLI is shared, a failed `restart` of Basalt names `risu status` until T-0015 reports the services.
