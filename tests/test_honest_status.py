@@ -874,6 +874,13 @@ def test_basalt_status_and_verify_ask_the_running_engine_and_every_start_has_its
     assert host.status() == [_STOPPED, _NOT_ASKED, saved(model)]
     assert _configurations(name) == []
 
+    # 設定檔的資料夾是連到別處的連結時，不清理那邊的檔案。
+    away = "/root/elsewhere/config.json"
+    move = 'mkdir "$1" && touch "$2" && rmdir "$3" && ln -s "$1" "$3"'
+    in_host(name, "sh", "-c", move, "sh", "/root/elsewhere", away, f"{_BASALT}/run/engine-config")
+    run("stop")
+    in_host(name, "ls", away)
+
 
 def test_basalt_status_and_verify_say_which_part_of_the_key_check_failed_and_status_names_leftovers(
     new_host, client_key

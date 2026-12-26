@@ -441,12 +441,14 @@ acceptance of 2026-12-24; the user has not reviewed them. Corrected, each with i
   RISU's own that only root can open. The next start and `stop` delete only files there; everything else in `run/` stays. No release has
   used the earlier place. Test: two other files with similar names in `run/` are still there after `restart` and after `stop`
   (`tests/test_honest_status.py`, test D). A first correction, 0f4f124, only changed the name; one reviewer pointed out that a name chosen
-  by the Operator could still match.
+  by the Operator could still match. After the second, f9a6dc6, the same reviewer asked for one more: if the directory is a link to another
+  place, nothing is deleted there (same test). Every delete, overwrite and rename of this ticket was then compared with `main`; none
+  deletes or overwrites a file outside this directory that `main` leaves alone.
 - Stopped services, a missing key file and another program on a port: `status` first says that the other program has to be dealt with, as
   it does when partly running (`tests/test_parse.py`).
 
 Affected tests on Linux (WSL), one file after the other, no failure: `tests/test_parse.py` 27 on 0f4f124;
-`tests/test_honest_status.py` 9 and `tests/test_key.py` 12 after the last correction. The other affected files, Windows and the
+`tests/test_key.py` 12 on f9a6dc6; `tests/test_honest_status.py` 9 after the last correction. The other affected files, Windows and the
 end-to-end scenarios were not run again after these corrections; the final gate runs every test on Linux.
 
 **Known limits, added.**

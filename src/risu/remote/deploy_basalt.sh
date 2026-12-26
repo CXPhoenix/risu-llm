@@ -163,10 +163,10 @@ stop_server() {
   fi
   # 刪不掉時 rm 說明系統給的原因，照常繼續。
   rm -f "$CADDY_PIDFILE" "$PIDFILE" || true
-  # 之前啟動的設定檔一併刪除；留下這次的（stop 沒有）。只看 RISU 專用的資料夾，run/ 裡的其他檔案不動。
+  # 之前啟動的設定檔一併刪除；留下這次的（stop 沒有）。只看 RISU 專用的資料夾；它是連到別處的連結時不清理。
   local file
   for file in "$APP"/run/engine-config/??????.json; do
-    [[ "$file" == "$CONFIG" ]] || rm -f "$file" || true
+    [[ "$file" == "$CONFIG" || -L ${file%/*} ]] || rm -f "$file" || true
   done
 }
 
