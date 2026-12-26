@@ -134,11 +134,14 @@ def _unwilling_services_are_ended(container: str, host: list[str], engine: str, 
     files, earliest = kept(), date(container)
 
     def others_are_told_of_the_stop() -> None:
+        # 第二個 stop 要先試：status 向引擎發問，可能到引擎結束才回來，那時第一個 stop 已經做完。
+        refused(container, host, "risu stop（Basalt）正在這台主機上執行", earliest, "stop")
         code, out, err = risu("status", *host)
         assert code == 0, out + err
         assert len([line for line in out.splitlines() if "進行中" in line]) == 1, out
         assert_line_with_start_time(container, out, "操作進行中：stop（Basalt），開始時間 ", earliest)
-        refused(container, host, "risu stop（Basalt）正在這台主機上執行", earliest, "stop")
+        # 服務在查詢途中結束，不說成執行中的服務沒有回答。
+        assert "推論引擎沒有回答模型的查詢。" not in out.splitlines(), out
 
     # 停不下來的引擎：Basalt 用 stop，另一支用 restart。
     command, meanwhile = ("stop", others_are_told_of_the_stop) if engine == "basalt" else ("restart", lambda: None)

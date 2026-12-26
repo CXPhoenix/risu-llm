@@ -448,9 +448,7 @@ def _print_status(args: argparse.Namespace, stream: _Stream, status: int) -> int
             return EXIT_FAILED
         conclusion = "incomplete" if any(check.item == "process" for check in checks) else "no-processes"
     elif (conclusion := deploy.conclude(results)) is None:
-        if not checks:
-            return EXIT_OK
-        conclusion = "incomplete"  # 有檢查結果，卻看不懂保存的設定
+        conclusion = "incomplete"  # 沒有回報保存的設定，或看不懂它
     lines = []
     if conclusion == "leftover":
         lines.append(_CONCLUSIONS[conclusion].format(_FAMILIES[_first(results, deploy.Leftover).family]))

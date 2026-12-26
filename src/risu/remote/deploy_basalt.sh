@@ -15,11 +15,12 @@ set +ax
 set -Eeuo pipefail
 umask 077
 # API Key、token、引擎的回應與未遮蔽的訊息只留在這支腳本裡，不經環境變數交給它啟動的程式。
-export -n API_KEY HF_TOKEN HUGGING_FACE_HUB_TOKEN HUB_TOKEN reply text
+export -n API_KEY HF_TOKEN HUGGING_FACE_HUB_TOKEN HUB_TOKEN reply text ANSWER
 
 ACTION="${1:-deploy}"
 APP=/workspace/basalt-llm
 CONFIG=''   # 這次啟動的設定檔
+LOST=''     # 檢查途中服務不是由這個部署監聽了
 SAVED="$APP/risu.env"
 KEY="$APP/secrets/api-key.txt"
 ENGINE_KEY="$APP/secrets/engine-api-key.txt"   # Basalt 讀的副本：去掉頭尾空白的 Key，每次啟動重寫，stop 移除
@@ -56,6 +57,7 @@ CADDY_SHA256_AMD64=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc517
 
 API_KEY=''
 HUB_TOKEN=''
+WRONG_KEY='invalid-class-test-key'   # 檢查 Key 用的固定錯誤 Key
 # 把 API Key、token 與 RISU 產生的 Key 格式換成 [REDACTED]；控制字元由 CLI 清理。
 hide_keys() {
   local line
@@ -206,43 +208,7 @@ require_listeners() { own_listeners "$@" || fail "Port $SILENT_PORT 沒有這個
 # 直接問 loopback 上的 Basalt，不經 Gateway（Gateway 不轉送 /health）。/health 不需要 Key。
 health() { loopback_curl -fsS --max-time 5 "http://127.0.0.1:$1/health" 2>/dev/null; }
 
-# show_log <記錄檔> <啟動前的大小> <行數>：只摘錄這次啟動寫下的最後幾行。
-show_log() { tail -c "+$(($2 + 1))" "$1" | tail -n "$3" | hide_keys >&2 || true; }
-
-# 把這次操作寫進紀錄，連同之前的服務狀態。
-record_start() {
-  local word
-  word=$(earlier_state basalt "$SAVED" 2>/dev/null) || word=unknown
-  risu_record "$word"
-}
-
-if [[ "$ACTION" == status ]]; then
-  if running_pid "$PIDFILE"; then answer "basalt: running PID $RUNNING_PID"; else answer 'basalt: stopped'; fi
-  if running_pid "$CADDY_PIDFILE"; then answer "caddy: running PID $RUNNING_PID"; else answer 'caddy: stopped'; fi
-  answer "模型：${S_NAME:-尚未部署}"
-  [[ -z "$S_MODEL" ]] || answer "模型檔：$S_MODEL"
-  answer "推論引擎：basalt（$S_HOME）"
-  answer "Gateway：caddy；公開 Port：${S_PORT}；Backend：${S_PRIVATE}"
-  exit 0
-fi
-if [[ "$ACTION" == stop ]]; then
-  record_start
-  stop_server
-  rm -f "$ENGINE_KEY" || true
-  answer '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
-  exit 0
-fi
-
-# 檢查已保存的與這次要求的 port 沒有被別的程式占用：在檢查 Key 檔、寫操作紀錄與任何安裝之前。
-PORT="${PUBLIC_PORT:-${S_PORT:-18081}}"
-PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
-[[ "$PORT" =~ ^[1-9][0-9]*$ && "$PORT" -le 65535 ]] || fail 'PUBLIC_PORT 必須是 1–65535。'
-[[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
-  || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
-check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
-[[ "$ACTION" != deploy ]] || risu_require_model basalt
-
-# ---------- 和已保存的設定比對 ----------
+# ---------- 保存的模型與執行檔 ----------
 # 解開連結後的位置；裡面的換行換成空白，保存的紀錄才是一行。
 resolved() {
   local path
@@ -282,6 +248,248 @@ saved_model_options() {
   else model_options '' '' '' "$S_MODEL"; fi
 }
 
+# ---------- 檢查：只問現在的服務，不啟動也不停止；沒有通過的原因放進 PROBLEMS，格式同 check 事實 ----------
+# confirm <port> <Key 或空>：送請求之前確認監聽者。帶有效 Key 的要引擎與 Gateway 都是自己的；
+# 沒帶 Key 或固定錯誤 Key 的，引擎的 port 可以沒有人監聽。0 可以送，2 不可以，3 無法判斷。
+confirm() {
+  local port
+  local -a ports=("$1")
+  [[ $1 == "$PRIVATE" ]] || ports=("$PRIVATE" "$1")
+  for port in "${ports[@]}"; do
+    listener basalt "$port" || { say_unheard "$port"; return 3; }
+    [[ $LISTENER == own ]] && continue
+    [[ $LISTENER == none && $port != "$1" && ( -z $2 || $2 == "$WRONG_KEY" ) ]] || return 2
+  done
+}
+
+# ask <port> <Key 或空> <秒> <路徑> [<body>]：對 loopback 送一個請求，不跟隨轉址；設定 CODE 與 ANSWER。
+# 0 有完整的回應；1 沒有，監聽者仍符合；2 與 3 是 confirm 的結果（送之前，或沒有回應之後再看一次）。
+ask() {
+  local reply
+  local -a body=()
+  [[ -z ${5-} ]] || body=(-H 'Content-Type: application/json' -d "$5")
+  CODE='' ANSWER=''
+  confirm "$1" "$2" || return
+  # Key 由管線交給 curl：不進參數，也不用 here-string。
+  reply=$({ [[ -z $2 ]] || printf 'header = "Authorization: Bearer %s"\n' "$2"; } \
+    | loopback_curl -sS -K - --max-time "$3" -w '\n%{http_code}' ${body[@]+"${body[@]}"} \
+      "http://127.0.0.1:$1$4" 2>/dev/null) || { confirm "$1" "$2" || return; return 1; }
+  CODE=${reply##*$'\n'} ANSWER=${reply%$'\n'*}
+}
+
+# cut_short <ask 的 2 或 3>：不能再送請求，也不送 check。2 由呼叫端看 LOST 回報；3 的原因已經說了。
+cut_short() { PROBLEMS=(unknown); [[ $1 != 2 ]] || LOST=1; }
+
+# report <項目>：PROBLEMS 每一項一行 check，沒有就是一行 pass。
+report() {
+  local problem
+  local -a fields
+  for problem in "${PROBLEMS[@]-pass}"; do
+    # 每一欄以 tab 結尾再切開，空的欄位（例如沒有 PID）不會不見。
+    mapfile -d $'\t' -t fields < <(printf '%s\t' "$problem")
+    risu_fact check "$CHECK_FOR" "$1" "${fields[@]}"
+  done
+}
+
+# 呼叫端剛問過服務狀態時（STATES_KNOWN）沿用它。
+states() { [[ -n ${STATES_KNOWN-} ]] || service_states basalt "$PRIVATE" "$PORT"; }
+
+report_services() {
+  service_states basalt "$PRIVATE" "$PORT" || return
+  risu_fact service engine "$ENGINE_STATE" "$PRIVATE" "${ENGINE_PIDS[*]}"
+  risu_fact service gateway "$GATEWAY_STATE" "$PORT" "${GATEWAY_PIDS[*]}"
+}
+
+# process_problems <引擎 port> [<Gateway port>]：依剛問到的服務狀態；沒有給 Gateway port 時不看 Gateway。
+process_problems() {
+  local name state port holder
+  PROBLEMS=()
+  for name in engine ${2:+gateway}; do
+    if [[ $name == engine ]]; then state=$ENGINE_STATE port=$1; else state=$GATEWAY_STATE port=$2; fi
+    case $state in
+      silent) PROBLEMS+=($'fail\tsilent\t'"$name"$'\t'"$port") ;;
+      stopped) PROBLEMS+=($'fail\tstopped\t'"$name") ;;
+    esac
+    # FOREIGN 的每一項是 port、PID、程式名稱。
+    for holder in ${FOREIGN[@]+"${FOREIGN[@]}"}; do
+      [[ $holder != "$port"$'\t'* ]] || PROBLEMS+=($'fail\tforeign\t'"${holder%$'\t'*}"$'\t'"$(shown "${holder##*$'\t'}")")
+    done
+  done
+}
+
+# 別的程式占住引擎的 port：Gateway 會把請求轉給它。
+engine_port_taken() { [[ " ${FOREIGN[*]-}" == *" $PRIVATE"$'\t'* ]]; }
+
+# check_process <引擎 port> [<Gateway port>]
+check_process() {
+  PROBLEMS=()
+  [[ -n ${STATES_KNOWN-} ]] || service_states basalt "$1" "${2:-$PORT}" || { PROBLEMS=(unknown); return 0; }
+  process_problems "$@"
+  report process
+}
+
+# json_field <欄位>：ANSWER 裡這個欄位的字串值放進 FIELD；沒有、是空的或含跳脫字元時是空的。
+# 字串裡的引號一定有跳脫，所以 chat template 裡的文字不會符合。
+json_field() {
+  local LC_ALL=C pattern='"'"$1"'"[[:space:]]*:[[:space:]]*"([^"\\]*)"'
+  FIELD=''
+  [[ ! $ANSWER =~ $pattern ]] || FIELD=${BASH_REMATCH[1]}
+}
+
+# engine_context <PID>：它的啟動參數裡 --config 那個檔的 max-context 放進 CONTEXT；讀不到時是空的。
+# v0.1.0 的固定檔名不算：它在停止舊服務之前就改寫，不一定是那個程序讀到的。
+engine_context() {
+  local -a words=()
+  local index file='' content
+  CONTEXT=''
+  { mapfile -d '' -t words < "/proc/$1/cmdline"; } 2>/dev/null || return 0
+  for (( index = 1; index < ${#words[@]}; index++ )); do
+    [[ ${words[index-1]} != --config ]] || file=${words[index]}
+  done
+  [[ $file != "$APP/basalt_config.json" && -f $file ]] || return 0
+  content=$(cat -- "$file" 2>/dev/null) || return 0
+  [[ ! $content =~ \"max-context\"[[:space:]]*:[[:space:]]*([0-9]+) ]] || CONTEXT=${BASH_REMATCH[1]}
+}
+
+# differ <項目> <要的> <執行中>
+differ() { PROBLEMS+=($'fail\t'"$1"$'\t'"$(shown "$2")"$'\t'"$(shown "$3")"); }
+
+# check_model <名稱> <路徑> <context>：和引擎載入的模型比對。
+check_model() {
+  local name path rc=0
+  PROBLEMS=()
+  states || { PROBLEMS=(unknown); return 0; }
+  [[ $ENGINE_STATE == listening ]] || { PROBLEMS=($'unknown\tnot-asked'); report model; return 0; }
+  [[ $KEY_STATE == usable ]] || { PROBLEMS=($'unknown\tkey-file'); report model; return 0; }
+  ask "$PRIVATE" "$API_KEY" "$ANSWER_LIMIT" /props || rc=$?
+  case $rc:$CODE in
+    0:200)
+      json_field model_alias; name=$FIELD
+      json_field model_path; path=$FIELD
+      # HOLDER 是送這個請求之前確認的引擎 port 監聽者。
+      engine_context "$HOLDER"
+      risu_fact loaded "$(shown "$name")" "$(shown "$path")" "$(shown "$CONTEXT")" ''
+      # is_sleeping 是 true 時引擎沒有載入這個模型。
+      local LC_ALL=C sleeping='"is_sleeping"[[:space:]]*:[[:space:]]*([a-z]*)'
+      [[ -n $name && -n $path ]] && { [[ ! $ANSWER =~ $sleeping ]] || [[ ${BASH_REMATCH[1]} == false ]]; } \
+        || PROBLEMS=($'unknown\tformat')
+      # 先比原始值，回報時才遮蔽；讀不到的不比。
+      [[ -z $name || $name == "$1" ]] || differ name "$1" "$name"
+      [[ -z $path || $path == "$2" || $2 -ef $path ]] || differ path "$2" "$path"
+      [[ -z $CONTEXT || $CONTEXT == "$3" ]] || differ context "$3" "$CONTEXT" ;;
+    1:) PROBLEMS=($'no-answer\ttimeout') ;;
+    [23]:) cut_short "$rc"; return 0 ;;
+    0:401|0:403) PROBLEMS=($'unknown\tkey-refused\t'"$CODE") ;;
+    0:*) PROBLEMS=($'unknown\thttp\t'"$CODE") ;;
+  esac
+  report model
+}
+
+# Gateway 拒絕沒帶 Key 與帶固定錯誤 Key 的請求，接受有效的 Key。
+check_key() {
+  local bad asked rc
+  PROBLEMS=()
+  states || { PROBLEMS=(unknown); return 0; }
+  [[ $KEY_STATE == usable ]] || PROBLEMS=($'fail\tkey-file\t'"$KEY")
+  # Gateway 沒有在監聽，或它會轉給占住引擎 port 的別的程式：不送任何請求。
+  if [[ $GATEWAY_STATE != listening ]] || engine_port_taken; then
+    PROBLEMS+=($'unknown\tnot-asked'); report key; return 0
+  fi
+  for bad in '' "$WRONG_KEY"; do
+    asked=none rc=0
+    [[ -z $bad ]] || asked=wrong
+    ask "$PORT" "$bad" "$ANSWER_LIMIT" /v1/models || rc=$?
+    case $rc:$CODE in
+      0:401) continue ;;
+      0:*) PROBLEMS+=($'open\tmodels\t'"$asked"$'\t'"$CODE") ;;
+      1:) PROBLEMS+=($'no-answer\tunconfirmed') ;;
+      *) cut_short "$rc"; return 0 ;;
+    esac
+    report key; return 0
+  done
+  # 帶有效 Key 的請求只在 Key 檔可用、引擎監聽時送。
+  if [[ $KEY_STATE == usable && $ENGINE_STATE == listening ]]; then
+    rc=0
+    ask "$PORT" "$API_KEY" "$ANSWER_LIMIT" /v1/models || rc=$?
+    case $rc:$CODE in
+      0:200) ;;
+      0:*) PROBLEMS=($'fail\tvalid\t'"$CODE") ;;
+      1:) PROBLEMS=($'no-answer\ttimeout') ;;
+      *) cut_short "$rc"; return 0 ;;
+    esac
+  fi
+  report key
+}
+
+# 問到一半服務不是由這個部署監聽了：回報現在的服務與新多出的程序原因，其餘和 manager.py 的 status 在這時回報的相同。
+# report_gone <模型回報過時非空> <先前的程序原因>…
+report_gone() {
+  local modeled=$1 problem old
+  local -a gone=()
+  shift
+  report_services || return
+  process_problems "$PRIVATE" "$PORT"
+  for problem in ${PROBLEMS[@]+"${PROBLEMS[@]}"}; do
+    for old; do [[ $problem != "$old" ]] || continue 2; done
+    gone+=("$problem")
+  done
+  PROBLEMS=(${gone[@]+"${gone[@]}"})
+  (( ! ${#PROBLEMS[@]} )) || report process
+  [[ -n $modeled ]] || { PROBLEMS=($'unknown\tnot-asked'); report model; }
+  PROBLEMS=()
+  [[ $KEY_STATE == usable ]] || PROBLEMS=($'fail\tkey-file\t'"$KEY")
+  ! engine_port_taken || PROBLEMS+=($'unknown\tnot-asked')
+  (( ! ${#PROBLEMS[@]} )) || report key
+}
+
+# show_log <記錄檔> <啟動前的大小> <行數>：只摘錄這次啟動寫下的最後幾行。
+show_log() { tail -c "+$(($2 + 1))" "$1" | tail -n "$3" | hide_keys >&2 || true; }
+
+# 把這次操作寫進紀錄，連同之前的服務狀態。
+record_start() {
+  local word
+  word=$(earlier_state basalt "$SAVED" 2>/dev/null) || word=unknown
+  risu_record "$word"
+}
+
+# status 只回報事實，結論與下一步由 CLI 決定。保存的設定最先送，查不出服務時也看得到模型路徑。
+if [[ "$ACTION" == status ]]; then
+  PORT=$S_PORT PRIVATE=$S_PRIVATE CHECK_FOR=saved context=$S_CTX
+  [[ ${#context} -le 7 ]] || context=$(shown "$context")
+  risu_fact saved basalt "$(shown "$S_NAME")" "$(shown "$S_MODEL")" "$context" ''
+  report_services || exit 1
+  STATES_KNOWN=1 check_process "$PRIVATE" "$PORT"
+  before=(${PROBLEMS[@]+"${PROBLEMS[@]}"}) modeled='' failed=0
+  STATES_KNOWN=1 check_model "$S_NAME" "$S_MODEL" "$S_CTX"
+  [[ ${PROBLEMS[0]-} == unknown ]] || { modeled=1; STATES_KNOWN=1 check_key; }
+  if [[ -n $LOST ]]; then
+    report_gone "$modeled" ${before[@]+"${before[@]}"} || exit 1
+  elif [[ ${PROBLEMS[0]-} == unknown ]]; then
+    failed=1   # 無法判斷誰在監聽
+  fi
+  saved_states
+  saved_model_options
+  risu_fact files "$MODEL_STATE" "$EXECUTABLE_STATE" "${OPTIONS[@]}"
+  exit "$failed"
+fi
+if [[ "$ACTION" == stop ]]; then
+  record_start
+  stop_server
+  rm -f "$ENGINE_KEY" || true
+  answer '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
+  exit 0
+fi
+
+# 檢查已保存的與這次要求的 port 沒有被別的程式占用：在檢查 Key 檔、寫操作紀錄與任何安裝之前。
+PORT="${PUBLIC_PORT:-${S_PORT:-18081}}"
+PRIVATE="${PRIVATE_PORT:-${S_PRIVATE:-18080}}"
+[[ "$PORT" =~ ^[1-9][0-9]*$ && "$PORT" -le 65535 ]] || fail 'PUBLIC_PORT 必須是 1–65535。'
+[[ "$PRIVATE" =~ ^[1-9][0-9]*$ && "$PRIVATE" -le 65535 && "$PRIVATE" != "$PORT" ]] \
+  || fail 'PRIVATE_PORT 必須是 1–65535，且不同於 PUBLIC_PORT。'
+check_ports basalt $S_PRIVATE $S_PORT "$PRIVATE" "$PORT" || exit 1
+[[ "$ACTION" != deploy ]] || risu_require_model basalt
+
+# ---------- 和已保存的設定比對 ----------
 # 回報保存的模型與執行檔的狀態，然後以 1 結束；OPTIONS 是給 switch 的已保存模型，模型是差異時是空的。
 refuse_different() {
   local rc=0 running=running

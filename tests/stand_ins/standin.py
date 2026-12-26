@@ -50,7 +50,7 @@ while True:
 """
 
 
-def serve(engine, host, port, alias, keys, needs_key, pages):
+def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True):
     """needs_key(path) 決定哪些路徑要帶 Key；pages 是 GET 路徑對應的回應內容。"""
 
     class Handler(BaseHTTPRequestHandler):
@@ -62,7 +62,7 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             self.wfile.write(data)
 
         def reply(self, status, body):
-            self.send(status, json.dumps(body).encode())
+            self.send(status, json.dumps(body, ensure_ascii=ensure_ascii).encode())
 
         def authorized(self):
             given = self.headers.get("Authorization", "")
@@ -100,6 +100,9 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
                 if status := behaviour("models-status"):
                     return self.reply(int(status), {})
             if self.path == "/props" and self.authorized():
+                while behaviour("props-delay") == "held":
+                    time.sleep(0.1)
+                time.sleep(float(behaviour("props-delay") or 0))
                 if status := behaviour("props-status"):
                     return self.reply(int(status), {})
                 if (text := behaviour("props-text")) is not None:

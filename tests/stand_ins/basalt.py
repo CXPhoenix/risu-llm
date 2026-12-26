@@ -3,6 +3,10 @@
 
 /health 不需要 Key 的依據：Basalt v0.10.0 serve/handler.py 的 do_GET，第 497 行的
 `path in ("/health", "/api/health")` 分支沒有呼叫 _authorized()。
+
+照 Basalt v0.10.0 的原始碼：`/props` 的欄位是 serve/handler_pages.py 第 23–56 行，JSON 不跳脫非 ASCII 字元是
+serve/handler.py 第 342–389 行，`model_path` 是整理過的絕對路徑是 serve/frontend.py 第 114–133 行。
+chat_template 縮短過，裡面放了看起來像欄位的文字。
 """
 
 import json
@@ -32,14 +36,19 @@ else:
     if not os.path.isfile(model):
         sys.exit(f"model not found: {model}")
     health = {"status": "ok", "loaded": True}
+    template = """{# Chat Template #}\n{%- set example = '{"model_alias": "fake", "model_path": "/fake", "is_sleeping": true}' -%}\n"""
+    props = {
+        "total_slots": 1, "model_alias": alias, "chat_template": template, "is_sleeping": False,
+        "model_path": os.path.abspath(model), "build_info": "basalt 0.10.0",
+    }
     pages = {
         "/health": health,
         "/api/health": health,
-        "/props": {"model_alias": alias, "model_path": model},
+        "/props": props,
         "/v1/models": {"object": "list", "data": [{"id": alias, "object": "model"}]},
     }
     server = config["server"]
     serve(
         "basalt", server["host"], server["port"], alias, keys,
-        lambda path: path not in ("/health", "/api/health"), pages,
+        lambda path: path not in ("/health", "/api/health"), pages, ensure_ascii=False,
     )

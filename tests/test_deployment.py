@@ -65,15 +65,15 @@ def _assert_saved_facts(machine, client_key, engine: str, repo: str, file: str |
 
 
 @pytest.mark.parametrize(
-    "engine, process, repo, file, weights",
+    "engine, repo, file, weights",
     [
-        pytest.param("llama.cpp", "llama", "risu-test/llama", "model.gguf", None, id="llama.cpp"),
-        pytest.param("vllm", "vllm", "risu-test/vllm", None, "model.safetensors", id="vllm"),
-        pytest.param("basalt", "basalt", "risu-test/basalt", "model.basalt", None, id="basalt"),
+        pytest.param("llama.cpp", "risu-test/llama", "model.gguf", None, id="llama.cpp"),
+        pytest.param("vllm", "risu-test/vllm", None, "model.safetensors", id="vllm"),
+        pytest.param("basalt", "risu-test/basalt", "model.basalt", None, id="basalt"),
     ],
 )
 def test_first_deployment_serves_the_newer_revision_until_stopped(
-    new_host, client_key, engine, process, repo, file, weights
+    new_host, client_key, engine, repo, file, weights
 ):
     machine = new_host()
     name, host = machine.container, ssh_options(machine, client_key)
@@ -121,28 +121,22 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     code, out, err = risu("status", *host)
     assert code == 0, out + err
     if engine == "basalt":
-        services = ["basalt: running PID {pid}", "caddy: running PID {pid}"]
-        engine_line = "推論引擎：basalt（/opt/basalt）"
         basalt_key = in_host(name, "cat", "/workspace/basalt-llm/secrets/api-key.txt").decode().strip()
-        model_line = f"模型檔：{loaded_model(name, engine, basalt_key)[1]}"
-        _assert_answer(
-            out, *services, "模型：class-llm", model_line, engine_line,
-            "Gateway：caddy；公開 Port：18081；Backend：18080",
-        )
-        # 要引擎自己那一行的明確狀態：「not running」、「stopped」與只有 Gateway 在執行都不算。
-        assert re.search(rf"^{process}: running\b", out + err, re.MULTILINE), out + err
+        served = loaded_model(name, engine, basalt_key)[1]
     else:
         served = json.loads(in_host(name, "cat", "/workspace/student-llm/config.json"))["path"]
-        # vLLM 有監管程序與引擎兩個程序。
-        engine_pids = "{pid}、{pid}" if engine == "vllm" else "{pid}"
-        _assert_answer(
-            out,
-            "正在執行：程序、模型與 Key 的檢查都通過。",
-            f"已保存的設定：引擎 {engine}，名稱 class-llm，模型 {served}，context 8192，parallel 2",
-            f"載入的設定：名稱 class-llm，模型 {served}，context 8192，parallel 2",
-            f"推論引擎：PID {engine_pids}，port 18080",
-            "Gateway：PID {pid}，port 18081",
-        )
+    # vLLM 有監管程序與引擎兩個程序。
+    engine_pids = "{pid}、{pid}" if engine == "vllm" else "{pid}"
+    # Basalt 沒有 parallel。
+    parallel = "" if engine == "basalt" else "，parallel 2"
+    _assert_answer(
+        out,
+        "正在執行：程序、模型與 Key 的檢查都通過。",
+        f"已保存的設定：引擎 {engine}，名稱 class-llm，模型 {served}，context 8192{parallel}",
+        f"載入的設定：名稱 class-llm，模型 {served}，context 8192{parallel}",
+        f"推論引擎：PID {engine_pids}，port 18080",
+        "Gateway：PID {pid}，port 18081",
+    )
     printed += out + err
 
     code, out, err = risu("preflight", *host, "--engine", engine)

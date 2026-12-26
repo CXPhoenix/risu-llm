@@ -236,7 +236,8 @@ of RISU and shown as they are.
 - Full disk: `status` and `verify` write nothing. A start that cannot write its configuration file ends with a sentence before it stops a
   service.
 
-**Known limit, added.** A service of v0.1.0 whose process record is gone counts as another program, for every Inference Engine.
+**Known limits, added.** A service of v0.1.0 whose process record is gone counts as another program, for every Inference Engine. With
+leftover services `status` has no saved model path to show, for every Inference Engine, as on `main` before this ticket.
 
 **Added to rows of the test plan table.** 5: `verify` as well while the model list gets 503. 6: a reply later than the limit for other
 answers still passes; the request asks for no reasoning. 8: the valid key with one more character is let through; it is not sent without
@@ -265,3 +266,17 @@ Decided by the master under the user's advance acceptance of 2026-12-24:
 deleted once the old services have ended, all of them by `stop`; the fixed file of v0.1.0 stays as it is. Affected tests on Windows:
 `uv run pytest -q tests/test_limits.py tests/test_v010.py tests/test_basalt.py tests/test_key.py`, 40 passed;
 `tests/test_shortened_limits.py`, `tests/test_own_processes.py` and the Basalt test of `tests/test_honest_status.py`, 13 passed.
+
+**Part 2** (rows 1 to 5, 7 and 11 to 14, the `status` part): `status` of Basalt asks the running services and reports the same facts as
+the other Inference Engines; the CLI no longer accepts a `status` without saved settings and without checks; the stand-in answers
+`/props` like Basalt v0.10.0; line 65 of `README.md`. Affected tests on Windows, in several runs, every last run without a failure:
+`tests/test_parse.py`, `tests/test_limits.py`, `tests/test_deployment.py` (49 passed), `tests/test_honest_status.py` (9; its two Basalt
+tests again after the last addition), `tests/test_basalt.py` (5), `tests/test_right_deployment.py`, `tests/test_own_scripts.py` (5),
+`tests/test_one_operation.py` (8), `tests/test_v010.py`, `tests/test_key.py` (16), `tests/test_own_processes.py`, `tests/test_cli.py`
+(45), `tests/test_shortened_limits.py` (5), `tests/test_secrets.py` (8).
+
+- `tests/test_shortened_limits.py`: the test asked `status` first and then tried a second `stop` while the first one still waited for the
+  engine. `status` now waits for the engine's answer, so the first `stop` was over by then. The second `stop` is tried first; no assertion
+  was removed or relaxed, and one was added: a service that ends while `status` asks it is not reported as giving no answer.
+- With an engine or a Gateway that does not answer, `status` of Basalt can take up to the limit for an answer (30 seconds) for each
+  question, as for the other Inference Engines.

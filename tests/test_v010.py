@@ -107,9 +107,12 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
         assert {process, "caddy-2.11.9"} <= {PurePosixPath(p.args[0]).name for p in running}
         assert not [p.args for p in running for token in _TOKENS if token in "".join(p.environment.values())]
 
+    running = "正在執行：程序、模型與 Key 的檢查都通過。"
+    # v0.1.0 的 Basalt 用固定的設定檔：執行中的 context 讀不到。
+    unread = "讀不到執行中的 context，沒有列入檢查。"
     told = run("status").splitlines()
-    if engine != "basalt":
-        assert "正在執行：程序、模型與 Key 的檢查都通過。" in told, told
+    assert running in told, told
+    assert (unread in told) == (engine == "basalt"), told
     since = clock(container)
     run("verify")
     if engine == "llama.cpp":
@@ -135,6 +138,7 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
         in_host(container, "sh", "-c", 'cat > "$1"', "sh", backend_key, input=f"{secrets[1]}\n".encode())
     follow_the_key_hint(run("restart"))
     services_without_tokens()
+    assert unread not in run("status").splitlines()
     assert gateway_status(container, "/v1/models", key) == "200"
     if engine == "basalt":
         # v0.1.0 的紀錄沒有 revision：給了也沒得比，照常完成。
@@ -169,7 +173,10 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
         assert "[REDACTED]" in switched, switched
     follow_the_key_hint(switched, "--engine", engine)
     assert gateway_status(container, "/v1/models", key) == "200"
-    run("status")
+    told = run("status")
+    if engine == "basalt":
+        # 模型路徑裡含 Key：以原始值比對仍是同一個模型，顯示時遮蔽。
+        assert running in told.splitlines() and "/models/at-[REDACTED]" in told, told
 
     # 模型不存在的 switch 失敗；訊息仍看得懂是哪一類路徑，服務照常。
     missing = with_keys.replace("/models/at-", "/models/gone-")

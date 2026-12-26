@@ -397,7 +397,7 @@ Result = Difference | Saved | Files | Service | Loaded | Check | Leftover
 
 
 def conclude(results: Sequence[Result]) -> str | None:
-    """status 的結論：依序第一個符合的。沒有回報保存的設定時是 None（Basalt 的腳本還沒有回報）。"""
+    """status 的結論：依序第一個符合的。沒有回報保存的設定時是 None。"""
     if any(isinstance(item, Leftover) for item in results):
         return "leftover"
     if not any(isinstance(item, Saved) for item in results):

@@ -1,12 +1,13 @@
-"""llama.cpp 與 vLLM 的 `status` 與 `verify` 詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
+"""llama.cpp、vLLM 與 Basalt 的 `status`（`verify` 目前只有前兩者）詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
 
 import json
 import re
+import shlex
 import time
 
 from probes import (
-    clear_behaviour, clock, events, in_host, install, pids_named, replace_gateway, send_signal, service_pids,
-    set_behaviour, shows_no_key, wait_until_gone, workspace_state,
+    clear_behaviour, clock, events, foreign_received, in_host, install, pids_named, replace_gateway, send_signal,
+    service_pids, set_behaviour, shows_no_key, start_foreign, wait_until_gone, workspace_state,
 )
 from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 
@@ -32,7 +33,7 @@ class _Deployment:
     def __init__(self, new_host, client_key, engine: str = "llama.cpp", model: str = _WEIGHTS) -> None:
         self.machine, self.client_key = new_host(environment=_ENVIRONMENT), client_key
         self.name, self.host = self.machine.container, ssh_options(self.machine, client_key)
-        self.engine, self.stand_in = engine, "llama-server" if engine == "llama.cpp" else "vllm"
+        self.engine, self.stand_in = engine, "llama-server" if engine == "llama.cpp" else engine
         self.run("deploy", "--engine", engine, "--model-path", model)
 
     def run(self, command: str, *options: str) -> str:
@@ -75,13 +76,13 @@ class _Deployment:
 
     def engine_pids(self) -> list[int]:
         """推論引擎的程序；vLLM 另有監管程序（引擎的父程序），排在引擎之前。"""
-        if self.engine == "llama.cpp":
+        if self.engine != "vllm":
             return pids_named(self.name, self.stand_in)
         (engine,) = pids_named(self.name, self.stand_in)
         return [int(in_host(self.name, "awk", "/^PPid:/ {print $2}", f"/proc/{engine}/status")), engine]
 
     def kill_the_engine(self) -> None:
-        (engine,) = pids_named(self.name, "llama-server")
+        (engine,) = pids_named(self.name, self.stand_in)
         send_signal(self.name, engine, "KILL")
         wait_until_gone(self.name, engine)
 
@@ -682,16 +683,25 @@ def _configuration_of_the_engine(container: str) -> str:
     return path
 
 
-def test_every_start_of_basalt_has_a_configuration_file_of_its_own(new_host, client_key):
-    machine = new_host(environment=_ENVIRONMENT)
-    name, host = machine.container, ssh_options(machine, client_key)
+def test_basalt_status_says_what_the_running_engine_loaded_and_every_start_has_its_own_configuration(
+    new_host, client_key
+):
+    host = _Deployment(new_host, client_key, "basalt", "/models/local.basalt")
+    name = host.name
 
     def run(command: str, *options: str, expected: int = 0) -> str:
-        code, out, err = risu(command, *host, *options)
+        code, out, err = risu(command, *host.host, *options)
         assert code == expected, (command, out + err)
         return err
 
-    run("deploy", "--engine", "basalt", "--model-path", "/models/local.basalt")
+    passed = "正在執行：程序、模型與 Key 的檢查都通過。"
+
+    def saved(model: str) -> str:
+        return f"已保存的設定：引擎 basalt，名稱 class-llm，模型 {model}，context 8192"
+
+    def loaded(model: str, alias: str = "class-llm", context: int = 8192) -> str:
+        return f"載入的設定：名稱 {alias}，模型 {model}，context {context}"
+
     first = _configuration_of_the_engine(name)
     assert _configurations(name) == [first]
 
@@ -708,6 +718,8 @@ def test_every_start_of_basalt_has_a_configuration_file_of_its_own(new_host, cli
         expected=1,
     )
     assert left() == before
+    # 失敗的 switch 寫下的設定檔不是執行中引擎讀的那一個：context 照舊是 8192。
+    assert host.status() == [passed, saved("/models/local.basalt"), loaded("/models/local.basalt"), *host.services()]
 
     # 下一次啟動用新的設定檔；舊服務結束之後，之前啟動的設定檔都刪除。
     in_host(name, "rmdir", blocked)
@@ -728,5 +740,108 @@ def test_every_start_of_basalt_has_a_configuration_file_of_its_own(new_host, cli
         assert service_pids(name) == running
     in_host(name, "rm", "/usr/local/bin/mktemp")
 
+    # 路徑有中文，開頭是 //，中間有 /./ 與 ..：引擎回報整理過的路徑，指的是同一個檔。
+    typed, tidied = "//models/./課堂/../課堂/模型.basalt", "//models/課堂/模型.basalt"
+    in_host(name, "sh", "-c", "mkdir -p /models/課堂 && cp /models/local.basalt /models/課堂/模型.basalt")
+    host.run("switch", "--engine", "basalt", "--model-path", typed)
+    assert host.status() == [passed, saved(typed), loaded(tidied), *host.services()]
+
+    # 換成路徑、名稱與 context 都不同的模型，再把原來的 risu.env 放回去：執行中的仍是換過的。
+    record = f"{_BASALT}/risu.env"
+    kept = in_host(name, "cat", record)
+    host.run("switch", "--engine", "basalt", "--model-path", "/models/local.basalt", "--name", "course",
+             "--context", "4096")
+    in_host(name, "sh", "-c", 'cat > "$1"', "sh", record, input=kept)
+    assert host.status() == [
+        "和保存的設定不同：執行中的模型或設定不是已保存的。",
+        "名稱：已保存 class-llm；執行中 course",
+        f"模型：已保存 {typed}；執行中 /models/local.basalt",
+        "context：已保存 8192；執行中 4096",
+        saved(typed), loaded("/models/local.basalt", "course", 4096), *host.services(),
+        f"載入已保存的設定：{host.command('restart')}",
+    ]
+    host.run("restart")  # 照那個指令做，保存的與執行中的又相同
+
+    # 引擎不回答模型的查詢：是沒有回應。
+    again = [f"稍後再看一次：{host.command('status')}", f"一直這樣時重新啟動：{host.command('restart')}"]
+    facts = [saved(typed), *host.services()]
+    set_behaviour(name, "props-delay", "held")
+    assert host.status() == [_NO_ANSWER, "推論引擎沒有回答模型的查詢。", *facts, *again]
+    clear_behaviour(name, "props-delay")
+
+    # 回了錯誤：無法判斷，不算沒有回應。
+    set_behaviour(name, "props-status", "500")
+    assert host.status(1) == [_UNKNOWN, "推論引擎以 HTTP 500 回應，無法得知載入的模型。", *facts, *again]
+    clear_behaviour(name, "props-status")
+
+    # 回答裡沒有路徑：看不懂，不說「不同」。
+    set_behaviour(name, "props-text", '{"model_alias": "class-llm"}')
+    unread = "看不懂推論引擎的回答，無法得知載入的模型。"
+    told = [_UNKNOWN, unread, saved(typed), "載入的設定：名稱 class-llm，context 8192", *host.services(), *again]
+    assert host.status(1) == told
+    clear_behaviour(name, "props-text")
+
+    # 回答完整，但引擎說它沒有載入模型，或名稱含跳脫字元：看不懂，不說「不同」。
+    for answer, answered in (
+        ({"model_alias": "class-llm", "model_path": typed, "is_sleeping": True}, loaded(typed)),
+        ({"model_alias": 'class"llm', "model_path": typed}, f"載入的設定：模型 {typed}，context 8192"),
+    ):
+        set_behaviour(name, "props-text", json.dumps(answer, ensure_ascii=False))
+        assert host.status(1) == [_UNKNOWN, unread, saved(typed), answered, *host.services(), *again]
+        clear_behaviour(name, "props-text")
+
+    # 引擎結束：部分執行。
+    model = "/models/local.basalt"
+    host.run("switch", "--engine", "basalt", "--model-path", model)
+    host.kill_the_engine()
+    (gateway,) = pids_named(name, "caddy*")
+    partly = [_PARTLY, "推論引擎沒有在執行。", _NOT_ASKED, saved(model), f"Gateway：PID {gateway}，port 18081"]
+    assert host.status() == [*partly, f"重新啟動：{host.command('restart')}"]
+
+    # 保存的模型檔不完好：不給 restart，改給停止與重新載入。
+    in_host(name, "touch", "-d", "2001-02-03 04:05:06", model)
+    switch = command_words(host.machine, client_key, "switch", "--engine", "basalt", "--model-path", model)
+    assert host.status() == [
+        *partly,
+        "已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。",
+        f"先停止服務：{host.command('stop')}",
+        f"重新載入模型：{command_text(['risu', *switch])}",
+    ]
+
     run("stop")
+    assert host.status() == [_STOPPED, _NOT_ASKED, saved(model)]
     assert _configurations(name) == []
+
+
+def test_basalt_status_says_leftover_services_and_a_foreign_program_on_the_engine_port(new_host, client_key):
+    host = _Deployment(new_host, client_key, "basalt", "/models/local.basalt")
+    name, record = host.name, f"{_BASALT}/risu.env"
+
+    # 保存的設定不在，服務還在：是殘留服務，印出的 stop 指令可以直接執行。
+    in_host(name, "mv", record, "/root/risu.env")
+    conclusion, step = host.status()
+    assert conclusion == "殘留服務：Basalt 沒有保存的設定，但 RISU 啟動的服務還在執行。"
+    program, *words = shlex.split(step.removeprefix("停止它們："))
+    assert (program, words) == ("risu", command_words(host.machine, client_key, "stop", "--engine", "basalt")), step
+    code, out, err = risu(*words)
+    assert code == 0, out + err
+    assert service_pids(name) == [[], [], [], []]
+    in_host(name, "mv", "/root/risu.env", record)
+
+    # 引擎的 port 被別的程式占用：說出 port、PID 與程式，要先處理它；Gateway 還在，它收不到任何請求。
+    host.run("restart")
+    host.kill_the_engine()
+    foreign = start_foreign(name, 18080)
+    (gateway,) = pids_named(name, "caddy*")
+    assert host.status() == [
+        _PARTLY,
+        "推論引擎沒有在執行。",
+        f"Port 18080 被別的程式占用：python3（PID {foreign}）。",
+        _NOT_ASKED,
+        "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。",
+        "已保存的設定：引擎 basalt，名稱 class-llm，模型 /models/local.basalt，context 8192",
+        f"Gateway：PID {gateway}，port 18081",
+        "先處理占用 port 的那個程式，再做下面的步驟。",
+        f"重新啟動：{host.command('restart')}",
+    ]
+    assert foreign_received(name, 18080) == []

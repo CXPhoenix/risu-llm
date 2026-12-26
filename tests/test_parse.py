@@ -892,8 +892,8 @@ def test_status_reports_leftover_services_an_operation_in_progress_and_a_script_
         1, _text("無法判斷狀態：檢查沒有做完。", open_line, _SAVED_LINE, _GATEWAY_LINE, stop), ""
     )
     assert status(1, _ENGINE_UP) == (1, "", "")
-    # 沒有回報保存的設定，也沒有檢查結果（Basalt 的腳本）：不加任何東西。
-    assert status(0, _ENGINE_UP) == (0, "", "")
+    # 以 0 結束而沒有回報保存的設定，也沒有檢查結果：檢查沒有做完；回報過的照樣說出。
+    assert status(0, _ENGINE_UP) == (1, _text("無法判斷狀態：檢查沒有做完。", _ENGINE_LINE), "")
     # 有檢查結果，卻看不懂保存的設定：檢查沒有做完；仍說出原因，也不漏掉沒有檢查 Key 的 Gateway。
     unread = "saved\tllama.cpp\tclass-llm\t/m/a.gguf\t8192\tNone"
     incomplete = "無法判斷狀態：檢查沒有做完。"

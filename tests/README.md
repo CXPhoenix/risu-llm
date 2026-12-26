@@ -65,7 +65,7 @@ finally:
 |---|---|---|
 | `llama-server` | `/health` 與 `/v1/health` 公開；`/props`（`model_alias`、`model_path`）與 `/v1/models` 要 Key | llama.cpp b12864 `tools/server/server-http.cpp`、`server-context.cpp` |
 | `vllm` | 只有 `/v1` 開頭的路徑要 Key；`/v1/models` 的 `root` 是模型路徑 | vLLM 0.24.0 `vllm/entrypoints/openai/models/serving.py`、`vllm/entrypoints/serve/utils/server_utils.py` |
-| `basalt` | `/health`（含 `loaded`）公開；`/props` 與 `/v1/models` 要 Key | Basalt v0.10.0 `serve/handler.py`、`serve/handler_pages.py` |
+| `basalt` | `/health`（含 `loaded`）公開；`/props` 與 `/v1/models` 要 Key。`/props` 的 `model_path` 是整理過的絕對路徑，`chat_template`（縮短）裡有看起來像欄位的文字；JSON 不跳脫非 ASCII 字元 | Basalt v0.10.0 `serve/handler.py`（`/health`；JSON 第 342–389 行）、`serve/handler_pages.py` 第 23–56 行、`serve/frontend.py` 第 114–133 行 |
 
 讀 Key 的方式也照固定版本：
 
@@ -97,7 +97,8 @@ finally:
 | `stream-redirect` | 同 `models-redirect`，用在串流的對話請求（記下 `chat` 之後） |
 | `models-delay` | 內容是秒數，或 `held`（等到行為檔移除）；帶有效 Key 的 `GET /v1/models` 記下 `models` 後延遲回覆 |
 | `models-status` | 內容是 HTTP status；帶有效 Key 的 `GET /v1/models` 以它回覆（在 `models-delay` 之後） |
-| `props-status` | 內容是 HTTP status；帶有效 Key 的 `GET /props` 以它回覆 |
+| `props-delay` | 內容是秒數，或 `held`（等到行為檔移除）；帶有效 Key 的 `GET /props` 延遲回覆 |
+| `props-status` | 內容是 HTTP status；帶有效 Key 的 `GET /props` 以它回覆（在 `props-delay` 之後） |
 | `props-text` | 帶有效 Key 的 `GET /props` 以 200 回覆這段文字（`props-status` 優先） |
 | `loading` | 內容是 `503`：每個路徑的 GET 與 POST 都在檢查 Key 之前回 503，像載入模型中的 llama.cpp |
 | `accept-any-key` | 任何請求（不論帶不帶 Key）都當成帶了有效 Key |
