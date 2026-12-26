@@ -2,7 +2,7 @@
 id: T-0011
 title: "Downloads continue, and revisions live side by side"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0009]
 ---
 
@@ -257,3 +257,149 @@ Decided by the master under the user's advance acceptance of 2026-12-24. The use
 - Adjustments 2 to 7, the dropped row 16, the new rows 18 and 19 and the three parts are accepted.
 - The user has not agreed to a download from the real hub. Without that, the supplementary evidence is the measurement of 2026-12-24, and the
   ticket says what it does not show.
+
+### 2026-12-26 — stage 5, coverage report table
+
+Brought up to date after the corrections of the review. Commit a453669, clean tree, the 16 test files that this ticket affects:
+
+- Windows, `uv run pytest -n 2 --cov=risu --cov-report=term-missing`: 149 passed, exit 0. Coverage: `cli.py` and
+  `deploy.py` 98 %, `preflight.py` 100 %, `transport.py` 94 %, `terminal.py` 75 %, total 96 %.
+- Linux (WSL), the same command and files: 148 passed, 1 failed, exit 1. The failure is
+  `test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded` in `test_one_operation.py`: the recorded start of the operation was one
+  second before the time that the test had read earlier. The clock of WSL ran about 5.6 % too fast that day and was set back every 29 seconds or
+  so, by about 1.6 seconds; its log shows such a step in the second of the failure. This ticket changed neither the test nor the code that
+  records the time. The test was not relaxed. That file alone, once more on the same commit: 8 passed,
+  exit 0. The clock was still wrong then.
+
+The full run is the final gate. Left out until then: `test_coverage.py`, `test_exec_record.py`, `test_own_processes.py`, `test_prepare.py`,
+`test_remote_script.py`, `test_shortened_limits.py`, `test_terminal.py`, `test_transport.py`. The seam is always the installed `risu`
+command against an sshd container. The new tests are in `test_downloads.py`: L is the test of llama.cpp, V that of vLLM (a whole repository), B
+that of Basalt. The scripts that run on the Remote Host, `hub_download.py` among them, have no coverage number.
+
+| # | Seam | Tests | Measured coverage | Acceptance criterion | Uncovered, and why |
+|---|---|---|---|---|---|
+| 1 | CLI | L, V, B; L also after `main` has moved to a commit with the same model file, V also with two weight files: with an older revision on the host, and after a new commit with the same weights | remote scripts have no number | AC-28; section 5: 9 | An interruption by a real disconnect: T-0021 |
+| 2 | CLI | L, V, B | as above | refused look-up | A look-up that gets no answer: its limit of 60 seconds has no test |
+| 3 | CLI | L, V, B | as above | refused download | — |
+| 4 | CLI | L, V, B | as above | AC-12; section 1: 27, section 3: 23 | — |
+| 5 | CLI | L, V, B | as above | AC-28 | — |
+| 6 | CLI | V | as above | files left out | The other excluded endings: one list |
+| 7 | CLI | L; V for the sum of two files that fit one by one | as above | D3 | Basalt: same function |
+| 8 | CLI | L | as above | D3 | — |
+| 9 | CLI | L | as above | D3 | — |
+| 10 | CLI | L | as above | AC-28 | — |
+| 11 | CLI | L | as above | content compared | A second download that differs again: tried once with a made-up library |
+| 12 | CLI | L | as above | AC-28 | A connection that ends early without an error: tried once with `huggingface_hub` 0.34.0 |
+| 13 | CLI | L | as above | reuse | Links that cannot be used or made: tried once with a made-up library |
+| 14, 15 | CLI, process list of the host | `test_the_token_reaches_only_the_download_step`, `test_the_hosts_own_token_reaches_only_the_download_step`, 3 Inference Engines | as above | AC-49; section 9: 1 to 4 | — |
+| 17 | CLI | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, Basalt | as above | v0.1.0 | — |
+| 18 | CLI | L, with `/workspace` as one small file system | as above | full disk | A quota, and a file without a SHA-256: tried once. Basalt and vLLM: same function |
+| 19 | CLI | L, V, B; L also when the new file does not fit, V also when the hub refuses the weights | as above | a changed model file | A file with a size but no SHA-256 that does not fit, which the message must not name: the stand-in cannot state that |
+| – | CLI | V: a commit that is not 40 hexadecimal characters, a file name that leaves the repository | as above | design, step 1 and adjustment 3 | — |
+| – | CLI | `test_deployment.py`, Basalt: `status` names the model file | as above | the messages about space | — |
+
+Missed lines: `cli.py` 108-109, 630, 763-764, 796, 803, 813, 821 (on Linux also 218, 226); `deploy.py` 92, 138, 142, 148, 157, 210, 615;
+`transport.py` 102, 107, 116, 164, 168; `terminal.py` 13 lines, tested by `test_terminal.py` in the full run. None was added by this ticket.
+
+Not tested at all: the progress report of every 60 seconds (seen once with a shorter interval), a host without Python 3.10 or later, where uv
+fetches one for Basalt, and two files of the same name and content in one repository, which do not share a partial file (tried once with a
+made-up library). What was tried once was tried on the code of that time, not again on a453669.
+
+Every slice was seen to fail before its code was written, except these, which passed at once. Each was proved with one temporary change of the
+product code that made the test fail:
+
+- llama.cpp: rows 4 and 9; the exit status of rows 2 and 3; in row 19 a file with only another time, and refused files.
+- vLLM: rows 2 to 6; in row 19 a file with a SHA-256 and one without; the sum of two files in row 7, the commit and the file name from the hub.
+- Basalt: rows 2 to 5, 14, 15 and 17.
+- The Gateway as part of "same service processes".
+
+### 2026-12-26 — different from the plan
+
+- Files without a SHA-256 are fetched with the same function as the large ones, through a partial file, not with `hf_hub_download`: 1.33.0
+  deletes the old file before it fetches the new one. Accepted by the master.
+- The signature is `fetch(root, repo, revision, token, say, file=None, recheck=False)`. `fetch_model` of Basalt always takes four values;
+  the fourth is empty or not.
+- The partial file of a file with a SHA-256 is in the folder of the repository, named after the file and the first 12 characters of the SHA-256.
+  A new commit with the same model file continues it. This replaces the known limit of 2026-12-24 about a branch that moved.
+- Files that were there before are replaced together, after every file of the request has been downloaded and compared.
+- When the disk is full, the download gives back up to 64 MiB of its partial file, so that `risu restart` works before space is made. This
+  replaces "there is no reserve" of the comparison above.
+- When the same commit is requested again and one of its files has a partial file, RISU continues at once and does not look for equal files in
+  other revisions: the earlier run has done that.
+
+### 2026-12-26 — stages 6 and 7, findings and dispositions
+
+Reviewed: b48de9f against 9b38fe2, by five fresh read-only contexts: Standards, Spec, old against new behaviour, security candidates, and an
+independent check of the candidates. No confirmed finding of severity high. Decided by the master under the user's advance acceptance of 2026-12-24. The user has
+not reviewed them. Security report:
+[security-T-0011.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0011.md).
+
+| Finding | Disposition |
+|---|---|
+| The messages about space say that `risu status` names the model file; for Basalt it did not (medium) | Corrected: a line of its own |
+| After a full disk `risu restart` was refused, because not even the record of the operation could be written (medium; confirmed by a test) | Corrected: up to 64 MiB are given back |
+| When a changed vLLM model was fetched again and the weights were refused, small files had already been replaced (medium) | Corrected: replaced together at the end |
+| No total before a whole repository, no file name in the progress (medium) | Corrected: total, repository and commit once, file name in the progress |
+| A new commit with the same model file started from the beginning | Corrected: see "different from the plan" |
+| A rerun compared older revisions again before it continued | Corrected |
+| With `huggingface_hub` 0.x one kind of connection error still showed the query part of an address | Corrected; tried once with 0.34.0 |
+| A message said that a rerun continues when it would not, or did not say so when it would | Corrected: only when received data is there and the hub did not refuse |
+| The message about space named an old file although nobody knew whether it differed | Corrected: only files that are known to differ |
+| No reason was given when a changed file was fetched again | Corrected |
+| The look-up had no time limit, and its error did not say what had failed | Corrected: 60 seconds, "look-up failed" |
+| Tests that could not turn red: the sum over several files, values from the hub, the Gateway | Corrected |
+| Comments and documents that said more than the code does | Corrected |
+| Files above 50 GB might be refused without a range (rated high) | Refuted by the measurement of 2026-12-24: 65.4 GB, a request without a range got 200 and the full length; about 1 MB was read |
+| Commits of 64 characters; old files that share their content with another revision; the older transfer switch of the library | Not changed |
+
+**Second review**, one fresh read-only context, 9b38fe2 to 556c1a0: one medium, four low. Decided by the master in the same way.
+
+| Finding | Disposition |
+|---|---|
+| Two corrections together: with a new commit after an interruption, the weight files that were already complete were fetched again (medium; confirmed by a test) | Corrected in a453669: other revisions are left out only when the folder of this commit was there before. No further review; the master reads the change |
+| The stand-in also held files shorter than the point where it stops, which cost a minute | Corrected |
+| A comment about refusals by the hub was wrong for 429 | Corrected; the message does not say that a rerun continues, although it does |
+| A new vLLM revision with only other settings says "0.00 GB" and that it can take long | Not changed |
+| No test turns red if an old file without a SHA-256 is named again when space is short | In the coverage table |
+
+**Known limits, added.**
+
+- If a new commit is requested after an interruption and that run is interrupted while it still compares files of other revisions, the next run
+  can fetch complete files again. The result is right.
+- If the saved model is intact, `switch` to another revision that is on the host compares only the size. A file that somebody changed there
+  without changing its size is loaded, also when two revisions share it. This is weaker than `main`, which noticed the changed time. The
+  same holds after a failed download, when the Operator switches to another revision and back.
+- A partial file whose content is no longer requested stays on the disk. So does a complete older revision.
+- If the hub gives no size, the file is downloaded each time, and neither its length nor its content is checked.
+- A download that just fits may use the whole disk. Later operations can then be refused because their record cannot be written.
+- The space that is given back is no guarantee: a partial file below 64 MiB gives only what it has, and other commands may need more. What
+  `restart` needs with vLLM was not measured. A `restart` that fails for lack of space leaves a temporary copy of Caddy behind.
+- Basalt no longer uses the cache of the Hugging Face library on the host. `--model-path` uses a file that is there.
+- To go back to a Basalt revision on the host, the hub must answer. Without the hub, `risu switch --model-path` with the path of that
+  file works.
+- Errors 5xx of the hub are retried for about two seconds.
+- Space that the file system keeps for root counts as not available.
+- A mirror that sends private models back to huggingface.co gets no token there, so the download is refused.
+- With a model path that is a folder instead of a file, the error comes only after the download.
+- If the hub states a larger size than the file has, every rerun is refused.
+- A file of the repository whose own name ends in `.part` can be taken for a partial file.
+
+**What the evidence does not show.** No download from the real hub was interrupted and continued. Measured there on 2026-12-24: ranges after the
+redirect, the end of a file, and a file of 65.4 GB without a range. Tried once, on Python 3.8.10 with the real `huggingface_hub` 0.34.0
+(urllib3 2.2.3 and 1.26.20) against the stand-in: a killed, a reset and an early ended download were continued, a whole repository was complete, every
+SHA-256 was equal, and the second server got no `Authorization`. No real Remote Host was used.
+
+### 2026-12-26 — end to end
+
+The command line program, installed from the wheel of a453669 in an environment of its own, on Windows, against six throw-away containers with
+sshd and stand-ins for the hub and the Inference Engines. All commands ended as expected; their output was read.
+
+- With each Inference Engine: a first `deploy` whose download was ended half-way, the same command again, `status`, `verify`, `switch` to the
+  other revision, `switch` back, `restart`, `status`, `stop`. Seen: the second `deploy` asked for the model file from the size of the partial
+  file; `status` during the download named the operation, and the services kept their processes; the way back made no file request; at the end both
+  revisions were on the host, without a partial file. vLLM had two weight files; the first was not fetched again.
+- On a Deployment that v0.1.0 had made, with each Inference Engine: `status`, `switch` to the newer revision, `verify`, `switch` back, `status`,
+  `stop`. The key stayed the same.
+- No output contained a key.
+
+Not used: the real hub, a real Remote Host, a real Inference Engine.
