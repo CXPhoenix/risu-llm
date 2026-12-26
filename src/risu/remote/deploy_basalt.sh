@@ -37,7 +37,7 @@ BASALT_SHA256_AMD64=9770620da927d1cb6e6d3e0a5235f04f3cd12d49457ae837060ded083325
 HUB_VERSION=2.8.0
 # Ubuntu 22.04 這類 glibc 低於 2.38 的主機：官方預先編譯版無法直接執行。做法是把 Ubuntu 24.04 的
 # glibc 與 libstdc++ 解到私有目錄，再用 patchelf 讓 Basalt 的執行檔改用它們；不動系統的函式庫。
-# Launchpad 保留發佈過的每個版本；archive.ubuntu.com 只留最新的，釘住的檔案會消失。
+# archive.ubuntu.com 會移除被取代的版本；Launchpad 仍提供這三個釘住的檔案。
 SYSROOT_URL=https://launchpad.net/ubuntu/+archive/primary/+files
 LIBC_DEB=libc6_2.39-0ubuntu8.13_amd64.deb
 LIBC_SHA256=e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f

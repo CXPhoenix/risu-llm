@@ -14,7 +14,7 @@ LLAMA_FILE=llama-b12864-bin-ubuntu-cuda-12.8-x64.tar.gz
 LLAMA_SHA256=44a8a31f0e29647e4599656d27f1b50b39c3c32e294574edcc4e52d185e82f6e
 CUDART_FILE=cudart-llama-b12864-bin-ubuntu-cuda-12.8-x64.tar.gz
 CUDART_SHA256=24f4f75dccece3b3cdb77250ead9875c545c853a08b12b5368f42bce7a8a5e66
-# Launchpad 保留發佈過的每個版本；archive.ubuntu.com 只留最新的，釘住的檔案會消失。
+# archive.ubuntu.com 會移除被取代的版本；Launchpad 仍提供這三個釘住的檔案。
 SYSROOT_URL=https://launchpad.net/ubuntu/+archive/primary/+files
 LIBC_DEB=libc6_2.39-0ubuntu8.13_amd64.deb
 LIBC_SHA256=e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f

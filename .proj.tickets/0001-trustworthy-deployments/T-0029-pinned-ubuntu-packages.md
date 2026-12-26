@@ -168,3 +168,16 @@ One fresh read-only reviewer read 8bd2701 for project rules, requirements and se
 `curl` without `-f` and `-L`: 4 failed. Before the corrections both gave 6 passed.
 
 Still open: the user's answer about the approval, the run on a real Ubuntu 22.04 and the final gate.
+
+### 2026-12-26: committee
+
+All three members agree with ef5f47c; no change is required. After their remark, the comment above the address in both scripts says only what is
+certain: `archive.ubuntu.com` removes replaced versions, and Launchpad still has these three files. Nothing else in the product changed, so the tests
+were not run again; the final gate covers it.
+
+The master checked two points that the reviewers could not:
+
+- For these two scripts the CLI only distinguishes exit status 0 from any other, so 1 instead of 22 after a failed download has no effect.
+- The old address is nowhere left in `src/`, README.md or `tests/`, except in the frozen files of v0.1.0.
+
+Still open: the user's answer about the approval, the run on a real Ubuntu 22.04 and the final gate.
