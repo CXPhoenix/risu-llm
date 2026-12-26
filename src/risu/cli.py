@@ -519,6 +519,14 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact, results: list[depl
         if fact.other:
             refusal += _other_deployment(fact.family)
         report = refusal
+    elif isinstance(fact, deploy.Different) and command == "restart":
+        saved = _first(results or [], deploy.Saved)
+        engine = saved.engine if saved else args.engine
+        steps = _reload_steps(
+            args, engine, fact.model, fact.executable, fact.running, [], fact.options,
+            fact.options[:1] == ("--model-path",),
+        )
+        report = refusal = "\n".join(["要重新啟動推論引擎，而它需要的檔案和載入時不同，或不在。", *steps])
     elif isinstance(fact, deploy.Different):
         differences = [item for item in results or [] if isinstance(item, deploy.Difference)]
         report = refusal = _different(args, fact, differences)
@@ -718,6 +726,18 @@ def _finish(args: argparse.Namespace, stream: _Stream, status: int) -> int:
             print(f"重新啟動：{_command(args, 'restart', engine)}")
         elif stopped:  # restart 會停止還在執行的那一個；status 另外看保存的檔案與占用 port 的程式
             print(f"看原因與下一步：{_command(args, 'status', engine)}")
+    if args.command == "restart" and status != 0 and not stream.refused:
+        checks = [item for item in stream.results if isinstance(item, deploy.Check)]
+        states = [item.state for item in stream.results if isinstance(item, deploy.Service)]
+        saved = _first(stream.results, deploy.Saved)
+        engine = saved.engine if saved else args.engine
+        if states == ["stopped"] * 2 and not any(check.reason == "foreign" for check in checks):
+            step, command = "重新啟動", "restart"
+        elif states == ["listening"] * 2 and any((check.item, check.result) == ("reply", "fail") for check in checks):
+            step, command = "再確認一次", "verify"
+        else:
+            step, command = "看原因與下一步", "status"
+        print(f"{step}：{_command(args, command, engine)}", file=sys.stderr)
     if status != 0:
         return EXIT_FAILED
     if args.command == "restart":

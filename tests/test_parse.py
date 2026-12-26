@@ -988,7 +988,7 @@ def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsy
             for line in lines:
                 stream("stdout", f"RISU-FACT\t{line}\n")
         assert (stream.refused, tuple(capsys.readouterr())) == (False, ("", named)), command
-    assert _script_ends(capsys, "restart gpu", 1, *lines) == (1, "", named)
+    assert _script_ends(capsys, "restart gpu", 1, *lines) == (1, "", named + "看原因與下一步：risu status gpu\n")
     assert _script_ends(capsys, "restart gpu", 0) == (0, "\n要顯示 API Key：risu key gpu\n", "")
     assert _script_ends(capsys, "stop gpu", 0) == (0, "", "")
 
@@ -1044,6 +1044,59 @@ def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsy
     # 沒有做的檢查不說成沒有通過。
     assert _script_ends(capsys, "verify gpu", 1, saved, *lines[2:4]) == (1, "", "")
     assert _script_ends(capsys, "verify gpu", 0, saved, _PROCESS_OK, _MODEL_OK, _KEY_OK) == (0, "", "")
+
+
+def test_a_refused_restart_says_how_to_reload_the_model(capsys):
+    first = "要重新啟動推論引擎，而它需要的檔案和載入時不同，或不在。"
+    untouched = "這次的 restart 沒有執行，主機上沒有任何變更。"
+    changed = "different\tchanged\tintact\trunning\t--model-path\t/m/a.gguf"
+    # 引擎取自保存的設定。
+    assert _script_ends(capsys, "restart gpu -p 2222", 1, _HOST_SAVED, changed) == (1, "", _text(
+        first,
+        "已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。",
+        "先停止服務：risu stop gpu -p 2222 --engine llama.cpp",
+        "重新載入模型：risu switch gpu -p 2222 --engine llama.cpp --model-path /m/a.gguf",
+        untouched,
+    ))
+    # 沒有看得懂的保存設定時，引擎取自這次給的。
+    gone = "different\tintact\tmissing\tstopped\t--repo\tr/m\t--file\ta.gguf\t--revision\tc0"
+    assert _script_ends(capsys, "restart gpu --engine vllm", 1, gone) == (1, "", _text(
+        first,
+        "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。",
+        "沒有安裝的話先執行：risu prepare gpu --engine vllm",
+        "重新載入模型：risu switch gpu --engine vllm --repo r/m --file a.gguf --revision c0",
+        untouched,
+    ))
+
+
+def test_a_failed_restart_says_the_next_step(capsys):
+    saved = "saved\tvllm\tclass-llm\t/m/dir\t8192\t2"
+    stopped = ("service\tengine\tstopped\t18080\t", "service\tgateway\tstopped\t18081\t")
+    listening = (_ENGINE_UP, _GATEWAY_UP)
+    empty = "check\tsaved\treply\tfail\tempty"
+    foreign = "check\tsaved\tprocess\tfail\tforeign\t18080\t7\tcaddy"
+    target = "gpu -p 2222 --engine vllm"
+    restart, verify = f"重新啟動：risu restart {target}", f"再確認一次：risu verify {target}"
+    look = f"看原因與下一步：risu status {target}"
+    for lines, step in (
+        (stopped, restart),
+        ((empty, *stopped), restart),
+        ((empty, *listening), verify),
+        ((foreign, *stopped), look),
+        (listening, look),
+        ((empty, _ENGINE_UP, stopped[1]), look),
+        ((stopped[0],), look),
+    ):
+        code, out, err = _script_ends(capsys, "restart gpu -p 2222", 1, saved, *lines)
+        assert (code, out, err.splitlines()[-1]) == (1, "", step), lines
+    # 沒有回報保存的設定時，引擎取自這次給的；沒給就不帶。
+    assert _script_ends(capsys, "restart gpu --engine llama.cpp", 1, *stopped) == (
+        1, "", "重新啟動：risu restart gpu --engine llama.cpp\n",
+    )
+    assert _script_ends(capsys, "restart gpu", 1) == (1, "", "看原因與下一步：risu status gpu\n")
+    # 被拒絕的 restart 沒有下一步。
+    code, out, err = _script_ends(capsys, "restart gpu", 1, "busy\tswitch\tclassic\t1766480000")
+    assert err.splitlines()[-1] == "這次的 restart 沒有執行，主機上沒有任何變更。", err
 
 
 def test_every_reason_of_a_check_has_its_own_sentence(capsys):

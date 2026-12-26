@@ -96,13 +96,16 @@ if [[ "$ACTION" == deploy ]]; then
     risu_require_model classic
   fi
 fi
-if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
-  manager check-key
-fi
 # 把這次操作寫進紀錄，連同之前的服務狀態。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart || "$ACTION" == stop ]]; then
   earlier="$(earlier_state classic "$APP/config.json" 2>/dev/null)" || earlier=unknown
   risu_record "$earlier"
+fi
+# restart 只在有服務執行時說會中斷請求：由程序判斷的 earlier 交給 manager.py，指令列不變。
+[[ "$ACTION" != restart ]] || export RISU_EARLIER=$earlier
+# 操作紀錄之後才檢查：因為 Key 檔或保存的檔案而停下的指令也留下紀錄。
+if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
+  manager check-key
 fi
 # stop 不讀設定：先 Gateway 再引擎，都結束了才刪除程序紀錄與引擎讀的 Key 副本。
 if [[ "$ACTION" == stop ]]; then
@@ -118,12 +121,20 @@ if [[ "$ACTION" == deploy ]] && ! risu_saved classic; then
   risu_services classic || rc=$?
   if (( rc != 1 )); then
     echo '先停止之前留下的服務；部署完成之前沒有服務。' >&2
-    end_services classic gateway engine || exit 1
+    end_services classic gateway engine || { echo '看現在的狀態：risu status' >&2; exit 1; }
   fi
 fi
 # 保存的模型或執行檔不能用而拒絕的 deploy 也留下紀錄；在建立資料夾與任何安裝之前。
 if [[ "$ACTION" == deploy ]] && risu_saved classic; then
   manager check-saved "$running"
+fi
+# restart 在停止任何服務之前，保存的模型與推論引擎程式要完好。
+if [[ "$ACTION" == restart ]]; then
+  rc=0
+  risu_services classic || rc=$?
+  running=running
+  (( rc != 1 )) || running=stopped
+  manager check-restart "$running"
 fi
 # 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then

@@ -255,14 +255,24 @@ def vllm_binary(old, conf):
     return binary
 
 
+class Unrunnable(RuntimeError):
+    """推論引擎程式的 --help 執行不起來。"""
+
+
 def check_vllm(binary, conf):
     required = ['--host', '--port', '--served-model-name', '--max-model-len', '--max-num-seqs', '--load-format', '--api-key']
     required.extend(flag for flag, _ in vllm_memory_options(conf))
+    failure = Unrunnable
     for option in ('--help=all', '--help'):
-        result = subprocess.run([binary, 'serve', option], capture_output=True, text=True, timeout=120, env=clean_env())
-        if result.returncode == 0 and all(flag in result.stdout + result.stderr for flag in required):
-            return
-    raise RuntimeError('vllm serve 缺少必要參數或無法執行；請執行精靈的 preflight 並確認映像版本。')
+        try:
+            result = subprocess.run([binary, 'serve', option], capture_output=True, text=True, timeout=120, env=clean_env())
+        except OSError as exc:
+            raise Unrunnable(str(exc)) from exc
+        if result.returncode == 0:
+            if all(flag in result.stdout + result.stderr for flag in required):
+                return
+            failure = RuntimeError  # 執行得起來，只是缺少參數
+    raise failure('vllm serve 缺少必要參數或無法執行；請執行精靈的 preflight 並確認映像版本。')
 
 
 def server_binary(old):
@@ -280,10 +290,13 @@ def server_binary(old):
 
 def check_server(binary):
     """llama-server 要能執行、有需要的參數、看得到 CUDA 裝置；回傳 --help 的內容。"""
-    help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
+    try:
+        help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
+    except OSError as exc:
+        raise Unrunnable(str(exc)) from exc
     help_text = help_result.stdout + help_result.stderr
     if help_result.returncode:
-        raise RuntimeError('llama-server --help 執行失敗；請檢查範本的 CUDA／共享程式庫是否相容。')
+        raise Unrunnable('llama-server --help 執行失敗；請檢查範本的 CUDA／共享程式庫是否相容。')
     required = ['--api-key-file', '--alias', '--parallel', '--model', '--host', '--port', '--ctx-size', '--n-gpu-layers', '--list-devices']
     missing = [flag for flag in required if flag not in help_text]
     if missing:
@@ -728,12 +741,12 @@ def model_difference(conf):
     return ' '.join(saved), ' '.join(requested)
 
 
-def refuse_different(conf, differences, running):
+def refuse_different(conf, differences, running, executable=None):
     """回報逐項的差異、保存的模型與執行檔的狀態，然後以 1 結束。"""
     for difference in differences:
         fact('difference', *difference)
     options = [] if any(item == 'model' for item, *_ in differences) else saved_model_options(conf)
-    fact('different', model_state(conf), executable_state(conf), running, *options)
+    fact('different', model_state(conf), executable or executable_state(conf), running, *options)
     sys.exit(1)
 
 
@@ -757,12 +770,21 @@ def compare(conf, running):
         refuse_different(conf, differences, running)
 
 
+def require_intact(conf, running, unrunnable=False):
+    """保存的模型或推論引擎程式不完好時，回報保存的設定與兩者的狀態後以 1 結束。
+
+    unrunnable：執行檔在，但試過而執行不起來，當成 missing。
+    """
+    if unrunnable or (model_state(conf), executable_state(conf)) != ('intact', 'intact'):
+        report_saved(conf)
+        refuse_different(conf, [], running, 'missing' if unrunnable else None)
+
+
 def check_saved(conf, running):
-    """設定相同的 deploy：要啟動引擎（沒在執行，或 Key 改過）而保存的模型或執行檔不能用時拒絕。"""
-    if ((model_state(conf), executable_state(conf)) != ('intact', 'intact')
-            and (not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')
-                 or ENGINE_KEY.exists() and ENGINE_KEY.read_text().strip() != usable_key())):
-        refuse_different(conf, [], running)
+    """設定相同的 deploy：要啟動引擎（沒在執行，或 Key 改過）時，保存的模型與執行檔要完好。"""
+    if (not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')
+            or ENGINE_KEY.exists() and ENGINE_KEY.read_text().strip() != usable_key()):
+        require_intact(conf, running)
 
 
 def start_backend(conf):
@@ -1099,8 +1121,11 @@ def services_kept(conf, when, engine_only=False):
         raise RuntimeError(f'程序檢查沒有通過：{lost}') from None
 
 
-def start_and_check(conf, key, label):
-    """啟動引擎，它的程序、模型與回覆檢查通過才啟動 Gateway，再檢查兩個服務與 Key；前一項沒過就丟例外。"""
+def start_and_check(conf, key, label, reply_may_fail=False):
+    """啟動引擎，它的程序、模型與回覆檢查通過才啟動 Gateway，再檢查兩個服務與 Key；前一項沒過就丟例外。
+
+    回傳回覆檢查的問題；reply_may_fail 為真時回覆沒過仍繼續。
+    """
     def require(name, item, problems):
         report(item, problems, label)
         if problems:
@@ -1112,13 +1137,18 @@ def start_and_check(conf, key, label):
         require('程序檢查', 'process', check_process(conf, found, engine_only=True))
         require('模型檢查', 'model', check_model(conf, key, found))
         say('執行一次短推論……')
-        require('回覆檢查', 'reply', check_reply(conf, key, BACKEND))
-        say('Chat Completion 最終文字回覆驗證通過。')
+        reply = check_reply(conf, key, BACKEND)
+        if reply and reply_may_fail:
+            report('reply', reply, label)
+        else:
+            require('回覆檢查', 'reply', reply)
+            say('Chat Completion 最終文字回覆驗證通過。')
     start_gateway(conf)
     with services_kept(conf, label):
         found = service_states(conf)
         require('程序檢查', 'process', check_process(conf, found))
         require('Key 檢查', 'key', check_key(conf, key, found))
+    return reply
 
 
 def download(conf, recheck=False):
@@ -1905,8 +1935,9 @@ def main(action, value=None):
         # 在安裝依賴與下載之前：已保存的與這次要求的 port。
         check_ports(old, runtime_config(saved, use_overrides=True))
         return
-    if action in ('compare', 'check-saved'):
-        (compare if action == 'compare' else check_saved)(old, value)
+    checks = {'compare': compare, 'check-saved': check_saved, 'check-restart': require_intact}
+    if action in checks:
+        checks[action](old, value)
         return
     if action == 'model-source':
         print(requested_source(saved))
@@ -1949,9 +1980,9 @@ def main(action, value=None):
     if action in ('rotate-key', 'add-students'):
         change_keys(action, value, old, read_keys())
         return
-    # 設定相同的 deploy（compare 已通過）和 restart 一樣從保存的設定出發。
-    reused = action == 'deploy' and bool(old)
-    target = old.copy() if action == 'restart' or reused else input_config(saved)
+    # restart 和設定相同的 deploy（compare 已通過）從保存的設定出發。
+    reused = action == 'restart' or action == 'deploy' and bool(old)
+    target = old.copy() if reused else input_config(saved)
     target['base_url'] = input_base_url(target)
     # Keep runtime settings across a switch, but never inherit the other source's model.
     model_fields = ('repo', 'file', 'revision', 'commit', 'path', 'local_model_path', 'vault_model_path', 'llama_options')
@@ -1994,17 +2025,13 @@ def main(action, value=None):
         field = 'local_model_path' if source == 'local' else 'vault_model_path'
         target['path'] = existing_model_path(target[field], engine, source)
         say(f"使用伺服器上已有的模型：{target['path']}")
-    elif action != 'restart':
+    else:
         # 同一個倉庫而保存的模型和載入時不同：大小相符的檔案也比對內容。
         download(target, recheck=bool(old) and target['repo'] == old.get('repo') and model_state(old) != 'intact')
         # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
         requested = (target['repo'], target.get('file'), target['revision'])
         if old and requested == (old.get('repo'), old.get('file'), old.get('commit')):
             target['revision'] = old['revision']
-    elif engine == 'vllm':
-        transformers_directory(target['path'])
-    elif not Path(target['path']).is_file():
-        raise RuntimeError('原模型檔不存在；請重新下載／部署。')
     rows = read_keys(create=not old)
     KEY.chmod(0o600)  # 只有改變部署的動作收緊權限；verify 與被拒絕的指令不改。
     if CLASSROOM and old and os.getenv('STUDENT_COUNT') and os.getenv('STUDENT_COUNT') != str(len(rows)-1):
@@ -2024,36 +2051,69 @@ def main(action, value=None):
     # 照保存的設定（重新）啟動引擎之前，在停止任何服務之前確認它起得來。
     if reused and (restart_backend or not was_llama):
         # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
-        if engine == 'vllm':
-            check_vllm(target['binary'], target)
-        else:
-            check_server(target['binary'])
+        try:
+            if engine == 'vllm':
+                check_vllm(target['binary'], target)
+            else:
+                check_server(target['binary'])
+        except Unrunnable:
+            if action != 'restart':
+                raise
+            require_intact(old, 'stopped' if os.environ.get('RISU_EARLIER') == 'stopped' else 'running', unrunnable=True)
     try:
-        if was_gateway or (restart_backend and was_llama):
+        # RISU_EARLIER 是腳本在操作之前由程序判斷的服務狀態；只有 restart 有。
+        if os.environ.get('RISU_EARLIER') != 'stopped' if action == 'restart' else was_gateway or (restart_backend and was_llama):
             checked = 'Gateway' if reused and was_llama and not restart_backend else '模型與 Gateway'
             say(f'{checked} 預檢已完成；現在切換服務，進行中的請求會中斷。')
         stop_services(restart_backend)
         candidate.replace(gateway_path(target))
         activate_runtime(target)
-        start_and_check(target, rows[0][1], 'saved' if action == 'restart' else 'requested')
-        write_json(CONFIG, target)
+        if action == 'restart':
+            reply = start_and_check(target, rows[0][1], 'saved', reply_may_fail=True)
+        else:
+            reply = start_and_check(target, rows[0][1], 'requested')
+        if not reply:  # 只有 restart 會帶著沒過的回覆回來：服務留著，不寫設定
+            try:
+                write_json(CONFIG, target)
+            except OSError as exc:
+                if action != 'restart':
+                    raise
+                say(f'警告：服務已通過檢查，但寫不進設定檔，先前的紀錄仍在：{error_text(exc)}')
     except BaseException:
-        say('新設定未通過，嘗試恢復原設定與服務狀態……' if old else '部署沒有完成，正在停止服務……')
+        if action == 'restart' or not old:  # 不回到原狀：停止全部，什麼都不再啟動
+            if not old:
+                say('部署沒有完成，正在停止服務……')
+            try:
+                stop_services()
+                told = (['重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。'] if old else
+                        ['部署沒有完成；這種部署現在沒有服務在執行。', '排除原因後，再執行一次同樣的 risu deploy。'])
+            except Exception:
+                told = (['重新啟動沒有成功；服務沒有全部停止，可能仍在執行。設定與 API Key 保留。'] if old else
+                        ['服務沒有全部停止，可能仍在執行；API Key 仍保留。', '看現在的狀態：risu status'])
+            for line in told:
+                say(line)
+            if action == 'restart':
+                with contextlib.suppress(Exception):
+                    report_services(target)
+            raise
+        say('新設定未通過，嘗試恢復原設定與服務狀態……')
         try:
             # 這次沒有動過的引擎，保存的檔案不完好時停了就啟動不回來：不停它。
             stop_engine = (restart_backend or not was_llama
                            or (model_state(old), executable_state(old)) == ('intact', 'intact'))
             restore_state(old, rows, was_llama, was_gateway, snapshots, stop_engine)
-            if not old:
-                say('部署沒有完成；這種部署現在沒有服務在執行。')
-            elif was_llama:
+            if was_llama:
                 say('推論引擎已重新載入已保存的模型；目前的狀態請看 risu status。' if stop_engine else '原服務狀態已恢復。')
             else:
                 say('原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。')
         except Exception:
-            say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。' if old
-                else '服務沒有全部停止，可能仍在執行；API Key 仍保留。')
+            say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。')
         raise
+    if reply:
+        say('服務已重新啟動並留著執行，但沒有得到可用的回覆。')
+        with contextlib.suppress(Exception):
+            report_services(target)
+        sys.exit(1)
     announce(target, rows)
 
 
@@ -2099,12 +2159,12 @@ def verify_stream(conf, key):
 if __name__ == '__main__':
     atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-restart', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:
         parser.error(args.action + ' 需要學生代號或人數。')
-    if args.action not in ('compare', 'check-saved', 'key', 'rotate-key', 'add-students') and args.value:
+    if args.action not in ('compare', 'check-saved', 'check-restart', 'key', 'rotate-key', 'add-students') and args.value:
         parser.error('此動作不接受第二個參數。')
     os.umask(0o077)
     try:

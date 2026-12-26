@@ -260,7 +260,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
         return line
 
     # 引擎在執行、Key 檔改過要重啟，保存的模型檔卻換過：在停止任何服務之前拒絕。
-    run("restart")
+    run("switch", *downloaded, *older)
     in_host(name, "touch", "-d", "2002-03-04 05:06:07", weights)
     usable = in_host(name, "cat", _KEY).decode()
     write(_KEY, "Class_room-2026\n")
@@ -269,7 +269,7 @@ def test_a_deploy_with_different_settings_is_refused_and_says_how_to_switch(new_
     write(_KEY, usable)
 
     # 只剩 Gateway：啟動引擎之前，保存的執行檔要通過和首次部署相同的檢查，別處的 llama-server 不能代替它。
-    run("restart")
+    run("switch", *downloaded, *older)
     (engine_pid,) = pids_named(name, "llama-server")
     send_signal(name, engine_pid, "KILL")
     wait_until_gone(name, engine_pid)

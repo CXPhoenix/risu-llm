@@ -307,3 +307,24 @@ starts; a first `deploy` checks its inputs, then stops leftover services before 
 - Existing tests that changed: `test_deployment.py`, because the line about checked keys is no longer true when the reply is asked for; two
   in `test_cli.py`, because the model path is now checked before the executable.
 - Not tested: an invalid name or context on the Remote Host, which the CLI passes on unchecked, leaves the services alone.
+
+### 2026-12-27 — part 2 written
+
+Rows 7, 8, 9, 10 and 12: `restart` starts from the saved settings and confirms them before it stops a service; after a failure everything is
+stopped and nothing is started again; if only the reply check fails, the services keep running. The CLI names the next step.
+
+- Seen red first because the behaviour was missing: a replaced model file refused; a saved executable that cannot run; everything stopped
+  after a failure; services kept after an empty reply; the refusal and the next step in the CLI. The other cases passed at once; each was
+  seen red with the guarded point broken on purpose, and the file was restored to the same SHA-256.
+- The state before the operation reaches `manager.py` as an environment variable, not as an argument, so the command line of `restart` is
+  unchanged for whatever recognises a running operation by it.
+- Existing tests that changed: `test_own_processes.py` and `test_honest_status.py`, because a failed `restart` no longer returns to the
+  earlier services; `test_parse.py`, because a failed `restart` now names a next step; `test_different_settings.py`, which used `restart`
+  twice to start a Deployment whose model file had been replaced: `restart` refuses that now, so it uses `switch`.
+- Not tested: the sentences for services that could not all be stopped after a failed `restart` or first `deploy` (part 3 covers `restart`);
+  a vLLM executable that cannot run; settings that cannot be written after all checks passed, which was seen red and green once with a
+  temporary assertion.
+- Linux (WSL): `test_start_and_check.py`, `test_parse.py`, `test_cli.py` (69 passed), `test_own_processes.py`, `test_honest_status.py`
+  (16 passed), `test_key.py`, `test_one_operation.py`, `test_v010.py`, `test_shortened_limits.py` and `test_different_settings.py`
+  (30 passed, 1 failed). After the change to `test_different_settings.py` that file passes (2 passed); nothing else was changed after the
+  earlier runs.

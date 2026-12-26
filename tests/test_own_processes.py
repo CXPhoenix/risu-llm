@@ -226,8 +226,7 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
     _kill(name, *engines)
 
     if engine == "vllm":
-        # 新的引擎還沒監聽就結束：原本在執行的 Gateway 在引擎的 port 沒有人監聽時照樣恢復。
-        # T-0014 會改變 restart 失敗後的狀態。
+        # 新的引擎還沒監聽就結束：restart 停止全部，原本在執行的 Gateway 也不留。
         set_behaviour(name, "hold-listen")
         run_held = _start_until_engine_starts(name, "vllm", "restart", *host)
         try:
@@ -241,11 +240,15 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         finally:
             run_held.kill()
         assert code == 1, out + err
-        assert "原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。" in err.splitlines(), out + err
+        assert "重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。" in err.splitlines(), out + err
         report = json.loads(in_host(name, "cat", f"{app}/logs/startup-check.json"))
         assert (report["kind"], report["outcome"]) == ("vllm", "process_exited"), report
-        assert GATEWAY_PORT in listening_ports(name), out + err
+        assert services() == ([], []), out + err
+        assert not {18080, GATEWAY_PORT} & listening_ports(name), out + err
         clear_behaviour(name, "hold-listen")
+        # 之後的步驟要自己的 Gateway 還在：重新啟動，再結束引擎。
+        run("restart")
+        _kill(name, _supervisor(name), *pids_named(name, process))
 
     foreign = start_foreign(name, 18080, *marked)
     held = f"：python3（PID {foreign}）。"
