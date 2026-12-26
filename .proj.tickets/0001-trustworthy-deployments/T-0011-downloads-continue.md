@@ -449,3 +449,43 @@ code. The code and tests on `main` equal the gated commit a2b1d06 (292 tests on 
 
 Not done: the supplementary continuation against the real hub, because its download was not approved, and a run on a rented machine, where only
 models that are already there are approved, so that a download cannot be tested. The README is left to T-0028.
+
+### 2026-12-26 — continuation against the real hub
+
+The supplementary evidence that was missing above. The master relayed the user's consent to download this public file, without a token:
+`qwen2.5-1.5b-instruct-q4_k_m.gguf` of `Qwen/Qwen2.5-1.5B-Instruct-GGUF`, 1,117,320,736 bytes, commit
+91cad51170dc346986eccefdc2dd33a9da36ead9. The limit for all downloads together was 2.5 GB.
+
+Surface: the unchanged `hub_download.py` of `main` at e725c44 (equal to a2b1d06), started the way the deployment scripts start their Python, as
+root in one throw-away Ubuntu 24.04 container with 768 MB of memory. It was not a complete `risu deploy`: the file was compared, never loaded.
+Each round is three runs of the same command. The first is ended with SIGKILL, the second continues, the third finds the file complete.
+
+| | llama.cpp's library, `huggingface_hub` 1.33.0 | Basalt's library, 2.8.0 through `uv tool run` |
+|---|---|---|
+| Run 1: partial file at the start | 0 | 893,856,588 (see below) |
+| Run 1: partial file after SIGKILL | 566,231,040, after 45.6 s | 1,009,199,948, after 10.6 s |
+| Run 2: started at | 566,231,040 | 1,009,199,948 |
+| Run 2: smallest size of the partial file | 566,231,040 | 1,009,199,948 |
+| Run 2: rest of the file / received (estimate) | 551,089,696 / 614,912,098 | 108,120,788 / 121,226,913 |
+| Run 2: result | exit 0, 47.3 s, size and SHA-256 of the whole file correct | exit 0, 12.0 s, size and SHA-256 of the whole file correct |
+| Run 3 | exit 0, 0.5 s, about 12 kB received, file unchanged | exit 0, 0.5 s, about 12 kB received, file unchanged |
+
+The size and the SHA-256 to compare with were read from the headers of the hub on 2026-12-24 by another program. In both rounds the final file is
+the partial file itself (same inode). To save traffic, the second round did not start from nothing: its partial file was the file of the first
+round cut to 80 %.
+
+A first attempt the same day was stopped by the limit and does not count as a result. It showed only that the partial file (566,231,040 bytes)
+was kept after SIGKILL; its second run was ended by the limit before it finished. The cause was the measurement, not the product: the counter
+of the container's network card had reached 2.5 GB. A transfer of 300 MB from the same computer, without the internet, showed 3.5 to 4.3 times
+its size on that counter, because segments arrive in the container more than once. The measurement now leaves out the repeated segments; checked with the
+same kind of transfer, it is 11 to 12 % above the content. The master then allowed one more attempt with a limit of 1.8 GB, and a second limit
+of 1.7 GB on the growth of the partial files.
+
+Traffic, as estimates because what left the computer cannot be measured directly: about 0.7 GB for the first attempt and 1.54 GB for the second
+(1.34 GB of it the model file), about 2.2 GB together, packages included.
+
+The containers and the downloaded files are deleted, and the list of Docker volumes is the same as before. No disk or Docker I/O error was seen.
+
+Still not shown: a complete `risu deploy` against the real hub, a connection that breaks by itself instead of a process that is ended, a
+gated repository with a token, a repository in several files (vLLM), a real Remote Host and a real Inference Engine. The code did not change, so
+no test was run again.
