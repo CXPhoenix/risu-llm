@@ -58,18 +58,14 @@ def fetch(root, repo, revision, token, say, file=None, recheck=False):
     repo_folder = Path(root) / repo.replace('/', '--')
     sub = '' if file else 'transformers'
     home = repo_folder / hashlib.sha256(commit.encode()).hexdigest()[:12] / sub
-    started = home.is_dir()
     home.mkdir(parents=True, exist_ok=True)
 
-    # 同一個 commit 上次沒下載完：上一次執行已經為它找過別版本的檔案，直接接續，不再花時間比對。
-    reuse = not (started and any(_resumable(item) and _part(item, home, repo_folder).exists() for item in wanted))
     # 先查完全部的檔案，空間夠放所有還沒下載的部分才開始取檔。
     missing = []
     for item in wanted:
-        target = home / item.rfilename
-        if _present(target, item, repo_folder, Path(sub, item.rfilename), recheck, reuse, say):
+        target, part = home / item.rfilename, _part(item, home, repo_folder)
+        if _present(target, part, item, repo_folder, Path(sub, item.rfilename), recheck, say):
             continue
-        part = _part(item, home, repo_folder)
         if part in [other for _, _, other in missing]:
             part = target.with_name(target.name + '.part')  # 檔名與內容都相同的另一個檔：不共用一個 .part
         if not _resumable(item):
@@ -130,7 +126,7 @@ def _part(item, home, repo_folder):
     return repo_folder / f'{target.name}.{digest}.part'
 
 
-def _present(target, item, repo_folder, relative, recheck, reuse, say):
+def _present(target, part, item, repo_folder, relative, recheck, say):
     """target 已經是要的檔案（或從別的版本連結過來）時回傳 True。"""
     # 最終檔名只在下載完之後出現（有 SHA-256 的比對過內容，只有大小的核對過大小），大小相符就當作完整；
     # 保存的模型不完好時由 recheck 再比對。
@@ -142,7 +138,8 @@ def _present(target, item, repo_folder, relative, recheck, reuse, say):
         if recheck and item.size is not None and (not same or item.lfs):
             say(f'{item.rfilename} 和下載站的內容不同，重新下載。')
     target.parent.mkdir(parents=True, exist_ok=True)
-    if reuse and _resumable(item) and not target.exists():
+    # 這個檔自己已收到一部分時，接續它就好，不必花時間比對別的版本。
+    if _resumable(item) and not part.exists() and not target.exists():
         for folder in (repo_folder, *repo_folder.iterdir()):  # repo_folder：v0.1.0 的 Basalt 把模型直接放在這裡
             candidate = folder / relative
             with suppress(OSError):  # 讀不到或連結不了就照常下載

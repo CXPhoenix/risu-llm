@@ -573,6 +573,32 @@ def test_a_whole_repository_download_continues_and_leaves_the_loaded_folder_alon
     assert path == f"/workspace/models/risu-test--large-shards/{folder}/transformers", path
     assert _hashes(name, path) == _published(name, "e" * 40, _SHARD_REPO)
 
+    # A、B 兩版的第一片不同、第二片相同。A 下載到一半、B 下載完之後回到 A：第一片接續，第二片沿用 B 的。
+    a, b = "a" * 40, "b" * 40
+    published = f"/opt/risu-test/hub/repos/{_SHARD_REPO}"
+    for commit in (a, b):
+        _publish(name, commit, _SHARD_REPO, "shards")
+        # 兩片對調：大的那片（內容隨 commit 不同）排第一，傳輸才停得在它上面。
+        script = 'cd "$1" && mv "$2" swap && mv "$3" "$2" && mv swap "$3"'
+        in_host(name, "sh", "-c", script, "sh", f"{published}/{commit}", first, second)
+    in_host(name, "cp", f"{published}/{a}/{second}", f"{published}/{b}/{second}")
+    code, output, part = _kill_half_way(name, host, "switch", *shards, "--revision", a)
+    assert code == 1, output
+    size = _partial_files(name)[part]
+    _run(host, "switch", *shards, "--revision", b)
+    key = in_host(name, "cat", _KEY).decode().strip()
+    other_path = loaded_model(name, "vllm", key)[1]
+    since = clock(name)
+    _run(host, "switch", *shards, "--revision", a)
+    asked = asked_for(since)
+    assert [request for request in asked if request[1] == second] == [], asked
+    assert [request for request in asked if request[1] == first] == [("file", first, size), ("content", first, size)]
+    path = loaded_model(name, "vllm", key)[1]
+    folder = hashlib.sha256(a.encode()).hexdigest()[:12]
+    assert path == f"/workspace/models/risu-test--large-shards/{folder}/transformers", path
+    assert _hashes(name, path) == _published(name, a, _SHARD_REPO)
+    assert _hashes(name, other_path) == _published(name, b, _SHARD_REPO)
+
 
 def test_a_basalt_download_continues_and_leaves_the_file_in_use_alone(new_host, client_key):
     machine = new_host(environment={"HF_HUB_DOWNLOAD_TIMEOUT": "60"})

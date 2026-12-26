@@ -278,7 +278,7 @@ that of Basalt. The scripts that run on the Remote Host, `hub_download.py` among
 
 | # | Seam | Tests | Measured coverage | Acceptance criterion | Uncovered, and why |
 |---|---|---|---|---|---|
-| 1 | CLI | L, V, B; L also after `main` has moved to a commit with the same model file, V also with two weight files: with an older revision on the host, and after a new commit with the same weights | remote scripts have no number | AC-28; section 5: 9 | An interruption by a real disconnect: T-0021 |
+| 1 | CLI | L, V, B; L also after `main` has moved to a commit with the same model file, V also with two weight files: with an older revision on the host, after a new commit with the same weights, and back to a commit after another one with one equal weight file was downloaded | remote scripts have no number | AC-28; section 5: 9 | An interruption by a real disconnect: T-0021. A first run that the hub refused at once: read only, the same path as the last case |
 | 2 | CLI | L, V, B | as above | refused look-up | A look-up that gets no answer: its limit of 60 seconds has no test |
 | 3 | CLI | L, V, B | as above | refused download | — |
 | 4 | CLI | L, V, B | as above | AC-12; section 1: 27, section 3: 23 | — |
@@ -324,8 +324,7 @@ product code that made the test fail:
 - Files that were there before are replaced together, after every file of the request has been downloaded and compared.
 - When the disk is full, the download gives back up to 64 MiB of its partial file, so that `risu restart` works before space is made. This
   replaces "there is no reserve" of the comparison above.
-- When the same commit is requested again and one of its files has a partial file, RISU continues at once and does not look for equal files in
-  other revisions: the earlier run has done that.
+- A file that has a partial file is continued at once. Only a file without one is looked for in other revisions.
 
 ### 2026-12-26 — stages 6 and 7, findings and dispositions
 
@@ -341,7 +340,7 @@ not reviewed them. Security report:
 | When a changed vLLM model was fetched again and the weights were refused, small files had already been replaced (medium) | Corrected: replaced together at the end |
 | No total before a whole repository, no file name in the progress (medium) | Corrected: total, repository and commit once, file name in the progress |
 | A new commit with the same model file started from the beginning | Corrected: see "different from the plan" |
-| A rerun compared older revisions again before it continued | Corrected |
+| A rerun compared older revisions again before it continued | Corrected for files that are complete or have a partial file, see "review committee, round 1" |
 | With `huggingface_hub` 0.x one kind of connection error still showed the query part of an address | Corrected; tried once with 0.34.0 |
 | A message said that a rerun continues when it would not, or did not say so when it would | Corrected: only when received data is there and the hub did not refuse |
 | The message about space named an old file although nobody knew whether it differed | Corrected: only files that are known to differ |
@@ -356,7 +355,7 @@ not reviewed them. Security report:
 
 | Finding | Disposition |
 |---|---|
-| Two corrections together: with a new commit after an interruption, the weight files that were already complete were fetched again (medium; confirmed by a test) | Corrected in a453669: other revisions are left out only when the folder of this commit was there before. No further review; the master reads the change |
+| Two corrections together: with a new commit after an interruption, the weight files that were already complete were fetched again (medium; confirmed by a test) | Corrected in a453669, and more simply after the committee, see below |
 | The stand-in also held files shorter than the point where it stops, which cost a minute | Corrected |
 | A comment about refusals by the hub was wrong for 429 | Corrected; the message does not say that a rerun continues, although it does |
 | A new vLLM revision with only other settings says "0.00 GB" and that it can take long | Not changed |
@@ -364,10 +363,8 @@ not reviewed them. Security report:
 
 **Known limits, added.**
 
-- When a commit is requested again whose earlier run did not finish, complete files of other revisions are not compared again and can be fetched
-  once more. Examples: that run was interrupted while it still compared them; commit A was interrupted, then commit B, then A is requested again;
-  the first run was refused and left an empty partial file. If the space is too small for that, the command is refused until space is made. The
-  content is right in every case.
+- When an interrupted download of vLLM weights is continued, the files that had not been started are compared again with files of the same
+  size in the other revisions on the host. That takes time; RISU says that it is comparing.
 - If the saved model is intact, `switch` to another revision that is on the host compares only the size. A file that somebody changed there
   without changing its size is loaded, also when two revisions share it. This is weaker than `main`, which noticed the changed time. The
   same holds after a failed download, when the Operator switches to another revision and back.
@@ -387,7 +384,7 @@ not reviewed them. Security report:
   but the space that is needed is underestimated, and the next run downloads the file again.
 - A file system that does not report its capacity (a total of 0) counts as full, so the download is refused. `--model-path` works.
 - If the folder of a commit has been replaced by a symbolic link to another disk, downloading into it fails. The old file and the
-  services stay as they were.
+  services stay as they were. Before the next download, the command can also be refused because of the space.
 - A file of the repository whose own name ends in `.part` can be taken for a partial file.
 
 **What the evidence does not show.** No download from the real hub was interrupted and continued. Measured there on 2026-12-24: ranges after the
@@ -413,4 +410,14 @@ Not used: the real hub, a real Remote Host, a real Inference Engine.
 ### 2026-12-26 — review committee, round 1
 
 Three reviewers on 00d7feb: two agree, one agrees after changes. The master checked the points and decided them under the user's advance
-acceptance of 2026-12-24: the code and the tests stay as they are; four known limits above and two sentences of the security report are more precise.
+acceptance of 2026-12-24. Four known limits above and two sentences of the security report are more precise (e947316).
+One point was judged again and corrected, with its test first: commits A and B with one equal weight file, A interrupted, B downloaded, then A
+again. The equal file was fetched once more, or the command was refused for lack of space, against AC-28. The cause was a decision for the
+whole request: if one file had a partial file, no file was looked for in other revisions. That condition, from the review and corrected once in
+a453669, is replaced by a decision for each file: a file with a partial file is continued, any other is looked for. It needs less code, and it
+is also right when a run was interrupted while it compared, or was refused at once. The price is the first known limit above. The assertions
+that were there before did not change.
+
+Windows, on the content of the commit that records this: `uv run pytest tests/test_downloads.py`, 3 passed, exit 0; `uv run pytest -n 2` with
+`test_v010.py`, `test_basalt.py`, `test_different_settings.py` and `test_secrets.py`, 19 passed, exit 0.
+The end-to-end run and the runs of 16 files above were on a453669 and were not repeated; the final gate runs all tests.
