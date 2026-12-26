@@ -2,7 +2,7 @@
 id: T-0011
 title: "Downloads continue, and revisions live side by side"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0009]
 ---
 
@@ -440,3 +440,12 @@ again or relaxed.
 `main` is b48de9f and is contained in this branch. The commit that records this changes only this ticket.
 
 READY TO MERGE at a2b1d067c63664cbc0a38ffba17a5d2b43bb15f5
+
+### 2026-12-26 — merged
+
+Merged into the local `main` at c34b786 with `--no-ff`; not pushed. The user authorised local merges for T-0010 to T-0019 on the condition of a
+review against the global context, a committee of several models and a complete test run. All three members agreed, one after a correction of the
+code. The code and tests on `main` equal the gated commit a2b1d06 (292 tests on Linux, 188 on Windows), so the suite was not run again.
+
+Not done: the supplementary continuation against the real hub, because its download was not approved, and a run on a rented machine, where only
+models that are already there are approved, so that a download cannot be tested. The README is left to T-0028.

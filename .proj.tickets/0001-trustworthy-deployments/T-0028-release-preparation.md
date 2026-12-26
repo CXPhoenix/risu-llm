@@ -38,6 +38,8 @@ These fill gaps of the spec.
   it.
 - The release note names two new local refusals: `--revision` without `--repo`, and a Hugging Face token inside the value of another
   option; and that variables of the Remote Host's own environment no longer act as settings.
+- The README says, since T-0011: a model file is compared by SHA-256 when the hub gives one, otherwise only by its size if that is known; every
+  downloaded revision stays on the Remote Host; where it is, and how to remove one that is not in use.
 
 ## 給使用者（zh-TW）
 
