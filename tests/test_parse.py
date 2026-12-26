@@ -859,6 +859,12 @@ def test_status_reports_a_failed_key_check_and_always_an_open_gateway(capsys):
     assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *down, missing, _KEY_NOT_ASKED) == (
         0, _text(stopped, _NOT_ASKED_LINE, missing_line, _SAVED_LINE, *two), ""
     )
+    # 別的程式占用 port 時 restart 會被拒絕：先說要處理它。
+    foreign = "check\tsaved\tprocess\tfail\tforeign\t18081\t7\tcaddy"
+    assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *down, foreign, missing, _KEY_NOT_ASKED) == (0, _text(
+        stopped, _NOT_ASKED_LINE, "Port 18081 被別的程式占用：caddy（PID 7）。", missing_line, _SAVED_LINE,
+        "先處理占用 port 的那個程式，再做下面的步驟。", *two,
+    ), "")
     assert _script_ends(capsys, "status gpu", 0, basalt, changed, *down, missing, _KEY_NOT_ASKED) == (0, _text(
         stopped, _NOT_ASKED_LINE, missing_line, basalt_line, restore[0], again,
         f"{choose}這會建立新的 Key，先前發出的 Key 全部失效：risu switch gpu --engine basalt",

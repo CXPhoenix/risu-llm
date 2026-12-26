@@ -163,9 +163,9 @@ stop_server() {
   fi
   # 刪不掉時 rm 說明系統給的原因，照常繼續。
   rm -f "$CADDY_PIDFILE" "$PIDFILE" || true
-  # 之前啟動的設定檔一併刪除；留下這次的（stop 沒有）。
+  # 之前啟動的設定檔一併刪除；留下這次的（stop 沒有）。只刪 mktemp 樣式的名稱，別人放在這裡的檔案不動。
   local file
-  for file in "$APP"/run/config.*.json; do
+  for file in "$APP"/run/risu-config.??????.json; do
     [[ "$file" == "$CONFIG" ]] || rm -f "$file" || true
   done
 }
@@ -869,7 +869,7 @@ chmod 600 "$KEY"
 
 # Basalt 只綁 loopback；Host 檢查交給 Gateway，所以這裡放行轉送進來的 Host。
 # 每次啟動一個新的設定檔，之後不改寫：執行中引擎的設定檔一直是它啟動時讀的內容。
-template="$APP/run/config.XXXXXX.json"
+template="$APP/run/risu-config.XXXXXX.json"
 CONFIG="$(mktemp "$template")" \
   && printf '{\n  "version": 2,\n  "models": [{ "model": "%s", "alias": "%s", "gpu": 0, "max-context": %s }],\n  "server": { "host": "127.0.0.1", "port": %s, "allowed-host": ["*"] }\n}\n' \
     "$MODEL" "$NAME" "$CTX" "$PRIVATE" > "$CONFIG" \

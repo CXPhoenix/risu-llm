@@ -410,7 +410,7 @@ now tested at the end of `restart`. `tests/test_parse.py`: 27 passed on Windows;
 
 ### 2026-12-26 — affected tests and end to end
 
-Commit 40732fa, clean tree, contains `main` at 21f1fd0. After it only this ticket and the security report changed.
+Commit 40732fa, clean tree, contains `main` at 21f1fd0. Later changes of the code: "review committee, round 1" below.
 
 - **Affected tests**, one file after the other, each once, no failure: `uv run pytest <file>` on Windows, the same with `--cov=risu` on
   Linux (WSL). Passed on each of the two: `test_parse.py` 27, `test_cli.py` 38, `test_limits.py` 19, `test_deployment.py` 3,
@@ -431,3 +431,30 @@ Commit 40732fa, clean tree, contains `main` at 21f1fd0. After it only this ticke
     scenarios were run from the start.
   - A real Remote Host with the real Basalt was not used.
 - **Security review**: [security-T-0013.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0013.md).
+
+### 2026-12-26 — review committee, round 1
+
+Three reviewers on 11ce85a: two agree, one agrees after changes. The master checked the points and decided them under the user's advance
+acceptance of 2026-12-24; the user has not reviewed them. Corrected, each with its test first:
+
+- The configuration file of a start is now `run/risu-config.XXXXXX.json`, instead of the name in the plan above. The next start and `stop`
+  delete only files whose names have this form; other files in `run/` stay. No release has used the earlier name.
+  Test: a file `run/config.old.json` is still there after `restart` and after `stop` (`tests/test_honest_status.py`, test D).
+- Stopped services, a missing key file and another program on a port: `status` first says that the other program has to be dealt with, as
+  it does when partly running (`tests/test_parse.py`).
+
+Affected tests on Linux (WSL), one file after the other, on the content of this commit, no failure: `tests/test_parse.py` 27,
+`tests/test_honest_status.py` 9, `tests/test_key.py` 12. The other affected files, Windows and the end-to-end scenarios were not run
+again after these corrections; the final gate runs every test on Linux.
+
+**Known limits, added.**
+
+- If the configuration file of the running engine cannot be read, because it was moved away for example, the context is not compared.
+  `status` says so, `verify` does not.
+- A reply of nothing but white space outside ASCII, such as the full-width space, counts as an answer. Of several contents in a reply the
+  first one counts.
+- If the engine has ended, the key file is missing and the Gateway ends during the same `verify`, the `risu restart` that `verify` names
+  comes without the sentence about the new key. `status` has it.
+- With a missing key file and a model file that is damaged, the second line of `verify` still names `risu restart`; the first line points
+  to `risu status`, which looks at the saved files. Noted for T-0015, which delivers AC-59 for the `restart` of Basalt.
+- The Basalt script needs Bash 4.4 or later (`mapfile -d`). Ubuntu 18.04 has 4.4.

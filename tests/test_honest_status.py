@@ -673,7 +673,7 @@ _BASALT = "/workspace/basalt-llm"
 
 def _configurations(container: str) -> list[str]:
     """主機上 RISU 給 Basalt 的設定檔。"""
-    listed = f"find {_BASALT}/run -maxdepth 1 -name 'config.*.json'"
+    listed = f"find {_BASALT}/run -maxdepth 1 -name 'risu-config.*.json'"
     return in_host(container, "sh", "-c", listed).decode().splitlines()
 
 
@@ -681,7 +681,7 @@ def _configuration_of_the_engine(container: str) -> str:
     """執行中的 Basalt 啟動參數裡的那一個設定檔。"""
     (engine,) = pids_named(container, "basalt")
     arguments = in_host(container, "cat", f"/proc/{engine}/cmdline").decode().split("\0")
-    (path,) = [a for a in arguments if re.fullmatch(rf"{_BASALT}/run/config\.[^/]+\.json", a)]
+    (path,) = [a for a in arguments if re.fullmatch(rf"{_BASALT}/run/risu-config\.[^/]+\.json", a)]
     return path
 
 
@@ -742,18 +742,21 @@ def test_basalt_status_and_verify_ask_the_running_engine_and_every_start_has_its
     # 失敗的 switch 寫下的設定檔不是執行中引擎讀的那一個：context 照舊是 8192。
     assert host.status() == [passed, saved("/models/local.basalt"), loaded("/models/local.basalt"), *host.services()]
 
-    # 下一次啟動用新的設定檔；舊服務結束之後，之前啟動的設定檔都刪除。
+    # 下一次啟動用新的設定檔；舊服務結束之後，之前啟動的設定檔都刪除。別人放在那裡的檔案不動。
     in_host(name, "rmdir", blocked)
+    kept_copy = f"{_BASALT}/run/config.old.json"
+    in_host(name, "cp", first, kept_copy)
     run("restart")
+    in_host(name, "test", "-f", kept_copy)
     second = _configuration_of_the_engine(name)
     assert second != first
     assert _configurations(name) == [second]
 
     # 設定檔建不出來，或寫不進去：以一句說明結束，服務沒有停止。
-    wrapper = 'case "$1" in */run/config.*) {};; esac\nexec /usr/bin/mktemp "$@"'
+    wrapper = 'case "$1" in */run/risu-config.*) {};; esac\nexec /usr/bin/mktemp "$@"'
     running = service_pids(name)
     for failure, path in (
-        ("exit 1", f"{_BASALT}/run/config.XXXXXX.json"), ("echo /dev/full; exit 0", "/dev/full"),
+        ("exit 1", f"{_BASALT}/run/risu-config.XXXXXX.json"), ("echo /dev/full; exit 0", "/dev/full"),
     ):
         install(name, "/usr/local/bin/mktemp", wrapper.format(failure))
         told = run("restart", expected=1).splitlines()
@@ -865,6 +868,7 @@ def test_basalt_status_and_verify_ask_the_running_engine_and_every_start_has_its
     ]
 
     run("stop")
+    in_host(name, "test", "-f", kept_copy)
     assert host.status() == [_STOPPED, _NOT_ASKED, saved(model)]
     assert _configurations(name) == []
 

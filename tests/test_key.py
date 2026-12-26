@@ -279,7 +279,7 @@ def test_an_unusable_key_file_leaves_everything_as_it_was(new_host, client_key, 
     kept = [f"{app}/{name}" for name in (*saved, "caddy/Caddyfile", "secrets/engine-api-key.txt")]
     if engine == "basalt":
         # 引擎的設定檔每次啟動一個名稱：比對執行中引擎用的那一個。
-        (config,) = [a for p in snapshot(container) for a in p.args if a.startswith(f"{app}/run/config.")]
+        (config,) = [a for p in snapshot(container) for a in p.args if a.startswith(f"{app}/run/risu-config.")]
         kept.append(config)
 
     def chats() -> int:

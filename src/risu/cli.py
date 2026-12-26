@@ -445,7 +445,7 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
     if conclusion == "partly":
         return [*first, *restart("重新啟動")]
     if conclusion == "key-failed" or (conclusion == "stopped" and new_key):
-        return restart("重新啟動")
+        return [*first, *restart("重新啟動")]
     if conclusion == "different":
         return restart("載入已保存的設定")
     return []
