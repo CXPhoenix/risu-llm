@@ -2,7 +2,7 @@
 id: T-0013
 title: "`verify` and `status` tell the truth: Basalt"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0003, T-0012]
 ---
 
@@ -496,3 +496,18 @@ after the other, each once:
 The review committee does not agree on two rare cases, both about the directory of the configuration files when it, or the directory above
 it, is a link to another place: one reviewer asks for changes, two agree to merge. The user decides. Until then nothing is merged, and a
 change of the code needs a new gate.
+
+### 2026-12-26 — merged
+
+The user decided to merge the present version and to keep the two remaining cases as known limits:
+
+- RISU cleans the directory of its configuration files (`run/engine-config/`) only if that directory is not a link. If the directory above it has been
+  replaced by a link to another place, files there that look like those of RISU can be removed.
+- RISU expects that no other account can write to its directories below `/workspace/basalt-llm`. If one of them has been replaced by a link to a
+  place where another account can write, the content of a file there is not protected.
+
+Both need somebody with root rights who replaces a directory of RISU by a link. RISU never does that.
+
+Merged into the local `main` at 4908f05 with `--no-ff`; not pushed. The user authorised local merges for T-0010 to T-0019 on the condition of a review
+against the global context, a committee of several models and a complete test run. Two of three members agreed; the user decided the open point. The code
+and tests on `main` equal the gated commit d3367ea (294 tests on Linux, 188 on Windows), so the suite was not run again.
