@@ -59,13 +59,13 @@ finally:
 
 ## 引擎替身
 
-三個都是 Python 程式，共用 `stand_ins/standin.py`。帶有效 Key 的 `POST /v1/chat/completions` 回固定內容 `OK`，`stream` 為真時回一段 SSE 加 `[DONE]`。回應內容依下列固定版本的原始碼：
+三個都是 Python 程式，共用 `stand_ins/standin.py`。帶有效 Key 的 `POST /v1/chat/completions` 回固定內容 `OK`（`basalt` 非串流的回答是錄下的真實回答），`stream` 為真時回一段 SSE 加 `[DONE]`。回應內容依下列固定版本的原始碼：
 
 | 替身 | 回報內容 | 依據 |
 |---|---|---|
 | `llama-server` | `/health` 與 `/v1/health` 公開；`/props`（`model_alias`、`model_path`）與 `/v1/models` 要 Key | llama.cpp b12864 `tools/server/server-http.cpp`、`server-context.cpp` |
 | `vllm` | 只有 `/v1` 開頭的路徑要 Key；`/v1/models` 的 `root` 是模型路徑 | vLLM 0.24.0 `vllm/entrypoints/openai/models/serving.py`、`vllm/entrypoints/serve/utils/server_utils.py` |
-| `basalt` | `/health`（含 `loaded`）公開；`/props` 與 `/v1/models` 要 Key。`/props` 的 `model_path` 是整理過的絕對路徑，`chat_template`（縮短）裡有看起來像欄位的文字；JSON 不跳脫非 ASCII 字元 | Basalt v0.10.0 `serve/handler.py`（`/health`；JSON 第 342–389 行）、`serve/handler_pages.py` 第 23–56 行、`serve/frontend.py` 第 114–133 行 |
+| `basalt` | `/health`（含 `loaded`）公開；`/props` 與 `/v1/models` 要 Key。`/props` 的 `model_path` 是整理過的絕對路徑，`chat_template`（縮短）裡有看起來像欄位的文字；JSON 不跳脫非 ASCII 字元。測試回覆檢查用的 `reasoning_content` 欄位取自真實 Basalt v0.10.0 的錄下回答：非串流的對話請求，tokens 全被推理用完，`content` 是 null | Basalt v0.10.0 `serve/handler.py`（`/health`；JSON 第 342–389 行）、`serve/handler_pages.py` 第 23–56 行、`serve/frontend.py` 第 114–133 行 |
 
 讀 Key 的方式也照固定版本：
 

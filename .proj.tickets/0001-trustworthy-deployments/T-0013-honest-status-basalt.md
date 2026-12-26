@@ -314,3 +314,76 @@ without a failure: `tests/test_parse.py` (27 passed), `tests/test_cli.py` (38), 
 - Not tested on their own: services that end or are replaced between two checks of `verify` (tried once by hand: the process check failed,
   the other program received nothing); a reply after the limit; an HTTP error other than a redirect for the chat request; listeners that
   cannot be determined during `verify`; a failed check at the end of `deploy` or `switch` (that of `restart` is tested).
+
+### 2026-12-26 — stages 6 and 7, findings and dispositions
+
+Reviewed: 21f1fd0 against efef62c, by five fresh read-only contexts: Standards, Spec, old against new behaviour, security candidates,
+and an independent check of every candidate. 56 findings, several of them the same; nothing high; no security finding above low.
+Decided by the master under the user's advance acceptance of 2026-12-24, after two independent challengers had looked at every
+proposal. The user has not reviewed them.
+
+| Finding | Disposition |
+|---|---|
+| After a failed reply check `verify` no longer named the log file of the engine (medium) | Corrected for an HTTP error and for no answer in time, where the log can hold the reason |
+| The test of a replaced listener ended at the process check and no longer reached the check that comes before a request with the valid key (medium) | Corrected: the listener now changes directly before that request; a round in which the engine ends by itself is added |
+| No test turned red if the Gateway were not checked while the key file is missing, as row 10 demands (medium) | Corrected: a test with a missing key file and a Gateway that does not check keys |
+| No coverage report table before the review (medium) | Added below, before the second review |
+| Key file missing and saved files not intact: `status` did not say what to do if the key file cannot be found (medium) | Corrected: one more line, `risu switch`, with the warning about the keys handed out earlier |
+| `verify` no longer named a next command when a service has ended, as `main` did for Basalt | Corrected for every Inference Engine: `risu restart`, unless another program holds a port |
+| `status` of a stopped Deployment with a missing key file did not say that `risu restart` creates a new key | Corrected: the same two lines as with running services |
+| Rows 6, 10 and 12, and the reason when the processes cannot be read: assertions missing | Corrected |
+| Sentences in comments and in `tests/README.md` that were not exact, an unused import | Corrected |
+| Another version of Basalt that is already installed (medium, uncertain) | Known limit, below |
+| `risu key` with a missing key file; the message about a new key when the start fails afterwards; the copy of the key that the running engine uses | Notes in T-0020 |
+| An open Gateway at the end of `deploy`, `switch` or `restart` has no next command | AC-19, in T-0015, T-0017 and T-0019 |
+| `verify` takes the ports from the environment when the script is run by hand; three variables with names and paths can reach a child process | Not changed: the CLI never does the first; the second are not secrets |
+| Parts of the checks that nobody calls with other values yet; repeated text in tests; no limit for the size of an answer; `report` splits and joins its fields | Not changed: the interface of T-0015, readability, the own engine, one common way for fact lines |
+
+**Known limits, added.** The first four are those of T-0012 for the other Inference Engines.
+
+- Who listens is checked immediately before each request; checking and connecting are two steps, as T-0007 says. After the last answer
+  who listens is not checked again.
+- If the services change during the checks, the result of that run can be incomplete. Another `status` tells. The message can say that no
+  request was sent although one was sent and got no answer; the same for every Inference Engine.
+- An answer that ends before it is complete counts as no answer.
+- Another program that uses the port number of the Inference Engine on another address counts as holding the port.
+- RISU uses a Basalt that is already installed whatever its version is. The checks need `/props` with the name and the path of the model, not
+  escaped. The public sources of v0.6.0, v0.6.1, v0.9.0, v0.10.0 and v0.11.0 have both fields, those of v0.10.0 and v0.11.0 write them unescaped
+  (read, not run). With a Basalt that was changed and lacks them, the operation exits 1 and leaves the services running.
+- A model path that is not written tidily, two slashes for example, counts as another model if the file has been removed since it was
+  loaded. The next command stays right.
+- While a network disk that holds the model does not answer, `status` can wait for it, for every Inference Engine.
+- `deploy` with equal settings stops an engine that is too busy to answer and loads it again, until T-0017.
+- If it cannot be told who listens, `verify` gives the reason in other words than the other Inference Engines.
+- Corrected record: for a key file that cannot be read, `risu restart` is refused also after T-0020. That ticket covers unusable contents.
+
+### 2026-12-26 — stage 5, coverage report table
+
+The remote script has no coverage number. In the third column, HS is `test_honest_status.py`; its two Basalt tests are D
+(`test_basalt_status_and_verify_ask_the_running_engine_…`) and E (`test_basalt_status_and_verify_say_which_part_of_the_key_check_failed_…`).
+
+| # | Seam | Tests | Acceptance criterion | Uncovered, and why |
+|---|---|---|---|---|
+| 1 | CLI | `test_deployment.py`, Basalt | AC-34, AC-35, AC-37 | — |
+| 2 | CLI, D | HS D | AC-34, AC-37 | A control character in the path: known limit |
+| 3 | CLI, D | HS D | AC-34, AC-35, AC-37 | — |
+| 4 | CLI and files on the host, D | HS D | one configuration file per start | — |
+| 5 | CLI, D | HS D | AC-34 to AC-37, D2 | 502 and 504 of the Gateway: same condition as 503. No answer to the model list with the valid key, to a wrong key at the port of the engine and outside the API: same code as other requests without an answer |
+| 6 | CLI, D | HS D; `test_shortened_limits.py` for a reply after the limit; `test_basalt.py` for an HTTP error | AC-37 | — |
+| 7 | CLI, D | HS D; `test_own_processes.py` for a listener that is replaced or ends during `verify` | AC-34, AC-35, AC-37, AC-59 | `status` whose services end while it asks: only that it does not call this "no answer" (`test_shortened_limits.py`) |
+| 8 | CLI, E | HS E | AC-35, AC-37 | — |
+| 9 | CLI, E | HS E | AC-34, AC-37 | An engine that refuses a wrong key with 403: same condition as 401 |
+| 10 | CLI | `test_key.py`, the two tests of Basalt's key file; the function of the CLI in `test_parse.py` | AC-34, AC-35, AC-37 | An empty key file with `status` and `verify`: same state as a missing one. The next command of `verify` for unusable contents: in `test_parse.py` |
+| 11 | CLI, E | HS E | AC-34, AC-35 | `status` with another program on the port of the Gateway: same function as for the engine; during `restart` in `test_own_processes.py` |
+| 12 | CLI | `test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded` | AC-36 | — |
+| 13 | CLI | `test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended` | AC-34, AC-36 | — |
+| 14 | CLI | `test_the_commands_work_on_a_v010_deployment_and_keep_its_key`, Basalt | the last criterion | — |
+| 15 | the action `limits` | `test_limits.py` | "No answer" | — |
+
+Not tested on their own: who listens cannot be told in the middle of `status` or `verify`; a failed check at the end of `deploy` or `switch`
+(that of `restart` is tested). Real Inference Engines are not part of these tests.
+
+**Corrections of the reviews**, each with its test first, or shown to turn red with a temporary change of the product code: the rows
+marked "Corrected" above. Affected tests on Windows, no failure: `tests/test_parse.py` (27 passed), `tests/test_cli.py` (38),
+`tests/test_basalt.py` (5), `tests/test_own_processes.py` (7), `tests/test_shortened_limits.py` (5), `tests/test_key.py` (12),
+`tests/test_one_operation.py` (8), `tests/test_v010.py` (4), `tests/test_honest_status.py` (9, in two runs).

@@ -241,8 +241,9 @@ saved_model_options() {
 }
 
 # ---------- 檢查：只問現在的服務，不啟動也不停止；沒有通過的原因放進 PROBLEMS，格式同 check 事實 ----------
-# confirm <port> <Key 或空>：送請求之前確認監聽者。帶有效 Key 的要引擎與 Gateway 都是自己的；
-# 沒帶 Key 或固定錯誤 Key 的，引擎的 port 可以沒有人監聽。0 可以送，2 不可以，3 無法判斷。
+# confirm <port> <Key 或空>：送請求之前確認監聽者。送到引擎的 port 的只看那個 port。送到 Gateway 的兩個 port 都看：
+# 帶有效 Key 的要引擎與 Gateway 都是自己的；沒帶 Key 或固定錯誤 Key 的，引擎的 port 可以沒有人監聽。
+# 0 可以送，2 不可以，3 無法判斷。
 confirm() {
   local port
   local -a ports=("$1")
@@ -385,7 +386,11 @@ key_file_problems() {
   [[ $KEY_STATE == usable ]] || PROBLEMS=($'fail\t'"$reason"$'\t'"$KEY")
 }
 
-# Gateway 拒絕沒帶 Key 與帶固定錯誤 Key 的請求，接受有效的 Key。
+# check_key：Gateway 拒絕沒帶 Key 與帶錯 Key 的請求、接受有效的 Key、只開放 API 的路徑，引擎的 port 拒絕帶錯 Key 的請求。
+# 依序問：沒帶 Key 與固定錯誤 Key 的模型清單、這兩種的對話、改一個字的 Key 的模型清單、有效 Key 的模型清單、
+# 引擎 port 的錯誤 Key 對話、API 以外的路徑（有效的 Key 得到 401 時不問）。
+# Gateway 沒有在監聽或引擎的 port 被別的程式占用時不送任何請求；Key 檔不能用或引擎沒有在監聽時只送不含有效 Key 的請求。
+# 遇到沒有檢查 Key 的 Gateway、沒有回應、Gateway 以 502、503、504 回應有效的 Key，或服務不是由這個部署監聽了就停下。
 check_key() {
   local asked bad chat route body given rc i outside='/ /health /slots /props /metrics'
   local -a refusals
@@ -661,7 +666,10 @@ verify() {
   say '已驗證 1 把金鑰與公開路由，執行一次短推論……'
   check_reply "$PORT"
   settle 回覆檢查
-  [[ -z $failed ]] || fail "${failed}沒有通過。"
+  # 引擎回了錯誤或沒有回完：原因在它的記錄檔。
+  local hint=''
+  case ${PROBLEMS[0]-} in $'fail\thttp\t'*|$'fail\ttimeout') hint="請看 $LOG" ;; esac
+  [[ -z $failed ]] || fail "${failed}沒有通過。$hint"
   answer '本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。'
 }
 

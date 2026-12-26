@@ -207,8 +207,10 @@ def test_shortened_reply_limit_and_grace_periods_are_obeyed(new_host, client_key
     )
     assert code == 1, out + err
     assert 4 - _EVENT_EARLY <= elapsed <= _REPLY_LATEST, elapsed
-    if engine == "llama.cpp":
-        assert out.splitlines() == ["回覆檢查沒有通過：對話請求沒有得到完整的回應。"], out + err
+    assert out.splitlines() == ["回覆檢查沒有通過：對話請求沒有得到完整的回應。"], out + err
+    if engine == "basalt":
+        assert "[ERROR] 回覆檢查沒有通過。請看 /workspace/basalt-llm/logs/basalt.log" in err.splitlines(), out + err
+    else:
         # 這支腳本的 verify 接著送一個串流請求：沒有等到只是警告。
         elapsed, (code, out, err) = _verify_with_a_held_answer(
             container, host, stand_in, "stream-delay", streaming=True

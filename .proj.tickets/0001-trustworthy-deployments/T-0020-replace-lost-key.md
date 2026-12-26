@@ -58,3 +58,19 @@ T-0020, T-0021, T-0023 and T-0025 touch the same code paths and merge one after 
 
 Decided by the master under the user's advance acceptance of 2026-12-22, from the reviews of T-0002: the last
 2 items under "Settled in this ticket". No criterion and no dependency changed.
+
+### 2026-12-26 — notes from T-0013
+
+For the work on this ticket; scope and criteria do not change. From the reviews of T-0013, passed on by the master.
+
+- `risu key` with a missing or unusable key file names only `risu restart` and does not say that a restart creates a new key and makes the
+  keys handed out earlier invalid (`_key` in `src/risu/cli.py`, as on `main` before T-0013). `deploy.KeyFileError` does not tell a missing file
+  from unusable contents. The two lines that `status` and `verify` print are in `_new_key_steps`.
+- `status` and `verify` print these lines for the reason `key-missing`, which only Basalt reports so far. The CLI does not look at the engine:
+  the others only have to report the reason. The line about `risu switch` for saved files that are not intact comes with it.
+- Basalt writes the new key, and says that the earlier ones are invalid, before the old services stop (AC-45). If the start fails in between, the
+  running services still accept the earlier key. If only the message were moved after the stop, a run that fails in between would never
+  give it, because the next run finds a usable key file.
+- While the services run, the Inference Engine's own copy of the key (`engine-api-key.txt` next to the key file) holds the key in use, and the key file
+  could be restored from it. No message says so. `restart` replaces the copy and `stop` deletes it.
+- A key file that cannot be read is refused by `restart` before and after this ticket, while `status` names `risu restart` for it.

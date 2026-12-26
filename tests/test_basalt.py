@@ -4,7 +4,6 @@
 只能在實機上驗證。
 """
 
-import re
 import socket
 import subprocess
 import time
@@ -74,6 +73,7 @@ def test_a_local_model_is_verified_and_reached_through_a_tunnel_until_ctrl_c(new
     assert foreign_received(machine.container, 18099) == [], out + err
     assert code == 1, out + err
     assert "回覆檢查沒有通過：對話請求得到 HTTP 302。" in out.splitlines(), out + err
+    assert "[ERROR] 回覆檢查沒有通過。請看 /workspace/basalt-llm/logs/basalt.log" in err.splitlines(), out + err
     clear_behaviour(machine.container, "chat-redirect")
     end_foreign(machine.container, foreign)
 

@@ -7,8 +7,8 @@ import pytest
 
 from exec_record import snapshot
 from probes import (
-    engine_status, events, gateway_status, in_host, pids_named, service_pids, set_behaviour, shows_no_key,
-    workspace_state,
+    engine_status, events, gateway_status, in_host, pids_named, replace_gateway, service_pids, set_behaviour,
+    shows_no_key, workspace_state,
 )
 from risu_cli import command_text, command_words, risu, ssh_options
 
@@ -389,6 +389,33 @@ def test_basalt_says_that_earlier_keys_are_invalid_when_it_creates_a_new_one(new
     ]
     assert (workspace_state(container), service_pids(container)) == unchanged
     assert shows_no_key(out, before)
+
+    # Gateway 又沒有檢查 Key 時，Key 檔不在也照樣查出來，下一步只有停止指令。下面的 restart 換回它自己的 Gateway。
+    respond = "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n"
+    gateway = replace_gateway(container, respond, family="basalt")
+    unchanged = workspace_state(container), service_pids(container)
+    opened = "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。"
+    code, out, err = risu("status", *host)
+    assert (code, err) == (0, ""), out + err
+    assert out.splitlines() == [
+        "Key 檢查沒有通過：",
+        "API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"API Key 檔不存在或是空的：{key_file}",
+        opened,
+        "已保存的設定：引擎 basalt，名稱 class-llm，模型 /models/local.basalt，context 8192",
+        f"推論引擎：PID {engine}，port 18080",
+        f"Gateway：PID {gateway}，port 18081",
+        f"先停止服務：{command('stop')}",
+    ]
+    code, out, err = risu("verify", *host)
+    assert (code, err.splitlines()) == (1, ["[ERROR] 模型檢查、Key 檢查沒有通過。"]), out + err
+    assert out.splitlines() == [
+        "模型檢查沒有通過：API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"Key 檢查沒有通過：API Key 檔不存在或是空的：{key_file}",
+        f"Key 檢查沒有通過：{opened}",
+        f"先停止服務：{command('stop')}",
+    ]
+    assert (workspace_state(container), service_pids(container)) == unchanged
 
     code, out, err = risu("restart", *host)
 

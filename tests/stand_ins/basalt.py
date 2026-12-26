@@ -51,6 +51,6 @@ else:
     serve(
         "basalt", server["host"], server["port"], alias, keys,
         lambda path: path not in ("/health", "/api/health"), pages, ensure_ascii=False,
-        # 照錄下的真實回答：前後有換行與引號。
+        # 照錄下的真實回答：開頭是換行，回答的前後有引號。
         content='\n"17 乘以 23 是 391。"',
     )

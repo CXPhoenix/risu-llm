@@ -70,7 +70,10 @@ def test_a_record_that_points_at_another_process_never_reaches_it(new_host, clie
         assert not any(line.startswith("推論引擎：PID") for line in told), told
         code, out, err = risu("verify", *host)
         assert code == 1, (write_record.__name__, out + err)
-        assert out.splitlines() == ["程序檢查沒有通過：推論引擎沒有在執行。", "程序檢查沒有通過：Gateway 沒有在執行。"], err
+        restart = command_text(["risu", *command_words(machine, client_key, "restart", "--engine", "llama.cpp")])
+        assert out.splitlines() == [
+            "程序檢查沒有通過：推論引擎沒有在執行。", "程序檢查沒有通過：Gateway 沒有在執行。", f"重新啟動：{restart}",
+        ], err
         assert "[ERROR] 程序檢查沒有通過。" in err.splitlines(), out + err
         run("stop")
         # 紀錄還在：不必先清理就能啟動。stop 會刪掉紀錄，所以再放一次。
@@ -341,23 +344,28 @@ def test_a_port_taken_while_llama_cpp_gets_ready_receives_nothing(new_host, clie
     assert ended_children(name, "llama-server", "bash", "python3", "caddy*") == []
 
 
-# 放在 /usr/local/bin 的 curl：照樣執行真的 curl。/tmp/swap 存在、Gateway 剛對未帶 Key 的請求回了 401 時
-# （腳本把它當成就緒，接著送帶 Key 的請求），換掉監聽者之後才返回：結束 /tmp/swap 寫的 port 上自己的服務，
-# 讓外來程序占住它。
+# 放在 /usr/local/bin 的 curl：照樣執行真的 curl。/tmp/swap 存在時，數經 Gateway、帶 -K 的模型清單請求得到 401 的
+# 次數（沒有 -K 的是就緒檢查）。第三次是改一個字的 Key，下一個請求帶有效的 Key：這時換掉監聽者之後才返回。
+# 結束 /tmp/swap 寫的 port 上自己的服務；第四個欄位不是空的時，讓外來程序占住它。
 _CURL_THAT_SWAPS_THE_LISTENER = r"""out=$(/usr/bin/curl "$@")
 code=$?
 printf '%s' "$out"
-case "$*" in *18081/v1/models*)
-    if [ -e /tmp/swap ] && [ "$out" = 401 ]; then
-        read -r port hex name < /tmp/swap
-        rm /tmp/swap
-        read -r pid _ < "/workspace/basalt-llm/run/$name.pid"
-        kill -KILL "$pid"
-        # 舊的監聽者釋放 port 之後外來程序才綁得上。
-        while grep -q ":$hex [0-9A-F:]* 0A " /proc/net/tcp /proc/net/tcp6; do sleep 0.1; done
-        rm -f "/tmp/foreign-$port.pid" "/tmp/foreign-$port.jsonl"
-        python3 /tmp/foreign_server.py "$port" 401 '{}' >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- &
-        until [ -s "/tmp/foreign-$port.pid" ]; do sleep 0.1; done
+case "$*" in *" -K "*18081/v1/models)
+    if [ -e /tmp/swap ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = 401 ]; then
+        echo >> /tmp/swap.count
+        if [ "$(wc -l < /tmp/swap.count)" -eq 3 ]; then
+            read -r port hex name taken < /tmp/swap
+            rm /tmp/swap /tmp/swap.count
+            read -r pid _ < "/workspace/basalt-llm/run/$name.pid"
+            kill -KILL "$pid"
+            # 舊的監聽者釋放 port 之後才返回；外來程序也要等它才綁得上。
+            while grep -q ":$hex [0-9A-F:]* 0A " /proc/net/tcp /proc/net/tcp6; do sleep 0.1; done
+            if [ -n "$taken" ]; then
+                rm -f "/tmp/foreign-$port.pid" "/tmp/foreign-$port.jsonl"
+                python3 /tmp/foreign_server.py "$port" 401 '{}' >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- &
+                until [ -s "/tmp/foreign-$port.pid" ]; do sleep 0.1; done
+            fi
+        fi
     fi ;;
 esac
 exit $code"""
@@ -425,27 +433,36 @@ def test_a_port_taken_while_basalt_gets_ready_receives_nothing(new_host, client_
     assert "[ERROR] 程序檢查沒有通過。" in err.splitlines(), out + err
     in_host(name, "mv", "-f", f"{caddy}.real", caddy)
 
-    # Gateway 就緒之後、帶 Key 的請求之前，監聽者換了。外來程序的程式已由前面的 start_foreign 放進容器。
+    # 帶有效 Key 經 Gateway 的請求之前，監聽者換了。外來程序的程式已由前面的 start_foreign 放進容器。
     install(name, "/usr/local/bin/curl", _CURL_THAT_SWAPS_THE_LISTENER)
 
-    def restart_and_swap(port: int, record: str) -> None:
-        in_host(name, "sh", "-c", 'echo "$@" > /tmp/swap', "sh", str(port), f"{port:04X}", record)
+    def restart_and_swap(port: int, record: str, *taken: str) -> list[str]:
+        """restart 途中結束 port 上的服務；taken 不是空的時外來程序占住它。回傳 stderr 各行。"""
+        in_host(name, "sh", "-c", 'echo "$@" > /tmp/swap', "sh", str(port), f"{port:04X}", record, *taken)
         run = start_risu("restart", *host)
         try:
             code, out, err = run.wait(120)
         finally:
             run.kill()
-        pid = int(in_host(name, "cat", f"/tmp/foreign-{port}.pid"))
-        assert foreign_received(name, port) == [], out + err
         assert code == 1, out + err
-        lines = err.splitlines()
-        assert f"程序檢查沒有通過：Port {port} 被別的程式占用：python3（PID {pid}）。" in lines, out + err
-        assert "[ERROR] 程序檢查沒有通過。" in lines, out + err
+        return err.splitlines()
+
+    def swapped_for_another_program(port: int, record: str) -> None:
+        lines = restart_and_swap(port, record, "taken")
+        pid = int(in_host(name, "cat", f"/tmp/foreign-{port}.pid"))
+        assert foreign_received(name, port) == [], lines
+        assert f"程序檢查沒有通過：Port {port} 被別的程式占用：python3（PID {pid}）。" in lines, lines
+        assert f"[ERROR] 程序檢查沒有通過：{_not_sent(port, pid)}" in lines, lines
         end_foreign(name, pid)
 
-    restart_and_swap(18081, "caddy")
+    swapped_for_another_program(18081, "caddy")
     # 引擎換了：經 Gateway 的請求會把 Key 轉給引擎的 port。
-    restart_and_swap(18080, "basalt")
+    swapped_for_another_program(18080, "basalt")
+    # 引擎結束而沒有人接手它的 port：同樣不送。
+    lines = restart_and_swap(18080, "basalt")
+    assert "程序檢查沒有通過：推論引擎沒有在執行。" in lines, lines
+    absent = "[ERROR] 程序檢查沒有通過：Port 18080 沒有這個部署的服務在監聽，沒有送出請求。"
+    assert absent in lines, lines
 
 
 # 放在 /usr/local/bin 的 awk：/tmp/hold 寫著一個 port（十六進位）時，第一次為了送請求而查它的監聽者時停住，
@@ -589,7 +606,8 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
     wait_until_gone(name, gateway)
     code, out, err = risu("verify", *host)
     assert code == 1, out + err
-    assert out.splitlines() == ["程序檢查沒有通過：Gateway 沒有在執行。"], err
+    restart = command_text(["risu", *command_words(machine, client_key, "restart", "--engine", "vllm")])
+    assert out.splitlines() == ["程序檢查沒有通過：Gateway 沒有在執行。", f"重新啟動：{restart}"], err
 
     # 經 Gateway 的請求會把 Key 轉給引擎：引擎的檢查都通過之後、Gateway 轉送之前，引擎結束了，
     # 它的 port 沒有人監聽，或由外來程序監聽。

@@ -660,6 +660,9 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     # status 以 1 結束，仍列出保存的模型路徑：空間不足的訊息請人到這裡看。
     code, out, err = risu("status", *host)
     assert (code, out.splitlines()) == (1, ["無法判斷狀態：查不出服務是否正在執行。", _BASALT_SAVED]), out + err
+    # 原因寫在 stderr；status 遇到第一個讀不到的程序就回答，所以只點名一個。
+    (why,) = [line for line in err.splitlines() if "讀不到程序" in line]
+    assert why in [f"[ERROR] 讀不到程序 {pid} 的狀態；服務可能仍在執行，紀錄已保留。" for pid in engine + gateway], err
     code, out, err = risu("stop", *host)
     in_host(container, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
@@ -673,11 +676,15 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     python = in_host(container, "sh", "-c", 'command -v python3').decode().strip()
     in_host(container, "mv", python, "/root/python3.away")
     try:
+        # status 與 verify 不改任何檔案與程序。
+        left = workspace_state(container), service_pids(container)
         code, out, err = risu("status", *host)
         assert code == 0, out + err
         assert "正在執行：程序、模型與 Key 的檢查都通過。" in out.splitlines(), out + err
+        assert (workspace_state(container), service_pids(container)) == left
         code, out, err = risu("verify", *host)
         assert code == 0, out + err
+        assert (workspace_state(container), service_pids(container)) == left
         code, key, err = risu("key", *host)
         assert code == 0 and key.strip(), err
         # restart 記下模型檔現在的大小與修改時間：之後被拒絕的 deploy 不說它和載入時不同，時間再改才說。

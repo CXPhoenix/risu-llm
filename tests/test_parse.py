@@ -832,14 +832,29 @@ def test_status_reports_a_failed_key_check_and_always_an_open_gateway(capsys):
             "稍後再看一次：risu status gpu --engine llama.cpp", *two,
         ), ""
     )
-    # 保存的檔案不完好時和其他不能用的 Key 檔一樣；沒有檢查 Key 的 Gateway 只給停止指令。
-    assert status(*key_missing) == (0, said(failed, reasons, *restore), "")
+    # 保存的檔案不完好時和其他不能用的 Key 檔一樣，另外說明找不回來時怎麼辦；沒有檢查 Key 的 Gateway 只給停止指令。
+    lost = "找不回來時，用 risu switch 重新指定模型；會建立新的 Key，先前發出的 Key 全部失效。"
+    assert status(*key_missing) == (0, said(failed, reasons, *restore, lost), "")
     assert _script_ends(
         capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *key_missing, "check\tsaved\tkey\topen\tmodels\tnone\t200"
     ) == (0, _text(
         failed, *reasons, "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
         _SAVED_LINE, "先停止服務：risu stop gpu --engine llama.cpp",
     ), "")
+
+    # 已停止時只有 Key 檔不存在或是空的有下一步；其他不能用的 Key 檔沒有。
+    down = [
+        "service\tengine\tstopped\t18080\t", "service\tgateway\tstopped\t18081\t",
+        "check\tsaved\tprocess\tfail\tstopped\tengine", "check\tsaved\tprocess\tfail\tstopped\tgateway",
+        _MODEL_NOT_ASKED,
+    ]
+    stopped = "已停止：推論引擎與 Gateway 都沒有在執行。"
+    assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *down, missing, _KEY_NOT_ASKED) == (
+        0, _text(stopped, _NOT_ASKED_LINE, missing_line, _SAVED_LINE, *two), ""
+    )
+    assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *down, key_file[2], _KEY_NOT_ASKED) == (
+        0, _text(stopped, _NOT_ASKED_LINE, unusable[1], _SAVED_LINE), ""
+    )
 
     # Gateway 沒有檢查 API Key 時，不論結論是什麼，都說出來並只給停止指令。
     opened = "check\tsaved\tkey\topen\tmodels\tnone\t200"
@@ -960,7 +975,7 @@ def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsy
     assert _script_ends(capsys, "restart gpu", 0) == (0, "\n要顯示 API Key：risu key gpu\n", "")
     assert _script_ends(capsys, "stop gpu", 0) == (0, "", "")
 
-    # verify 寫到 stdout；沒有通過時只為開著的 Gateway 與不能用的 Key 檔加下一步，引擎取自保存的設定。
+    # verify 寫到 stdout；沒有通過時只為開著的 Gateway、不能用的 Key 檔與沒有在執行的服務加下一步，引擎取自保存的設定。
     saved = "saved\tvllm\tclass-llm\t/m/dir\t8192\t2"
     wrong = "check\tsaved\tkey\tfail\tvalid\t401"
     opened = "check\tsaved\tkey\topen\tmodels\tnone\t200"
@@ -985,6 +1000,24 @@ def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsy
     ), "")
     assert _script_ends(capsys, "verify gpu", 1, saved, missing, opened) == (
         1, _text(missing_line, open_line, "先停止服務：risu stop gpu --engine vllm"), ""
+    )
+    # 服務沒有在執行：重新啟動。開著的 Gateway 與不能用的 Key 檔在它之前；別的程式占用 port 時 restart 會被拒絕，不給。
+    stopped = "check\tsaved\tprocess\tfail\tstopped\tgateway"
+    stopped_line = "程序檢查沒有通過：Gateway 沒有在執行。"
+    assert _script_ends(capsys, "verify gpu", 1, saved, stopped) == (
+        1, _text(stopped_line, "重新啟動：risu restart gpu --engine vllm"), ""
+    )
+    assert _script_ends(capsys, "verify gpu", 1, saved, stopped, opened) == (
+        1, _text(stopped_line, open_line, "先停止服務：risu stop gpu --engine vllm"), ""
+    )
+    assert _script_ends(capsys, "verify gpu", 1, saved, stopped, missing) == (1, _text(
+        stopped_line, missing_line,
+        "找得回原本的 API Key 檔時，先恢復它，再看一次：risu status gpu --engine vllm",
+        "找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：risu restart gpu --engine vllm",
+    ), "")
+    foreign = "check\tsaved\tprocess\tfail\tforeign\t18080\t7\tcaddy"
+    assert _script_ends(capsys, "verify gpu", 1, saved, stopped, foreign) == (
+        1, _text(stopped_line, "程序檢查沒有通過：Port 18080 被別的程式占用：caddy（PID 7）。"), ""
     )
     # 沒有做的檢查不說成沒有通過。
     assert _script_ends(capsys, "verify gpu", 1, saved, *lines[2:4]) == (1, "", "")

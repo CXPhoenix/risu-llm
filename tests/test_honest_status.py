@@ -101,7 +101,9 @@ def test_status_tells_a_partly_running_deployment_from_a_stopped_one(new_host, c
         f"重新啟動：{host.command('restart')}",
     ]
     # verify 指出程序檢查，不做模型與回覆檢查。
-    assert host.verify() == (["程序檢查沒有通過：推論引擎沒有在執行。"], ["[ERROR] 程序檢查沒有通過。"])
+    assert host.verify() == (
+        ["程序檢查沒有通過：推論引擎沒有在執行。", f"重新啟動：{host.command('restart')}"], ["[ERROR] 程序檢查沒有通過。"]
+    )
 
     # 保存的模型檔不完好：不給 restart，改給停止與重新載入。
     in_host(host.name, "touch", "-d", "2001-02-03 04:05:06", _WEIGHTS)
@@ -705,7 +707,7 @@ def test_basalt_status_and_verify_ask_the_running_engine_and_every_start_has_its
     first = _configuration_of_the_engine(name)
     assert _configurations(name) == [first]
 
-    # verify 的回覆檢查：回答前後有換行與引號照樣算有回答。它用回覆的時限，比其他回答的時限（3 秒）久仍通過。
+    # verify 的回覆檢查：回答開頭有換行、前後有引號照樣算有回答。它用回覆的時限，比其他回答的時限（3 秒）久仍通過。
     set_behaviour(name, "reply-delay", "4")
     sent = len(host.chats())
     assert host.verify(0) == ([_PASSED], [_PROGRESS])
@@ -848,7 +850,9 @@ def test_basalt_status_and_verify_ask_the_running_engine_and_every_start_has_its
     partly = [_PARTLY, "推論引擎沒有在執行。", _NOT_ASKED, saved(model), f"Gateway：PID {gateway}，port 18081"]
     assert host.status() == [*partly, f"重新啟動：{host.command('restart')}"]
     # verify 指出程序檢查，不做模型與回覆檢查。
-    assert host.verify() == (["程序檢查沒有通過：推論引擎沒有在執行。"], ["[ERROR] 程序檢查沒有通過。"])
+    assert host.verify() == (
+        ["程序檢查沒有通過：推論引擎沒有在執行。", f"重新啟動：{host.command('restart')}"], ["[ERROR] 程序檢查沒有通過。"]
+    )
 
     # 保存的模型檔不完好：不給 restart，改給停止與重新載入。
     in_host(name, "touch", "-d", "2001-02-03 04:05:06", model)

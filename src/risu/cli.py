@@ -405,9 +405,13 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         if intact:
             return _new_key_steps(args, engine) if new_key else [f"{before}：{_command(args, 'restart', engine)}"]
         running = any(isinstance(item, deploy.Service) and item.state != "stopped" for item in results)
-        if key_file:  # switch 會因為 Key 檔被拒絕：這時停止服務就啟動不回來
+        if key_file:  # 先恢復 Key 檔：不能用時 switch 會被拒絕，停了就啟動不回來；不存在時 switch 會換掉 Key
             stay = ["恢復之前不要停止服務。"] if running else []
-            return [f"先恢復 API Key 檔：{key_file}", *stay, f"恢復之後再看一次：{_command(args, 'status', engine)}"]
+            lost = "找不回來時，用 risu switch 重新指定模型；會建立新的 Key，先前發出的 Key 全部失效。"
+            return [
+                f"先恢復 API Key 檔：{key_file}", *stay, f"恢復之後再看一次：{_command(args, 'status', engine)}",
+                *([lost] if new_key else []),
+            ]
         same_path = files.options[:1] == ("--model-path",)
         return _reload_steps(args, engine, files.model, files.executable, running, [], files.options, same_path)
 
@@ -437,7 +441,7 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         return restart("重新啟動")
     if conclusion == "partly":
         return [*first, *restart("重新啟動")]
-    if conclusion == "key-failed":
+    if conclusion == "key-failed" or (conclusion == "stopped" and new_key):
         return restart("重新啟動")
     if conclusion == "different":
         return restart("載入已保存的設定")
@@ -705,7 +709,11 @@ def _finish(args: argparse.Namespace, stream: _Stream, status: int) -> int:
             print(f"先停止服務：{_command(args, 'stop', engine)}")
         elif any((check.item, check.reason) == ("key", "key-missing") for check in checks):
             print("\n".join(_new_key_steps(args, engine)))
-        elif any((check.item, check.reason) == ("key", "key-file") for check in checks):
+        elif any((check.item, check.reason) == ("key", "key-file") for check in checks) or (
+            any((check.item, check.reason) == ("process", "stopped") for check in checks)
+            # 別的程式占用 port 時 restart 會被拒絕。
+            and not any(check.reason == "foreign" for check in checks)
+        ):
             print(f"重新啟動：{_command(args, 'restart', engine)}")
     if status != 0:
         return EXIT_FAILED
