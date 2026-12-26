@@ -381,10 +381,10 @@ not reviewed them. Security report:
 - A mirror that sends private models back to huggingface.co gets no token there, so the download is refused.
 - With a model path that is a folder instead of a file, the error comes only after the download.
 - If the hub states a larger size than the file has, every rerun is refused. If it states a smaller one, the SHA-256 still guarantees the content,
-  but the space that is needed is underestimated, and the next run downloads the file again.
+  but the space that is needed is underestimated, and the next run downloads the file again. That run can also be refused because of the space.
 - A file system that does not report its capacity (a total of 0) counts as full, so the download is refused. `--model-path` works.
 - If the folder of a commit has been replaced by a symbolic link to another disk, downloading into it fails. The old file and the
-  services stay as they were. Before the next download, the command can also be refused because of the space.
+  services stay as they were. The free space is measured on that other disk, so the command can also be refused because of it.
 - A file of the repository whose own name ends in `.part` can be taken for a partial file.
 
 **What the evidence does not show.** No download from the real hub was interrupted and continued. Measured there on 2026-12-24: ranges after the
@@ -421,3 +421,22 @@ that were there before did not change.
 Windows, on the content of the commit that records this: `uv run pytest tests/test_downloads.py`, 3 passed, exit 0; `uv run pytest -n 2` with
 `test_v010.py`, `test_basalt.py`, `test_different_settings.py` and `test_secrets.py`, 19 passed, exit 0.
 The end-to-end run and the runs of 16 files above were on a453669 and were not repeated; the final gate runs all tests.
+
+The committee then agreed on a2b1d06, all three.
+
+### 2026-12-26 — final gate
+
+Clean tree, commit a2b1d067c63664cbc0a38ffba17a5d2b43bb15f5, two processes on each side because of the free memory, one after the other:
+
+- Linux (WSL), all tests: `uv run pytest -n 2 --cov=risu --cov-report=term-missing`: 292 passed, exit 0. Coverage: `cli.py`, `deploy.py` and
+  `transport.py` 98 %, `preflight.py` and `terminal.py` 100 %, total 98 %.
+- Windows, the Operator's side: `uv run pytest -n 2` with `test_cli.py`, `test_core.py`, `test_parse.py`, `test_remote_text.py` and
+  `test_terminal.py`: 188 passed, exit 0.
+
+The clock of WSL was still wrong during the gate: the tick of the kernel was 10600 at the start, 10605 after the Linux part and 10620 at the end;
+10000 is normal. The master released the gate in this state on the condition that every test passes in one run. It did: no test was run
+again or relaxed.
+
+`main` is b48de9f and is contained in this branch. The commit that records this changes only this ticket.
+
+READY TO MERGE at a2b1d067c63664cbc0a38ffba17a5d2b43bb15f5
