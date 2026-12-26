@@ -2,7 +2,7 @@
 id: T-0013
 title: "`verify` and `status` tell the truth: Basalt"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0003, T-0012]
 ---
 
@@ -360,7 +360,10 @@ Engines (T-0012).
 
 ### 2026-12-26 — stage 5, coverage report table
 
-The remote script has no coverage number. In the third column, HS is `test_honest_status.py`; its two Basalt tests are D
+Measured on Linux at 40732fa, clean tree, with the 16 affected test files of the section "affected tests and end to end" below:
+`cli.py` 97 % (not run: 109-110, 219, 227, 646, 785-786, 806, 812, 818, 825, 835, 843), `deploy.py` 98 % (92, 138, 142, 148, 157, 210,
+616). None of these lines comes from this ticket. The remote script has no coverage number. In the third column, HS is
+`test_honest_status.py`; its two Basalt tests are D
 (`test_basalt_status_and_verify_ask_the_running_engine_…`) and E (`test_basalt_status_and_verify_say_which_part_of_the_key_check_failed_…`).
 
 | # | Seam | Tests | Acceptance criterion | Uncovered, and why |
@@ -398,9 +401,33 @@ advance acceptance of 2026-12-24; the user has not reviewed them. Changed: `src/
 |---|---|
 | The line about `risu switch` named no Inference Engine, so that the command as typed was refused for Basalt (medium); it did not say that the running services stop | Corrected: the whole command, and what it does |
 | `verify` named `risu restart` also while one service still ran, without a look at the saved files (medium) | Corrected: `risu status` in that case |
-| The coverage report table has no numbers for `cli.py` and `deploy.py` (medium) | They follow with the run on Linux |
+| The coverage report table has no numbers for `cli.py` and `deploy.py` (medium) | Added above the table |
 | Stopped services: after the key file is restored, `status` names no next command | Not changed, decided in T-0012; one more assertion for saved files that are not intact |
 | Comments and sentences here and in T-0020 that said more, or less, than the code does | Corrected above |
 
 Besides the two differences named in part 4, Basalt also names its log file after a failed reply check. What part 4 calls tried by hand is
-now tested at the end of `restart`. `tests/test_parse.py`: 27 passed on Windows; the tests with containers follow.
+now tested at the end of `restart`. `tests/test_parse.py`: 27 passed on Windows; the tests with containers are in the next section.
+
+### 2026-12-26 — affected tests and end to end
+
+Commit 40732fa, clean tree, contains `main` at 21f1fd0. After it only this ticket and the security report changed.
+
+- **Affected tests**, one file after the other, each once, no failure: `uv run pytest <file>` on Windows, the same with `--cov=risu` on
+  Linux (WSL). Passed on each of the two: `test_parse.py` 27, `test_cli.py` 38, `test_limits.py` 19, `test_deployment.py` 3,
+  `test_honest_status.py` 9, `test_basalt.py` 5, `test_own_processes.py` 7, `test_shortened_limits.py` 5, `test_key.py` 12,
+  `test_one_operation.py` 8, `test_v010.py` 4, `test_different_settings.py` 2, `test_downloads.py` 3, `test_secrets.py` 8,
+  `test_own_scripts.py` 3, `test_right_deployment.py` 2; together 155. The full run is the final gate.
+- **End to end**, the command line program, installed from the wheel of 40732fa in an environment of its own, on Windows, against
+  throw-away containers with sshd, the stand-in for Basalt and the real Caddy; two scenarios, both passed:
+  - A new Deployment: `deploy`, `status`, `verify`, `key`, `switch`, `restart` and `stop`. Seen: an ended engine, an error reply, a blank
+    reply, another model and context than the saved ones, an engine that does not answer, a key file that is missing with running and
+    with stopped services, a Gateway that does not check keys.
+  - A Deployment that v0.1.0 had made: `status`, `verify`, `restart` and `stop`; its key was kept, and `status` says that the context
+    of the engine that v0.1.0 started cannot be read.
+  - Five next commands were run as printed (one `status`, one `stop`, three `restart`) and did what they say. `status` changed nothing on
+    the host, `verify` left the services as they were, and only `risu key` printed a key.
+  - The first run stopped at a check of the scenario itself, which expected log lines from the stand-in; the stand-in writes none. The
+    check now looks at where the running engine writes, which is the file that the message names. Nothing in RISU changed, and both
+    scenarios were run from the start.
+  - A real Remote Host with the real Basalt was not used.
+- **Security review**: [security-T-0013.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0013.md).
