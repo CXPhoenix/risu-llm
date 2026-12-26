@@ -2,7 +2,7 @@
 id: T-0029
 title: "Pinned Ubuntu packages come from an archive that keeps them"
 epic: 0001-trustworthy-deployments
-status: todo
+status: processing
 blocked_by: []
 ---
 
@@ -45,3 +45,71 @@ Ubuntu has published. Versions and SHA-256 values stay the same.
 **做完之後：** `main` 先修好；另外準備只含這個修正的 v0.1.1，發佈前會再問你。
 
 ## Comments
+
+### 2026-12-26: plan and test plan table, waiting for approval
+
+Read only so far: no code written, no test run.
+
+**Measured on 2026-12-26**
+
+- `archive.ubuntu.com` answers 404 for the pinned `libc6`, and still 200 for `libgcc-s1` and `libstdc++6`. All three move, because the other two
+  can disappear in the same way.
+- `https://launchpad.net/ubuntu/+archive/primary/+files/<file name>` answers 303 to `https://launchpadlibrarian.net/...`, then 200, for all three.
+  The SHA-256 of all three contents equals the pinned values. `fetch` in both scripts already follows redirects and allows HTTPS only.
+- The address is written in two places: `src/risu/remote/prepare_llama_prebuilt.sh` and `src/risu/remote/deploy_basalt.sh`. README.md, SOURCES.md,
+  `preflight.sh`, `cli.py`, `tests/test_core.py` and `tests/test_remote_script.py` do not contain it. README.md and SOURCES.md name the packages
+  without an address and stay correct. `tests/v0_1_0/deploy_basalt.sh` contains it and is frozen.
+- After a 404, `curl` prints only the status and the script ends. The file is not named, so the third criterion is not met today.
+
+**Change on `main`** (two scripts, the same edit in both)
+
+1. `SYSROOT_URL` becomes the Launchpad address. The three `*_DEB` values lose their `glibc/` or `gcc-14/` folder. One comment says why it is Launchpad.
+2. In `fetch`, a failed `curl` ends with `fail` and the file name. `fetch` is shared, so the other files that it downloads get the same message when
+   they fail. Their addresses, versions and checks do not change.
+
+Running services: `prepare` stops none, and in `deploy_basalt.sh` every `fetch` comes before `stop_server`. This was read in the code, both on `main`
+and in v0.1.0.
+
+**Test plan table.** One new test in `tests/test_remote_script.py`, run once per script, in the existing container `host_a`. No new container and no
+network. It takes the constants, `fetch` and the package loop out of the shipped script and runs them in Bash, with `curl`, `sha256sum` and `dpkg-deb`
+replaced by functions that record their arguments.
+
+| # | Criterion | Seam | Test | Expected result | Must turn it red |
+|---|---|---|---|---|---|
+| 1 | addresses and hashes | shipped script text in Bash | empty cache | exactly three downloads, from the three Launchpad addresses, HTTPS only also after a redirect; each file compared with its pinned SHA-256; three packages unpacked | the old address; a changed version or hash; one script corrected, the other not |
+| 2 | cache | same | the three files are in the cache and match | no download; three packages unpacked | a file is fetched again |
+| 3 | failed download | same | `curl` ends with 22 | exit 1; the message names the file; nothing unpacked and no file under its final name | the message without the name |
+
+Limits: the functions replace the real download and the real comparison, and the rest of each script does not run. The measurement above and the run
+on a real Ubuntu 22.04 cover those. The order of `fetch` and `stop_server` has no test.
+
+**Which commit v0.1.0 is: `6f55788032aec1a5b47bce82576f826f54ede6a0`**
+
+- PyPI has `risu-llm` 0.1.0, uploaded on 2026-12-23 at 02:54 UTC. The SHA-256 of its wheel and sdist equal those of the build kept on the user's computer.
+- `src/` in that build equals `6f55788` file by file, except the package name in `_version()` of `cli.py` and the full name of RISU in the docstring of
+  `__init__.py`. The earlier commit `2a1cb26` also differs in `prepare_vllm.sh`; `dd50d6c`, the first merge after it, differs in the deployment scripts.
+- `tests/v0_1_0/README.md` names the same commit. It is contained in `origin/main`. The repository on GitHub has no tag and no release.
+- The package was built outside the repository. It also differs in `pyproject.toml` (name, second command `risu-llm`, project address, sdist contents)
+  and has a short README of its own. No commit holds these differences.
+
+**Preparing v0.1.1** (after the change on `main` is reviewed; everything stays local)
+
+1. Branch `release/v0.1.1` from `6f55788`, in its own worktree. The name is a proposal: hard rule 1 covers ticket branches only.
+2. First commit: the packaging of the published 0.1.0 (`pyproject.toml`, `uv.lock`, README, `_version()`, docstring). Check: `src/`, README, LICENSE and
+   `pyproject.toml` of a build equal the published sdist.
+3. Second commit: the change of the two scripts, the test above, and version 0.1.1. The change is made by hand where the older scripts differ.
+4. Release note with the project's `tw-emoji-release-note`: one entry under Fixed, and what a user has to do (update RISU, run the same command again).
+5. `uv build`. Check: against the published sdist, only the two scripts and the version differ (`pyproject.toml`, `PKG-INFO`).
+
+**Confirming that it installs**
+
+1. On this computer: install the built wheel in a separate tool folder with `uv`; `risu --version` and `risu-llm --version` say 0.1.1.
+2. By the master, with that wheel, on a new Ubuntu 22.04 without the cached files: `risu prepare`, then `preflight` finds `llama-server`; the first
+   `deploy` of Basalt, then `verify`. The same two steps with `main`. The hosts and their cost are the master's to propose.
+3. After publication, if the user agrees to it: install `risu-llm==0.1.1` from PyPI and compare the SHA-256 with the tested wheel.
+
+**Decisions for the user, before publication**
+
+- 0.1.0 is yanked on PyPI ("Early preview. Please wait for 0.2.0."). If 0.1.1 is not yanked, a plain `uv tool install risu-llm` selects it.
+- README.md on GitHub installs from the default branch, not from PyPI. That branch has the old address until `main` is pushed, so v0.1.1 alone does not
+  help people who installed that way.
