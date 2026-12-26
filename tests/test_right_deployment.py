@@ -115,7 +115,7 @@ def test_a_command_acts_on_the_right_deployment_or_refuses(new_host, client_key)
     stop_command(line, "llama.cpp／vLLM", "llama.cpp")
 
     status = run("status", "--engine", "basalt").splitlines()
-    assert "basalt: stopped" in status and "caddy: stopped" in status, status
+    assert "已停止：推論引擎與 Gateway 都沒有在執行。" in status, status
     assert run("key", "--engine", "llama.cpp").strip() == in_host(name, "cat", _CLASSIC_KEY).decode().strip()
 
     settings = in_host(name, "cat", _CLASSIC_SETTINGS)

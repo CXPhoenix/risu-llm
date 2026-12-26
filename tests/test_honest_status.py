@@ -1,11 +1,13 @@
-"""llama.cpp 與 vLLM 的 `status` 與 `verify` 詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
+"""llama.cpp、vLLM 與 Basalt 的 `status` 與 `verify` 詢問執行中的服務，結論與下一步不憑紀錄推測：真的 risu、sshd 與 Caddy，引擎是替身。"""
 
 import json
+import re
+import shlex
 import time
 
 from probes import (
-    clear_behaviour, clock, events, in_host, install, pids_named, replace_gateway, send_signal, service_pids,
-    set_behaviour, shows_no_key, wait_until_gone, workspace_state,
+    clear_behaviour, clock, end_foreign, events, foreign_received, in_host, install, pids_named, replace_gateway,
+    send_signal, service_pids, set_behaviour, shows_no_key, start_foreign, wait_until_gone, workspace_state,
 )
 from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 
@@ -31,7 +33,7 @@ class _Deployment:
     def __init__(self, new_host, client_key, engine: str = "llama.cpp", model: str = _WEIGHTS) -> None:
         self.machine, self.client_key = new_host(environment=_ENVIRONMENT), client_key
         self.name, self.host = self.machine.container, ssh_options(self.machine, client_key)
-        self.engine, self.stand_in = engine, "llama-server" if engine == "llama.cpp" else "vllm"
+        self.engine, self.stand_in = engine, "llama-server" if engine == "llama.cpp" else engine
         self.run("deploy", "--engine", engine, "--model-path", model)
 
     def run(self, command: str, *options: str) -> str:
@@ -74,13 +76,13 @@ class _Deployment:
 
     def engine_pids(self) -> list[int]:
         """推論引擎的程序；vLLM 另有監管程序（引擎的父程序），排在引擎之前。"""
-        if self.engine == "llama.cpp":
+        if self.engine != "vllm":
             return pids_named(self.name, self.stand_in)
         (engine,) = pids_named(self.name, self.stand_in)
         return [int(in_host(self.name, "awk", "/^PPid:/ {print $2}", f"/proc/{engine}/status")), engine]
 
     def kill_the_engine(self) -> None:
-        (engine,) = pids_named(self.name, "llama-server")
+        (engine,) = pids_named(self.name, self.stand_in)
         send_signal(self.name, engine, "KILL")
         wait_until_gone(self.name, engine)
 
@@ -99,7 +101,9 @@ def test_status_tells_a_partly_running_deployment_from_a_stopped_one(new_host, c
         f"重新啟動：{host.command('restart')}",
     ]
     # verify 指出程序檢查，不做模型與回覆檢查。
-    assert host.verify() == (["程序檢查沒有通過：推論引擎沒有在執行。"], ["[ERROR] 程序檢查沒有通過。"])
+    assert host.verify() == (
+        ["程序檢查沒有通過：推論引擎沒有在執行。", f"看原因與下一步：{host.command('status')}"], ["[ERROR] 程序檢查沒有通過。"]
+    )
 
     # 保存的模型檔不完好：不給 restart，改給停止與重新載入。
     in_host(host.name, "touch", "-d", "2001-02-03 04:05:06", _WEIGHTS)
@@ -662,3 +666,366 @@ def test_status_says_which_part_of_the_key_check_failed(new_host, client_key):
         "  名稱：已保存 [REDACTED]-llm；這次要求 [REDACTED]-y",
     ):
         assert line in err.splitlines(), out + err
+
+
+_BASALT = "/workspace/basalt-llm"
+
+
+def _configurations(container: str) -> list[str]:
+    """主機上 RISU 給 Basalt 的設定檔。"""
+    listed = f"find {_BASALT}/run/engine-config -type f"
+    return in_host(container, "sh", "-c", listed).decode().splitlines()
+
+
+def _configuration_of_the_engine(container: str) -> str:
+    """執行中的 Basalt 啟動參數裡的那一個設定檔。"""
+    (engine,) = pids_named(container, "basalt")
+    arguments = in_host(container, "cat", f"/proc/{engine}/cmdline").decode().split("\0")
+    (path,) = [a for a in arguments if re.fullmatch(rf"{_BASALT}/run/engine-config/[^/]+\.json", a)]
+    return path
+
+
+def test_basalt_status_and_verify_ask_the_running_engine_and_every_start_has_its_own_configuration(
+    new_host, client_key
+):
+    host = _Deployment(new_host, client_key, "basalt", "/models/local.basalt")
+    name = host.name
+
+    def run(command: str, *options: str, expected: int = 0) -> str:
+        code, out, err = risu(command, *host.host, *options)
+        assert code == expected, (command, out + err)
+        return err
+
+    passed = "正在執行：程序、模型與 Key 的檢查都通過。"
+
+    def saved(model: str) -> str:
+        return f"已保存的設定：引擎 basalt，名稱 class-llm，模型 {model}，context 8192"
+
+    def loaded(model: str, alias: str = "class-llm", context: int = 8192) -> str:
+        return f"載入的設定：名稱 {alias}，模型 {model}，context {context}"
+
+    first = _configuration_of_the_engine(name)
+    assert _configurations(name) == [first]
+    assert in_host(name, "stat", "-c", "%U %a", f"{_BASALT}/run/engine-config") == b"root 700\n"
+
+    # verify 的回覆檢查：回答開頭有換行、前後有引號照樣算有回答。它用回覆的時限，比其他回答的時限（3 秒）久仍通過。
+    set_behaviour(name, "reply-delay", "4")
+    sent = len(host.chats())
+    assert host.verify(0) == ([_PASSED], [_PROGRESS])
+    clear_behaviour(name, "reply-delay")
+    asked = [(chat["max_tokens"], chat["reasoning_field"], chat["stream"]) for chat in host.chats()[sent:]]
+    assert asked == [(512, "none", False)]
+    # 回了 HTTP 200 不算通過，要有回答的文字；別的字串裡長得像 content 欄位的文字不算。
+    for message, reason in (
+        ({"content": " \n\t\r\n "}, "模型的回覆是空的。"),
+        ({"reasoning_content": '先想："content": "x"', "content": None},
+         "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。"),
+        (None, "看不懂模型的回覆。"),
+    ):
+        answer = {"choices": [] if message is None else [{"message": message}]}
+        set_behaviour(name, "reply-text", json.dumps(answer, ensure_ascii=False))
+        assert host.verify() == ([f"回覆檢查沒有通過：{reason}"], [_PROGRESS, "[ERROR] 回覆檢查沒有通過。"])
+        clear_behaviour(name, "reply-text")
+
+    # 引擎要讀的 Key 副本寫不出來：switch 在寫好這次的設定檔之後、停止服務之前失敗。
+    blocked = f"{_BASALT}/secrets/engine-api-key.txt.tmp"
+
+    def left() -> tuple:
+        return service_pids(name), in_host(name, "sha256sum", first, f"{_BASALT}/risu.env")
+
+    before = left()
+    in_host(name, "mkdir", blocked)
+    run(
+        "switch", "--engine", "basalt", "--model-path", "/models/local.basalt", "--context", "4096",
+        expected=1,
+    )
+    assert left() == before
+    # 失敗的 switch 寫下的設定檔不是執行中引擎讀的那一個：context 照舊是 8192。
+    assert host.status() == [passed, saved("/models/local.basalt"), loaded("/models/local.basalt"), *host.services()]
+
+    # 下一次啟動用新的設定檔；舊服務結束之後，之前啟動的設定檔都刪除。別人放在那裡的檔案不動。
+    in_host(name, "rmdir", blocked)
+    copies = [f"{_BASALT}/run/config.old.json", f"{_BASALT}/run/risu-config.8k-bak.json"]
+    for copy in copies:
+        in_host(name, "cp", first, copy)
+    run("restart")
+    in_host(name, "ls", *copies)
+    second = _configuration_of_the_engine(name)
+    assert second != first
+    assert _configurations(name) == [second]
+
+    # 設定檔建不出來，或寫不進去：以一句說明結束，服務沒有停止。
+    wrapper = 'case "$1" in */run/engine-config/*) {};; esac\nexec /usr/bin/mktemp "$@"'
+    running = service_pids(name)
+    for failure, path in (
+        ("exit 1", f"{_BASALT}/run/engine-config/XXXXXX.json"), ("echo /dev/full; exit 0", "/dev/full"),
+    ):
+        install(name, "/usr/local/bin/mktemp", wrapper.format(failure))
+        told = run("restart", expected=1).splitlines()
+        assert f"[ERROR] 寫不出引擎的設定檔：{path}。服務沒有停止。" in told, told
+        assert service_pids(name) == running
+    in_host(name, "rm", "/usr/local/bin/mktemp")
+
+    # 路徑有中文，開頭是 //，中間有 /./ 與 ..：引擎回報整理過的路徑，指的是同一個檔。
+    typed, tidied = "//models/./課堂/../課堂/模型.basalt", "//models/課堂/模型.basalt"
+    in_host(name, "sh", "-c", "mkdir -p /models/課堂 && cp /models/local.basalt /models/課堂/模型.basalt")
+    host.run("switch", "--engine", "basalt", "--model-path", typed)
+    assert host.status() == [passed, saved(typed), loaded(tidied), *host.services()]
+
+    # 換成路徑、名稱與 context 都不同的模型，再把原來的 risu.env 放回去：執行中的仍是換過的。
+    record = f"{_BASALT}/risu.env"
+    kept = in_host(name, "cat", record)
+    host.run("switch", "--engine", "basalt", "--model-path", "/models/local.basalt", "--name", "course",
+             "--context", "4096")
+    in_host(name, "sh", "-c", 'cat > "$1"', "sh", record, input=kept)
+    assert host.status() == [
+        "和保存的設定不同：執行中的模型或設定不是已保存的。",
+        "名稱：已保存 class-llm；執行中 course",
+        f"模型：已保存 {typed}；執行中 /models/local.basalt",
+        "context：已保存 8192；執行中 4096",
+        saved(typed), loaded("/models/local.basalt", "course", 4096), *host.services(),
+        f"載入已保存的設定：{host.command('restart')}",
+    ]
+    # verify 指出模型檢查，不做回覆檢查。
+    sent = len(host.chats())
+    assert host.verify() == (
+        [
+            "模型檢查沒有通過：名稱：已保存 class-llm；執行中 course",
+            f"模型檢查沒有通過：模型：已保存 {typed}；執行中 /models/local.basalt",
+            "模型檢查沒有通過：context：已保存 8192；執行中 4096",
+        ],
+        ["[ERROR] 模型檢查沒有通過。"],
+    )
+    assert len(host.chats()) == sent
+    host.run("restart")  # 照那個指令做，保存的與執行中的又相同
+
+    # 引擎不回答模型的查詢：是沒有回應。
+    again = [f"稍後再看一次：{host.command('status')}", f"一直這樣時重新啟動：{host.command('restart')}"]
+    facts = [saved(typed), *host.services()]
+    set_behaviour(name, "props-delay", "held")
+    assert host.status() == [_NO_ANSWER, "推論引擎沒有回答模型的查詢。", *facts, *again]
+    clear_behaviour(name, "props-delay")
+
+    # 回了錯誤：無法判斷，不算沒有回應。
+    set_behaviour(name, "props-status", "500")
+    assert host.status(1) == [_UNKNOWN, "推論引擎以 HTTP 500 回應，無法得知載入的模型。", *facts, *again]
+    assert host.verify() == (
+        ["模型檢查沒有通過：推論引擎以 HTTP 500 回應，無法得知載入的模型。"], ["[ERROR] 模型檢查沒有通過。"],
+    )
+    clear_behaviour(name, "props-status")
+
+    # 回答裡沒有路徑：看不懂，不說「不同」。
+    set_behaviour(name, "props-text", '{"model_alias": "class-llm"}')
+    unread = "看不懂推論引擎的回答，無法得知載入的模型。"
+    told = [_UNKNOWN, unread, saved(typed), "載入的設定：名稱 class-llm，context 8192", *host.services(), *again]
+    assert host.status(1) == told
+    clear_behaviour(name, "props-text")
+
+    # 回答完整，但引擎說它沒有載入模型，或名稱含跳脫字元：看不懂，不說「不同」。
+    for answer, answered in (
+        ({"model_alias": "class-llm", "model_path": typed, "is_sleeping": True}, loaded(typed)),
+        ({"model_alias": 'class"llm', "model_path": typed}, f"載入的設定：模型 {typed}，context 8192"),
+    ):
+        set_behaviour(name, "props-text", json.dumps(answer, ensure_ascii=False))
+        assert host.status(1) == [_UNKNOWN, unread, saved(typed), answered, *host.services(), *again]
+        clear_behaviour(name, "props-text")
+
+    # Gateway 以 503 回應帶有效 Key 的模型清單查詢：是沒有回應。
+    set_behaviour(name, "models-status", "503")
+    facts = [saved(typed), loaded(tidied), *host.services()]
+    assert host.status() == [_NO_ANSWER, "Gateway 以 HTTP 503 回應模型清單的查詢。", *facts, *again]
+    assert host.verify() == (
+        ["Key 檢查沒有通過：Gateway 以 HTTP 503 回應模型清單的查詢。"], ["[ERROR] Key 檢查沒有通過。"],
+    )
+    clear_behaviour(name, "models-status")
+    # 暫停的 Gateway 仍握著監聽的 port，但什麼請求都不回。
+    (gateway,) = pids_named(name, "caddy*")
+    send_signal(name, gateway, "STOP")
+    try:
+        unconfirmed = "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。"
+        assert host.status() == [_NO_ANSWER, unconfirmed, *facts, *again]
+    finally:
+        send_signal(name, gateway, "CONT")
+
+    # 引擎結束：部分執行。
+    model = "/models/local.basalt"
+    host.run("switch", "--engine", "basalt", "--model-path", model)
+    host.kill_the_engine()
+    (gateway,) = pids_named(name, "caddy*")
+    partly = [_PARTLY, "推論引擎沒有在執行。", _NOT_ASKED, saved(model), f"Gateway：PID {gateway}，port 18081"]
+    assert host.status() == [*partly, f"重新啟動：{host.command('restart')}"]
+    # verify 指出程序檢查，不做模型與回覆檢查。
+    assert host.verify() == (
+        ["程序檢查沒有通過：推論引擎沒有在執行。", f"看原因與下一步：{host.command('status')}"], ["[ERROR] 程序檢查沒有通過。"]
+    )
+
+    # 保存的模型檔不完好：不給 restart，改給停止與重新載入。
+    in_host(name, "touch", "-d", "2001-02-03 04:05:06", model)
+    switch = command_words(host.machine, client_key, "switch", "--engine", "basalt", "--model-path", model)
+    assert host.status() == [
+        *partly,
+        "已保存的模型檔，大小或修改時間和載入時不同。switch 會載入這個路徑現在的檔案。",
+        f"先停止服務：{host.command('stop')}",
+        f"重新載入模型：{command_text(['risu', *switch])}",
+    ]
+
+    run("stop")
+    in_host(name, "ls", *copies)
+    assert host.status() == [_STOPPED, _NOT_ASKED, saved(model)]
+    assert _configurations(name) == []
+
+    # 設定檔的資料夾是連到別處的連結時，不清理那邊的檔案。
+    away = "/root/elsewhere/config.json"
+    move = 'mkdir "$1" && touch "$2" && rmdir "$3" && ln -s "$1" "$3"'
+    in_host(name, "sh", "-c", move, "sh", "/root/elsewhere", away, f"{_BASALT}/run/engine-config")
+    run("stop")
+    in_host(name, "ls", away)
+
+
+def test_basalt_status_and_verify_say_which_part_of_the_key_check_failed_and_status_names_leftovers(
+    new_host, client_key
+):
+    host = _Deployment(new_host, client_key, "basalt", "/models/local.basalt")
+    name, record = host.name, f"{_BASALT}/risu.env"
+
+    # 保存的設定不在，服務還在：是殘留服務，印出的 stop 指令可以直接執行。
+    in_host(name, "mv", record, "/root/risu.env")
+    conclusion, step = host.status()
+    assert conclusion == "殘留服務：Basalt 沒有保存的設定，但 RISU 啟動的服務還在執行。"
+    program, *words = shlex.split(step.removeprefix("停止它們："))
+    assert (program, words) == ("risu", command_words(host.machine, client_key, "stop", "--engine", "basalt")), step
+    code, out, err = risu(*words)
+    assert code == 0, out + err
+    assert service_pids(name) == [[], [], [], []]
+    in_host(name, "mv", "/root/risu.env", record)
+
+    # 引擎的 port 被別的程式占用：說出 port、PID 與程式，要先處理它；Gateway 還在，它收不到任何請求。
+    host.run("restart")
+    host.kill_the_engine()
+    foreign = start_foreign(name, 18080)
+    (gateway,) = pids_named(name, "caddy*")
+    assert host.status() == [
+        _PARTLY,
+        "推論引擎沒有在執行。",
+        f"Port 18080 被別的程式占用：python3（PID {foreign}）。",
+        _NOT_ASKED,
+        "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。",
+        "已保存的設定：引擎 basalt，名稱 class-llm，模型 /models/local.basalt，context 8192",
+        f"Gateway：PID {gateway}，port 18081",
+        "先處理占用 port 的那個程式，再做下面的步驟。",
+        f"重新啟動：{host.command('restart')}",
+    ]
+    assert foreign_received(name, 18080) == []
+
+    # Key 檢查的各部分：每次以這個部署自己的 Gateway 設定改一處。
+    end_foreign(name, foreign)
+    host.run("restart")
+    own = in_host(name, "cat", f"{_BASALT}/caddy/Caddyfile").decode()
+    model = "/models/local.basalt"
+    saved = f"已保存的設定：引擎 basalt，名稱 class-llm，模型 {model}，context 8192"
+    loaded = f"載入的設定：名稱 class-llm，模型 {model}，context 8192"
+    stop = f"先停止服務：{host.command('stop')}"
+    refusal = '        respond @unauthorized "Unauthorized" 401\n'
+    assert own.count(refusal) == 1
+
+    def opened(request: str) -> list[str]:
+        return [
+            "Key 檢查沒有通過：",
+            f"Gateway 沒有檢查 API Key：帶錯誤 Key 的{request}請求得到 HTTP 200，不是 401。",
+            saved, loaded, *host.services(), stop,
+        ]
+
+    # 只多放行帶錯 Key 的對話請求。
+    let_through = (
+        '        @wrong {\n            method POST\n'
+        '            header Authorization "Bearer invalid-class-test-key"\n        }\n        respond @wrong 200\n'
+    )
+    replace_gateway(name, own.replace(refusal, let_through + refusal), family="basalt")
+    assert host.status() == opened("對話")
+    assert host.verify() == (
+        ["Key 檢查沒有通過：Gateway 沒有檢查 API Key：帶錯誤 Key 的對話請求得到 HTTP 200，不是 401。", stop],
+        ["[ERROR] Key 檢查沒有通過。"],
+    )
+
+    # 只多放行改一個字的 Key。這樣的 Key 含有有效的 Key，只在引擎監聽時送。
+    key = in_host(name, "cat", f"{_BASALT}/secrets/api-key.txt").decode().strip()
+    altered = f'        @altered header Authorization "Bearer {key}x"\n        respond @altered 200\n'
+    replace_gateway(name, own.replace(refusal, altered + refusal), family="basalt")
+    told = host.status()
+    assert told == opened("模型清單")
+    assert shows_no_key("\n".join(told), key)
+
+    # 引擎不在：那把 Key 沒有送出，所以不說 Gateway 沒有檢查 Key。
+    host.kill_the_engine()
+    (gateway,) = pids_named(name, "caddy*")
+    partly = [_PARTLY, "推論引擎沒有在執行。", _NOT_ASKED]
+    assert host.status() == [
+        *partly, saved, f"Gateway：PID {gateway}，port 18081", f"重新啟動：{host.command('restart')}",
+    ]
+    # 引擎不在，Gateway 連沒帶 Key 的請求都回 200。
+    gateway = replace_gateway(name, "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n", family="basalt")
+    assert host.status() == [
+        *partly,
+        "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
+        saved, f"Gateway：PID {gateway}，port 18081", stop,
+    ]
+    assert host.verify() == (
+        [
+            "程序檢查沒有通過：推論引擎沒有在執行。",
+            "Key 檢查沒有通過：Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
+            stop,
+        ],
+        ["[ERROR] 程序檢查、Key 檢查沒有通過。"],
+    )
+    host.run("restart")
+
+    def failed(*reasons: str) -> list[str]:
+        restart = f"重新啟動：{host.command('restart')}"
+        return ["Key 檢查沒有通過：", *reasons, saved, loaded, *host.services(), restart]
+
+    def verify_says(reason: str) -> None:
+        assert host.verify() == ([f"Key 檢查沒有通過：{reason}"], ["[ERROR] Key 檢查沒有通過。"])
+
+    # Gateway 對 API 以外的路徑回 200。
+    assert own.count('respond "Not Found" 404') == 1
+    replace_gateway(name, own.replace('respond "Not Found" 404', 'respond "Found" 200'), family="basalt")
+    assert host.status() == failed("/ 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。")
+    verify_says("/ 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。")
+    replace_gateway(name, own, family="basalt")
+
+    set_behaviour(name, "accept-any-key")
+    assert host.status() == failed("推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。")
+    verify_says("推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。")
+    clear_behaviour(name, "accept-any-key")
+
+    # Key 檔換成另一把可用的 Key，執行中的服務仍是原來的。
+    key_file, other_key = f"{_BASALT}/secrets/api-key.txt", "another_made_up_key_2026"
+    write_key = 'echo "$2" > "$1"'
+    in_host(name, "sh", "-c", write_key, "sh", key_file, other_key)
+    told = host.status()
+    assert told == [
+        "Key 檢查沒有通過：",
+        "推論引擎不接受 API Key 檔現在的 Key（HTTP 401），無法得知載入的模型。",
+        "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。",
+        saved, *host.services(), f"重新啟動：{host.command('restart')}",
+    ]
+    assert shows_no_key("\n".join(told), key, other_key)
+    out, err = host.verify()
+    assert (out, err) == (
+        [
+            "模型檢查沒有通過：推論引擎不接受 API Key 檔現在的 Key（HTTP 401），無法得知載入的模型。",
+            "Key 檢查沒有通過：帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。",
+        ],
+        ["[ERROR] 模型檢查、Key 檢查沒有通過。"],
+    )
+    assert shows_no_key("\n".join(out + err), key, other_key)
+    # 很短的 Key 只遮蔽主機給的值，RISU 自己的字詞照常讀得懂。
+    in_host(name, "sh", "-c", write_key, "sh", key_file, "basalt")
+    host.run("restart")
+    told = host.status()
+    hidden = "/models/local.[REDACTED]"
+    assert told == [
+        "正在執行：程序、模型與 Key 的檢查都通過。",
+        saved.replace(model, hidden), loaded.replace(model, hidden), *host.services(),
+    ]
+    assert shows_no_key("\n".join(told), key, other_key)

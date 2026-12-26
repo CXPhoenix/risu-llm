@@ -17,6 +17,7 @@ _STOP_LOCK = "/workspace/risu/stop.lock"
 _CONCLUSIONS = (
     "操作進行中", "正在執行", "已停止", "部分執行", "沒有回應", "和保存的設定不同", "無法判斷狀態", "Key 檢查沒有通過", "殘留服務",
 )
+_BASALT_SAVED = "已保存的設定：引擎 basalt，名稱 class-llm，模型 /models/local.basalt，context 8192"
 
 
 def _hold_next_engine(container: str, stand_in: str) -> float:
@@ -173,7 +174,8 @@ def test_a_restart_in_progress_keeps_other_operations_out_until_it_is_ended(new_
         code, out, err = risu("status", *host)
         assert code == 0, out + err
         started = assert_line_with_start_time(container, out, "操作進行中：restart（Basalt），開始時間 ", earliest)
-        assert "模型：class-llm" in (out + err).splitlines(), out + err
+        assert [line.split("：")[0] for line in out.splitlines() if line.startswith(_CONCLUSIONS)] == ["操作進行中"], out
+        assert _BASALT_SAVED in out.splitlines(), out + err
         assert (file_hashes(container), pids_named(container, "basalt")) == (files, services)
 
         # 指定的另一個家族只有保存的設定：status 一樣以進行中的操作為唯一的結論，什麼都不改。
@@ -480,7 +482,7 @@ def test_a_host_without_flock_only_reports_and_stops(new_host, client_key):
     code, out, err = risu("status", *host)
     assert code == 0, out + err
     assert f"無法判斷是否有操作進行中：這台主機{_NO_FLOCK}。" in out.splitlines(), out
-    assert "模型：class-llm" in (out + err).splitlines(), out + err
+    assert _BASALT_SAVED in out.splitlines(), out + err
 
     code, out, err = risu("stop", *host)
     assert code == 0, out + err
@@ -655,6 +657,12 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     broken = 'case "$*" in */cmdline*|*/environ*) exit 2 ;; esac\nexec /usr/bin/grep "$@"'
     install(container, "/usr/local/bin/grep", broken)
     engine, gateway = services()
+    # status 以 1 結束，仍列出保存的模型路徑：空間不足的訊息請人到這裡看。
+    code, out, err = risu("status", *host)
+    assert (code, out.splitlines()) == (1, ["無法判斷狀態：查不出服務是否正在執行。", _BASALT_SAVED]), out + err
+    # 原因寫在 stderr；status 遇到第一個讀不到的程序就回答，所以只點名一個。
+    (why,) = [line for line in err.splitlines() if "讀不到程序" in line]
+    assert why in [f"[ERROR] 讀不到程序 {pid} 的狀態；服務可能仍在執行，紀錄已保留。" for pid in engine + gateway], err
     code, out, err = risu("stop", *host)
     in_host(container, "rm", "/usr/local/bin/grep")
     assert code == 1, out + err
@@ -664,12 +672,19 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     record = _record(container, "basalt-stop")
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == ("stop", "unknown", "failed"), record
 
-    # 主機沒有系統 python3 時，status、key、restart 照常成功，stop 照常完成並留下紀錄。
+    # 主機沒有系統 python3 時，status、verify、key、restart 照常成功，stop 照常完成並留下紀錄。
     python = in_host(container, "sh", "-c", 'command -v python3').decode().strip()
     in_host(container, "mv", python, "/root/python3.away")
     try:
+        # status 與 verify 不改任何檔案與程序。
+        left = workspace_state(container), service_pids(container)
         code, out, err = risu("status", *host)
         assert code == 0, out + err
+        assert "正在執行：程序、模型與 Key 的檢查都通過。" in out.splitlines(), out + err
+        assert (workspace_state(container), service_pids(container)) == left
+        code, out, err = risu("verify", *host)
+        assert code == 0, out + err
+        assert (workspace_state(container), service_pids(container)) == left
         code, key, err = risu("key", *host)
         assert code == 0 and key.strip(), err
         # restart 記下模型檔現在的大小與修改時間：之後被拒絕的 deploy 不說它和載入時不同，時間再改才說。

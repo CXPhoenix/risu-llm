@@ -89,6 +89,7 @@ _REASONS = {
     ("key", "valid"): "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP {}。",
     ("key", "outside"): "{} 不是 API 的路徑，Gateway 卻回應 HTTP {}，不是 404。",
     ("key", "key-file"): "API Key 檔不存在、讀不到或內容不能用：{}",
+    ("key", "key-missing"): "API Key 檔不存在或是空的：{}",
     ("key", "not-asked"): "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。",
     ("reply", "empty"): "模型的回覆是空的。",
     ("reply", "reasoning"): "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。",
@@ -378,6 +379,14 @@ def _report_check(args: argparse.Namespace, check: deploy.Check) -> None:
     print(f"{before}{_CHECK_NAMES[check.item]}沒有通過：{_reason(check)}", file=stream, flush=True)
 
 
+def _new_key_steps(args: argparse.Namespace, engine: str) -> list[str]:
+    """API Key 檔不存在或是空的時，代替單一 restart 指令的兩行：restart 會建立新的 Key。"""
+    return [
+        f"找得回原本的 API Key 檔時，先恢復它，再看一次：{_command(args, 'status', engine)}",
+        f"找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：{_command(args, 'restart', engine)}",
+    ]
+
+
 def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusion: str) -> list[str]:
     """status 最後的下一步；沒有要做的時是空的。指令的引擎是主機保存的那一個，看不懂時是這次給的；殘留服務由家族決定。"""
     checks = [item for item in results if isinstance(item, deploy.Check)]
@@ -387,16 +396,25 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         engine = "basalt" if leftover.family == "basalt" else "llama.cpp"
     files = _first(results, deploy.Files)
     intact = files is None or (files.model, files.executable) == ("intact", "intact")
-    key_file = next((clean_value(check.values[0]) for check in checks if check.reason == "key-file" and check.values), None)
+    key_checks = [check for check in checks if check.reason in ("key-file", "key-missing") and check.values]
+    key_file = next((clean_value(check.values[0]) for check in key_checks), None)
+    new_key = any(check.reason == "key-missing" for check in key_checks)
 
     def restart(before: str) -> list[str]:
         """保存的模型與執行檔完好時給 restart，否則改給重新載入的步驟。"""
         if intact:
-            return [f"{before}：{_command(args, 'restart', engine)}"]
+            return _new_key_steps(args, engine) if new_key else [f"{before}：{_command(args, 'restart', engine)}"]
         running = any(isinstance(item, deploy.Service) and item.state != "stopped" for item in results)
-        if key_file:  # switch 會因為 Key 檔被拒絕：這時停止服務就啟動不回來
+        if key_file:  # 先恢復 Key 檔：不能用時 switch 會被拒絕，停了就啟動不回來；不存在時 switch 會換掉 Key
             stay = ["恢復之前不要停止服務。"] if running else []
-            return [f"先恢復 API Key 檔：{key_file}", *stay, f"恢復之後再看一次：{_command(args, 'status', engine)}"]
+            lost = (
+                f"找不回來時，重新指定模型（加上 --model-path，或 --repo 與 --file）。這會{'停止現在的服務並' if running else ''}"
+                f"建立新的 Key，先前發出的 Key 全部失效：{_command(args, 'switch', engine)}"
+            )
+            return [
+                f"先恢復 API Key 檔：{key_file}", *stay, f"恢復之後再看一次：{_command(args, 'status', engine)}",
+                *([lost] if new_key else []),
+            ]
         same_path = files.options[:1] == ("--model-path",)
         return _reload_steps(args, engine, files.model, files.executable, running, [], files.options, same_path)
 
@@ -426,8 +444,8 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         return restart("重新啟動")
     if conclusion == "partly":
         return [*first, *restart("重新啟動")]
-    if conclusion == "key-failed":
-        return restart("重新啟動")
+    if conclusion == "key-failed" or (conclusion == "stopped" and new_key):
+        return [*first, *restart("重新啟動")]
     if conclusion == "different":
         return restart("載入已保存的設定")
     return []
@@ -448,9 +466,7 @@ def _print_status(args: argparse.Namespace, stream: _Stream, status: int) -> int
             return EXIT_FAILED
         conclusion = "incomplete" if any(check.item == "process" for check in checks) else "no-processes"
     elif (conclusion := deploy.conclude(results)) is None:
-        if not checks:
-            return EXIT_OK
-        conclusion = "incomplete"  # 有檢查結果，卻看不懂保存的設定
+        conclusion = "incomplete"  # 沒有回報保存的設定，或看不懂它
     lines = []
     if conclusion == "leftover":
         lines.append(_CONCLUSIONS[conclusion].format(_FAMILIES[_first(results, deploy.Leftover).family]))
@@ -692,10 +708,16 @@ def _finish(args: argparse.Namespace, stream: _Stream, status: int) -> int:
         checks = [item for item in stream.results if isinstance(item, deploy.Check)]
         saved = _first(stream.results, deploy.Saved)
         engine = saved.engine if saved else args.engine
+        stopped = sum((check.item, check.reason) == ("process", "stopped") for check in checks)
+        foreign = any(check.reason == "foreign" for check in checks)
         if any(check.result == "open" for check in checks):
             print(f"先停止服務：{_command(args, 'stop', engine)}")
-        elif any((check.item, check.reason) == ("key", "key-file") for check in checks):
+        elif any((check.item, check.reason) == ("key", "key-missing") for check in checks):
+            print("\n".join(_new_key_steps(args, engine)))
+        elif any((check.item, check.reason) == ("key", "key-file") for check in checks) or (stopped == 2 and not foreign):
             print(f"重新啟動：{_command(args, 'restart', engine)}")
+        elif stopped:  # restart 會停止還在執行的那一個；status 另外看保存的檔案與占用 port 的程式
+            print(f"看原因與下一步：{_command(args, 'status', engine)}")
     if status != 0:
         return EXIT_FAILED
     if args.command == "restart":

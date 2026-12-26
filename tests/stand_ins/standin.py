@@ -50,8 +50,8 @@ while True:
 """
 
 
-def serve(engine, host, port, alias, keys, needs_key, pages):
-    """needs_key(path) 決定哪些路徑要帶 Key；pages 是 GET 路徑對應的回應內容。"""
+def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True, content="OK"):
+    """needs_key(path) 決定哪些路徑要帶 Key；pages 是 GET 路徑對應的回應內容；content 是非串流回覆的回答文字。"""
 
     class Handler(BaseHTTPRequestHandler):
         def send(self, status, data, content_type="application/json"):
@@ -62,7 +62,7 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
             self.wfile.write(data)
 
         def reply(self, status, body):
-            self.send(status, json.dumps(body).encode())
+            self.send(status, json.dumps(body, ensure_ascii=ensure_ascii).encode())
 
         def authorized(self):
             given = self.headers.get("Authorization", "")
@@ -100,6 +100,9 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
                 if status := behaviour("models-status"):
                     return self.reply(int(status), {})
             if self.path == "/props" and self.authorized():
+                while behaviour("props-delay") == "held":
+                    time.sleep(0.1)
+                time.sleep(float(behaviour("props-delay") or 0))
                 if status := behaviour("props-status"):
                     return self.reply(int(status), {})
                 if (text := behaviour("props-text")) is not None:
@@ -145,7 +148,7 @@ def serve(engine, host, port, alias, keys, needs_key, pages):
                 chunk = {"model": alias, "choices": [{"delta": {"content": "OK"}}]}
                 events = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
                 return self.send(200, events.encode(), "text/event-stream")
-            message = {"role": "assistant", "content": "OK"}
+            message = {"role": "assistant", "content": content}
             self.reply(200, {"model": alias, "choices": [{"message": message}]})
 
         def log_message(self, *args):
