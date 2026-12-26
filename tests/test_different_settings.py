@@ -606,6 +606,7 @@ def test_a_basalt_deploy_compares_with_the_saved_settings(new_host, client_key):
 
     # 下載的模型檔搬到別處、原來的路徑連過去，之後又搬回來：檢查的是要載入的那個檔，都算相同。
     run("switch", *engine, *downloaded, *older)
+    weights = saved()["MODEL"]  # 每個 commit 各有自己的資料夾：換版本後要載入的是另一個路徑
     in_host(name, "sh", "-c", 'mv "$1" "$2" && ln -s "$2" "$1"', "sh", weights, "/root/moved.basalt")
     run("deploy", *engine)
     in_host(name, "sh", "-c", 'rm "$1" && mv "$2" "$1"', "sh", weights, "/root/moved.basalt")

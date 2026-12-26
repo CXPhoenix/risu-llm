@@ -48,7 +48,7 @@ _PROCESSES = "processes.sh"
 _SETTINGS = "settings.sh"
 
 # manager.py 匯入的模組；在 Remote Host 上沒有檔案，和它組在同一段文字裡。
-_MODULES = ("limits", "nginx_audit", "supervise_vllm")
+_MODULES = ("hub_download", "limits", "nginx_audit", "supervise_vllm")
 
 
 def runnable_script(name: str) -> str:
@@ -61,23 +61,27 @@ def runnable_script(name: str) -> str:
 def _script(name: str) -> str:
     """部署腳本與它用到的 Python；operation.sh、processes.sh 與 settings.sh 由呼叫端組在前面。"""
     script = remote_script(name)
-    if name != _CLASSIC.script:
-        return script
-    # Python 3.8 讀不了 stdin 裡很長的非 ASCII 行，所以各檔內容用 ascii() 寫成字串。
-    program = ["import sys, types"]
-    for module in _MODULES:
+    if name == _BASALT.script:
+        # deploy_basalt.sh 只用下載模型的程式，以 python -c 執行。參數依主機的 locale 解碼，
+        # 用 ascii() 寫成字串，程式裡的中文訊息才不受它影響。
+        source = ascii(remote_script("hub_download.py"))
+        variables = {"HUB_PROGRAM": f"exec(compile({source}, 'hub_download.py', 'exec'))"}
+    else:
+        # Python 3.8 讀不了 stdin 裡很長的非 ASCII 行，所以各檔內容用 ascii() 寫成字串。
+        program = ["import sys, types"]
+        for module in _MODULES:
+            program += [
+                f"module = sys.modules[{module!r}] = types.ModuleType({module!r})",
+                f"module.SOURCE = {ascii(remote_script(module + '.py'))}",
+                f"exec(compile(module.SOURCE, '{module}.py', 'exec'), module.__dict__)",
+            ]
+        # processes.sh 不是 Python：manager.py 只取它的文字，交給 bash 子程序執行。
         program += [
-            f"module = sys.modules[{module!r}] = types.ModuleType({module!r})",
-            f"module.SOURCE = {ascii(remote_script(module + '.py'))}",
-            f"exec(compile(module.SOURCE, '{module}.py', 'exec'), module.__dict__)",
+            "module = sys.modules['processes'] = types.ModuleType('processes')",
+            f"module.SOURCE = {ascii(remote_script(_PROCESSES))}",
         ]
-    # processes.sh 不是 Python：manager.py 只取它的文字，交給 bash 子程序執行。
-    program += [
-        "module = sys.modules['processes'] = types.ModuleType('processes')",
-        f"module.SOURCE = {ascii(remote_script(_PROCESSES))}",
-    ]
-    program.append(f"exec(compile({ascii(remote_script('manager.py'))}, 'manager.py', 'exec'))")
-    variables = {"LIMITS_PY": remote_script("limits.py"), "RISU_PYTHON": "\n".join(program) + "\n"}
+        program.append(f"exec(compile({ascii(remote_script('manager.py'))}, 'manager.py', 'exec'))")
+        variables = {"LIMITS_PY": remote_script("limits.py"), "RISU_PYTHON": "\n".join(program) + "\n"}
     # 主機可能匯出過同名的變數；先移除，整段程式才不會進到每個子程序的環境。
     lines = [f"unset {' '.join(variables)}", *(f"{key}={shlex.quote(value)}" for key, value in variables.items())]
     return "\n".join([*lines, script])

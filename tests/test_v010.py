@@ -144,6 +144,18 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     assert in_host(container, "cat", loaded) == models.REPOS[repo][models.OLDER][weights or file]
     assert file_requests() == asked
 
+    if engine == "basalt":
+        # v0.1.0 的檔案在倉庫資料夾本身：switch 到它的 commit 並換名稱時沿用它，不取檔、不更動它。
+        assert path == f"/workspace/{app}/models/risu-test--basalt/{file}"
+        state = ("sh", "-c", 'sha256sum "$1" && stat -c "%s %y" "$1"', "sh", path)
+        before = in_host(container, *state)
+        run("switch", *source, "--revision", models.OLDER, "--name", "renamed")
+        assert file_requests() == asked
+        assert in_host(container, *state) == before
+        alias, now = loaded_model(container, engine, key)
+        assert alias == "renamed" and now != path
+        assert in_host(container, "cat", now) == models.REPOS[repo][models.OLDER][file]
+
     # 路徑裡含 Key（vLLM 再加內部金鑰）與 U+202E 的模型。路徑由 stdin 傳進容器。
     with_keys = f"/models/at-{'/'.join(secrets)}\u202e/{model}"
     copy = 'IFS= read -r to && mkdir -p "$(dirname "$to")" && cp -r "$1" "$to"'

@@ -123,8 +123,11 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     if engine == "basalt":
         services = ["basalt: running PID {pid}", "caddy: running PID {pid}"]
         engine_line = "推論引擎：basalt（/opt/basalt）"
+        basalt_key = in_host(name, "cat", "/workspace/basalt-llm/secrets/api-key.txt").decode().strip()
+        model_line = f"模型檔：{loaded_model(name, engine, basalt_key)[1]}"
         _assert_answer(
-            out, *services, "模型：class-llm", engine_line, "Gateway：caddy；公開 Port：18081；Backend：18080"
+            out, *services, "模型：class-llm", model_line, engine_line,
+            "Gateway：caddy；公開 Port：18081；Backend：18080",
         )
         # 要引擎自己那一行的明確狀態：「not running」、「stopped」與只有 Gateway 在執行都不算。
         assert re.search(rf"^{process}: running\b", out + err, re.MULTILINE), out + err
