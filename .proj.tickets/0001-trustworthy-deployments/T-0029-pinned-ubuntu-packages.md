@@ -116,8 +116,10 @@ on a real Ubuntu 22.04 cover those. The order of `fetch` and `stop_server` has n
 
 ### 2026-12-26: approval, implementation and coverage report table
 
-**Approval.** The master approved the plan and the test plan table for `main`, under the user's order of 2026-12-26, including the shared message of a
-failed download. v0.1.1 waits: the user first decides whether to go on, now that 0.1.0 is known to be yanked. No branch exists for it.
+**Approval.** On 2026-12-26 the user ordered this ticket and this correction, in these words: 「都照建議　合併 T-0013、開 Ubuntu 修正票並準備 v0.1.1、下載模型測試；發佈前再問你」.
+The plan and the test plan table, including the shared message of a failed download, were approved by the master, not by the user. The user's advance
+acceptance of plans, review decisions and merges names T-0010 to T-0019 only. The master is asking the user whether it also covers this ticket; it is
+not merged before the user agrees. v0.1.1 waits: the user first decides whether to go on, now that 0.1.0 is known to be yanked. No branch exists for it.
 
 **Implementation:** 627fade. The two scripts changed as planned. The three rows of the plan are three test functions instead of one, so that each
 failure is visible by itself; each runs once per script, six cases in the existing container `host_a`.
@@ -129,9 +131,9 @@ failure is visible by itself; each runs once per script, six cases in the existi
 
 | # | Criterion | Test in `tests/test_remote_script.py` | Result | Seen red with |
 |---|---|---|---|---|
-| 1 | pinned versions over HTTPS, same SHA-256 | `test_the_pinned_ubuntu_packages_come_from_launchpad_and_are_checked` | passed, both scripts | the old address; one digit of a hash changed; the comparison after the download removed |
-| 2 | cache | `test_ubuntu_packages_in_the_cache_are_not_downloaded_again` | passed, both scripts | the check of the cache removed |
-| 3 | failed download names the file | `test_a_failed_ubuntu_package_download_names_the_file` | passed, both scripts | the script before the change |
+| 1 | pinned versions over HTTPS, same SHA-256 | `test_the_pinned_ubuntu_packages_come_from_launchpad_and_are_checked` | passed, both scripts | the old address; one digit of a hash changed; the comparison after the download removed; `curl` without `-f` and `-L` (after the review) |
+| 2 | cache | `test_ubuntu_packages_in_the_cache_are_not_downloaded_again` | passed, both scripts | every file treated as missing from the cache; a cached file used without comparing it (after the review) |
+| 3 | failed download names the file | `test_a_failed_ubuntu_package_download_names_the_file` | passed, both scripts | the script before the change; the message without the file name; `curl` without `-f` and `-L` (after the review) |
 | 3 | running services stay | none; read in the code: `prepare` stops no service, and every `fetch` in `deploy_basalt.sh` comes before `stop_server` | read only | - |
 | 4 | no other download, version or check changes | none; read in the diff | read only | - |
 | 5 | v0.1.1 | not started | open | - |
@@ -139,4 +141,30 @@ failure is visible by itself; each runs once per script, six cases in the existi
 Affected tests at 627fade: `test_remote_script.py`, `test_core.py`, `test_prepare.py` and the two tests of `test_cli.py` about the record of the
 scripts: 16 passed in 87.56 s, exit 0.
 
-Still open: the review, the run on a real Ubuntu 22.04 and the final gate.
+**Not covered by a test:** the real download, redirect and comparison (`curl`, `sha256sum` and `dpkg-deb` are replaced); the rest of both scripts on a
+host with an older glibc, so `patchelf` and the start of the engines there; the order of `fetch` and `stop_server`; how the CLI prints the message.
+The run on a real Ubuntu 22.04 covers the first two.
+
+### 2026-12-26: review and decisions
+
+One fresh read-only reviewer read 8bd2701 for project rules, requirements and security. No P0 or P1, one P2, eleven minor. The master decided on each.
+
+| Finding | Grade | Decision |
+|---|---|---|
+| The tests stay green when a cached file is used without comparing it | P2 | corrected: the cache test compares every step |
+| The replaced `curl` accepts a call without `-f` and `-L`, although the new source always redirects | minor | corrected |
+| The coverage table lacks one red run and what is not covered | minor | corrected above |
+| The basis of the approval is not stated | minor | corrected above |
+| The three tests were written before the implementation | minor | kept: the master had agreed to a draft; the implementation went in two steps |
+| `${1##*/}` equals `$1` in the package loops now | minor | kept, harmless |
+| OPEN-QUESTIONS.md says that the older-glibc path has no test | minor | shared file, handled by the master |
+| The message of a failed download gives no next step | minor | kept: the criterion asks for the file name |
+| A `prepare` that fails at this step downloads llama.cpp again | minor | known limit, there before |
+| The archive of Basalt itself is not downloaded by `fetch` | minor | known limit, there before |
+| A download that stalls has no time limit | minor | known limit, there before |
+| The pinned versions are not the newest | minor | kept, as the ticket says; whether to update them is decided separately |
+
+**After the corrections** (tests only, the product is still 627fade): `test_remote_script.py` 9 passed, exit 0. A cached file used without comparing it: 2 failed.
+`curl` without `-f` and `-L`: 4 failed. Before the corrections both gave 6 passed.
+
+Still open: the user's answer about the approval, the run on a real Ubuntu 22.04 and the final gate.

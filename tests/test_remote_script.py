@@ -86,7 +86,8 @@ say() { :; }
 fail() { printf '[ERROR] %s\n' "$*" >&2; exit 1; }
 curl() {
   local out='' before='' word
-  [[ " $* " == *" --proto =https --proto-redir =https "* ]] || { echo 'not limited to HTTPS'; return 2; }
+  # 只用 HTTPS（轉址後也是），失敗時不留下錯誤頁，並跟隨轉址：Launchpad 一定會轉址。
+  [[ " $* " == *" --proto =https --proto-redir =https -fsSL "* ]] || { echo "curl options: $*"; return 2; }
   for word; do [[ "$before" != -o ]] || out=$word; before=$word; done
   echo "download $word"
   printf %s "${word##*/}" > "$out"
@@ -146,8 +147,10 @@ def test_ubuntu_packages_in_the_cache_are_not_downloaded_again(host_a, script):
     code, done, err = _get_ubuntu_packages(host_a.container, script, state="cached")
 
     assert code == 0, err
-    assert [line for line in done if line.startswith("unpacked ")] == [f"unpacked {name}" for name in _UBUNTU_PACKAGES]
-    assert not [line for line in done if line.startswith("download ")]
+    # 沒有下載，但快取裡的檔案也要比對過才解開。
+    assert done == [step for name in _UBUNTU_PACKAGES for step in (f"matched {name}", f"unpacked {name}")] + [
+        f"kept {name}" for name in sorted(_UBUNTU_PACKAGES)
+    ]
 
 
 @_SCRIPTS_WITH_UBUNTU_PACKAGES
