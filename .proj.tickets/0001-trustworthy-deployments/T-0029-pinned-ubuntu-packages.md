@@ -2,7 +2,7 @@
 id: T-0029
 title: "Pinned Ubuntu packages come from an archive that keeps them"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: []
 ---
 
@@ -113,3 +113,30 @@ on a real Ubuntu 22.04 cover those. The order of `fetch` and `stop_server` has n
 - 0.1.0 is yanked on PyPI ("Early preview. Please wait for 0.2.0."). If 0.1.1 is not yanked, a plain `uv tool install risu-llm` selects it.
 - README.md on GitHub installs from the default branch, not from PyPI. That branch has the old address until `main` is pushed, so v0.1.1 alone does not
   help people who installed that way.
+
+### 2026-12-26: approval, implementation and coverage report table
+
+**Approval.** The master approved the plan and the test plan table for `main`, under the user's order of 2026-12-26, including the shared message of a
+failed download. v0.1.1 waits: the user first decides whether to go on, now that 0.1.0 is known to be yanked. No branch exists for it.
+
+**Implementation:** 627fade. The two scripts changed as planned. The three rows of the plan are three test functions instead of one, so that each
+failure is visible by itself; each runs once per script, six cases in the existing container `host_a`.
+
+**Red, then green** (WSL, one process): unchanged scripts 4 failed, 2 passed (old address; exit 22 without a file name); addresses changed 2 failed,
+4 passed; message added 6 passed.
+
+**Coverage report table**
+
+| # | Criterion | Test in `tests/test_remote_script.py` | Result | Seen red with |
+|---|---|---|---|---|
+| 1 | pinned versions over HTTPS, same SHA-256 | `test_the_pinned_ubuntu_packages_come_from_launchpad_and_are_checked` | passed, both scripts | the old address; one digit of a hash changed; the comparison after the download removed |
+| 2 | cache | `test_ubuntu_packages_in_the_cache_are_not_downloaded_again` | passed, both scripts | the check of the cache removed |
+| 3 | failed download names the file | `test_a_failed_ubuntu_package_download_names_the_file` | passed, both scripts | the script before the change |
+| 3 | running services stay | none; read in the code: `prepare` stops no service, and every `fetch` in `deploy_basalt.sh` comes before `stop_server` | read only | - |
+| 4 | no other download, version or check changes | none; read in the diff | read only | - |
+| 5 | v0.1.1 | not started | open | - |
+
+Affected tests at 627fade: `test_remote_script.py`, `test_core.py`, `test_prepare.py` and the two tests of `test_cli.py` about the record of the
+scripts: 16 passed in 87.56 s, exit 0.
+
+Still open: the review, the run on a real Ubuntu 22.04 and the final gate.
