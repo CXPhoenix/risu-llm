@@ -437,20 +437,23 @@ Commit 40732fa, clean tree, contains `main` at 21f1fd0. Later changes of the cod
 Three reviewers on 11ce85a: two agree, one agrees after changes. The master checked the points and decided them under the user's advance
 acceptance of 2026-12-24; the user has not reviewed them. Corrected, each with its test first:
 
-- The configuration file of a start is now `run/risu-config.XXXXXX.json`, instead of the name in the plan above. The next start and `stop`
-  delete only files whose names have this form; other files in `run/` stay. No release has used the earlier name.
-  Test: a file `run/config.old.json` is still there after `restart` and after `stop` (`tests/test_honest_status.py`, test D).
+- The configuration file of a start is now `run/engine-config/XXXXXX.json`, instead of the place in the plan above, in a directory of
+  RISU's own that only root can open. The next start and `stop` delete only files there; everything else in `run/` stays. No release has
+  used the earlier place. Test: two other files with similar names in `run/` are still there after `restart` and after `stop`
+  (`tests/test_honest_status.py`, test D). A first correction, 0f4f124, only changed the name; one reviewer pointed out that a name chosen
+  by the Operator could still match.
 - Stopped services, a missing key file and another program on a port: `status` first says that the other program has to be dealt with, as
   it does when partly running (`tests/test_parse.py`).
 
-Affected tests on Linux (WSL), one file after the other, on the content of this commit, no failure: `tests/test_parse.py` 27,
-`tests/test_honest_status.py` 9, `tests/test_key.py` 12. The other affected files, Windows and the end-to-end scenarios were not run
-again after these corrections; the final gate runs every test on Linux.
+Affected tests on Linux (WSL), one file after the other, no failure: `tests/test_parse.py` 27 on 0f4f124;
+`tests/test_honest_status.py` 9 and `tests/test_key.py` 12 after the last correction. The other affected files, Windows and the
+end-to-end scenarios were not run again after these corrections; the final gate runs every test on Linux.
 
 **Known limits, added.**
 
 - If the configuration file of the running engine cannot be read, because it was moved away for example, the context is not compared.
-  `status` says so, `verify` does not.
+  `status` says so, `verify` does not. The saved context can then differ from the running one, because the settings were put back by hand,
+  or because a `switch` was interrupted after it had saved the new settings and before it stopped the old services.
 - A reply of nothing but white space outside ASCII, such as the full-width space, counts as an answer. Of several contents in a reply the
   first one counts.
 - If the engine has ended, the key file is missing and the Gateway ends during the same `verify`, the `risu restart` that `verify` names
@@ -458,3 +461,21 @@ again after these corrections; the final gate runs every test on Linux.
 - With a missing key file and a model file that is damaged, the second line of `verify` still names `risu restart`; the first line points
   to `risu status`, which looks at the saved files. Noted for T-0015, which delivers AC-59 for the `restart` of Basalt.
 - The Basalt script needs Bash 4.4 or later (`mapfile -d`). Ubuntu 18.04 has 4.4.
+
+### 2026-12-26 — real Remote Host
+
+Run and reported by the master, on a rented host that has been deleted since: Ubuntu 22.04, RTX 5090, Basalt v0.10.0, a Basalt model of
+Gemma 4 12B, RISU at 11ce85a. The master had put one Ubuntu package into the cache of the host before, because the address that RISU
+pins no longer has it; this has nothing to do with this ticket. The corrections after 11ce85a were not run on a real host.
+
+- A Deployment of v0.1.0, then upgraded: 80 checks passed. A first `deploy`: 76 passed. Among them: `status` and `verify` change no file,
+  20 conversations at the same time, a look during a `restart`, the Gateway ended, a saved context that had been changed, a key file that
+  was missing and then restored, `stop`, a `restart` after `stop`, no key in any output.
+- Three checks of each run did not pass, because the script of the test named the wrong process and ended no engine: the process ids were
+  the same before and after, so "running" was the right answer. They were replaced by the checks below: 25 passed, one did not.
+- The real Basalt has two processes. When the child process (`bin/basalt`) ends, `/props` answers 503: `status` says that the state cannot be
+  determined, with HTTP 503 and the commands to look again or to restart, and exits 1; `verify` names the model check, without a next
+  command. When the listening process (`serve.server`) ends, `status` says partly running and names `risu restart`; `verify` names the process
+  check and `risu status`. `restart` repaired both. After `stop` no process was left and the memory of the GPU was free.
+- The one that did not pass: the script expected a next command from `verify` also after 503. RISU does not promise that, for no Inference
+  Engine. No change.
