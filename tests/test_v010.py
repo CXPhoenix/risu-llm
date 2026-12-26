@@ -9,7 +9,7 @@ import pytest
 from deploy_host import vllm_wheels
 from exec_record import snapshot
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, gateway_status, in_host, listening_ports, loaded_model, pids_named,
+    ENGINE_PORT, GATEWAY_PORT, clock, events, gateway_status, in_host, listening_ports, loaded_model, pids_named,
     shows_no_key,
 )
 from risu_cli import command_words, risu, ssh_options
@@ -55,7 +55,11 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
 ):
     machine = new_host()
     container, host = machine.container, ssh_options(machine, client_key)
-    v010_deployment(machine, engine, {"HF_TOKEN": _TOKENS[0]})
+    # llama.cpp 的舊版設定存著驗證用的 token 數；RISU 不再用它，也不把它當成差異。
+    tokens = {"CLASSROOM_TEST_MAX_TOKENS": "1024"} if engine == "llama.cpp" else {}
+    v010_deployment(machine, engine, {"HF_TOKEN": _TOKENS[0], **tokens})
+    if tokens:
+        assert b'"test_tokens": 1024' in in_host(container, "cat", f"/workspace/{app}/config.json")
     key_file = f"/workspace/{app}/secrets/api-key.txt"
     original = in_host(container, "cat", key_file)
     key = original.decode().strip()
@@ -101,12 +105,24 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
         assert {process, "caddy-2.11.9"} <= {PurePosixPath(p.args[0]).name for p in running}
         assert not [p.args for p in running for token in _TOKENS if token in "".join(p.environment.values())]
 
-    run("status")
+    told = run("status").splitlines()
+    if engine != "basalt":
+        assert "正在執行：程序、模型與 Key 的檢查都通過。" in told, told
+    since = clock(container)
     run("verify")
+    if engine == "llama.cpp":
+        # 回覆檢查固定要 512 tokens。
+        chats = [e for e in events(container, process) if e["event"] == "chat" and e["time"] > since]
+        assert [e["max_tokens"] for e in chats if not e["stream"]] == [512], chats
     code, out, err = risu("key", *host)
     assert (code, out.strip()) == (0, key), err
 
     source = ["--engine", engine, "--repo", repo] + (["--file", file] if file else [])
+
+    def file_requests() -> int:
+        return sum(event["event"] == "file" for event in events(container, "hub"))
+
+    asked = file_requests()
     follow_the_key_hint(run("deploy", *source, env={"HF_TOKEN": _TOKENS[1]}), "--engine", engine)
     services_without_tokens()
 
@@ -118,6 +134,27 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     follow_the_key_hint(run("restart"))
     services_without_tokens()
     assert gateway_status(container, "/v1/models", key) == "200"
+    if engine == "basalt":
+        # v0.1.0 的紀錄沒有 revision：給了也沒得比，照常完成。
+        output = run("deploy", *source, "--revision", "main")
+        assert "已保存的設定沒有記錄 revision，沒有比較這一項。" in output.splitlines(), output
+    # main 已經移到新版，同樣的 deploy 之後載入的仍是舊版的內容，也沒有向下載站取檔案。
+    _, path = loaded_model(container, engine, key)
+    loaded = f"{path}/{weights}" if weights else path
+    assert in_host(container, "cat", loaded) == models.REPOS[repo][models.OLDER][weights or file]
+    assert file_requests() == asked
+
+    if engine == "basalt":
+        # v0.1.0 的檔案在倉庫資料夾本身：switch 到它的 commit 並換名稱時沿用它，不取檔、不更動它。
+        assert path == f"/workspace/{app}/models/risu-test--basalt/{file}"
+        state = ("sh", "-c", 'sha256sum "$1" && stat -c "%s %y" "$1"', "sh", path)
+        before = in_host(container, *state)
+        run("switch", *source, "--revision", models.OLDER, "--name", "renamed")
+        assert file_requests() == asked
+        assert in_host(container, *state) == before
+        alias, now = loaded_model(container, engine, key)
+        assert alias == "renamed" and now != path
+        assert in_host(container, "cat", now) == models.REPOS[repo][models.OLDER][file]
 
     # 路徑裡含 Key（vLLM 再加內部金鑰）與 U+202E 的模型。路徑由 stdin 傳進容器。
     with_keys = f"/models/at-{'/'.join(secrets)}\u202e/{model}"

@@ -186,7 +186,7 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-# 可以有 token 的只有下載的程序。完整的參數與動作都要相符。
+# 下載的程序。classic 的完整參數與動作都要相符，可以在環境裡有 token；Basalt 的經 stdin 拿。
 _CLASSIC_DOWNLOADER = ("/workspace/student-llm/hf-venv/bin/python", "/dev/stdin")
 
 
@@ -195,7 +195,15 @@ def _is_download(engine: str, args: tuple[str, ...]) -> bool:
         return False
     if engine != "basalt":
         return args[:-1] == _CLASSIC_DOWNLOADER and args[-1] in ("deploy", "switch")
-    return args[0].rpartition("/")[2].startswith("python") and args[1].endswith("/hf") and args[2] == "download"
+    # uv 工具環境裡的 python（不是 uv），執行的是 hub_download.py。多出參數的也算，參數的檢查才看得到它。
+    return (
+        len(args) >= 4 and args[0].rpartition("/")[2].startswith("python") and args[1:3] == ("-I", "-c")
+        and args[3].startswith("exec(compile(") and args[3].endswith("'hub_download.py', 'exec'))")
+    )
+
+
+def _may_hold_a_token(engine: str, args: tuple[str, ...]) -> bool:
+    return engine != "basalt" and _is_download(engine, args)
 
 
 def _holding(processes, token: str):
@@ -267,6 +275,7 @@ def test_the_token_reaches_only_the_download_step(
         outputs.append(out + err)
         assert code == 0, out + err
         assert "Received token: [REDACTED]" in out + err, out + err
+        switching = clock(name)
         run("switch", *source, "--revision", models.OLDER, env=env)
         run("restart")
         running = snapshot(name)
@@ -276,21 +285,28 @@ def test_the_token_reaches_only_the_download_step(
     processes = execs + during + running
     tokens = [_TOKEN, _BLANK_INSIDE, _UNKNOWN]
     unexpected = {
-        p.args for token in tokens for p in _holding(processes, token) if not _is_download(engine, p.args)
+        p.args for token in tokens for p in _holding(processes, token) if not _may_hold_a_token(engine, p.args)
     }
     assert not unexpected, unexpected
 
-    # 下載的程序拿到去掉換行的值，名稱只有 HF_TOKEN。
+    # classic 下載的程序拿到去掉換行的值，名稱只有 HF_TOKEN；Basalt 的環境裡沒有，私人倉庫仍下載得到。
     downloads = [p for p in during if _is_download(engine, p.args)]
     assert downloads, [p.args for p in during]
     for download in downloads:
-        assert download.environment.get("HF_TOKEN") == _TOKEN, download.args
+        assert download.environment.get("HF_TOKEN") == (None if engine == "basalt" else _TOKEN), download.args
         assert "HUGGING_FACE_HUB_TOKEN" not in download.environment, download.args
+    if engine == "basalt":
+        # 要求的 revision 經 stdin 交給下載的程序，不在它的參數裡。
+        switched = [p for p in execs if p.time > switching and _is_download(engine, p.args)]
+        assert switched and not _arguments_holding(switched, [models.OLDER])
 
     for step in checks:
         assert _seen(execs, *step), step
     for service in services:
         assert _seen(running, *service), service
+    # 模型檔由轉址後的另一個 port 送出：它收不到 token。
+    served = [e for e in events(name, "hub") if e["event"] == "content"]
+    assert served and not any(e["authorization"] for e in served), served
     assert not _arguments_holding(processes, tokens)
     assert not [output for output in outputs if any(token in output for token in tokens)]
     assert not files_holding(name, tokens)
@@ -390,7 +406,7 @@ def test_the_hosts_own_token_reaches_only_the_download_step(new_host, client_key
         p.args
         for token in tokens
         for p in _holding(processes, token)
-        if not _is_download(engine, p.args) and not _started_before_risu_has_control(p.args)
+        if not _may_hold_a_token(engine, p.args) and not _started_before_risu_has_control(p.args)
     }
     assert not unexpected, unexpected
 
@@ -403,10 +419,14 @@ def test_the_hosts_own_token_reaches_only_the_download_step(new_host, client_key
             held = {p.args for token in tokens for p in _holding(during, token)}
             assert held and all(map(_started_before_risu_has_control, held)), held
             continue
+        # 用的是哪一個 token，由只收 winner 的私人倉庫證明；Basalt 的不在環境裡。
         assert downloads, (command, model, [p.args for p in during])
         for download in downloads:
-            assert download.environment.get("HF_TOKEN") == winner, (command, model, download.args)
+            expected = None if engine == "basalt" else winner
+            assert download.environment.get("HF_TOKEN") == expected, (command, model, download.args)
             assert "HUGGING_FACE_HUB_TOKEN" not in download.environment, download.args
+        if engine == "basalt" and model == "older":  # 只有這一段給了 --revision
+            assert not _arguments_holding(downloads, [models.OLDER])
 
     for check in checks:
         assert _seen(execs, *check), check

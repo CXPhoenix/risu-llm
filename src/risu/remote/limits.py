@@ -5,6 +5,7 @@ import re
 DEFAULTS = {
     "RISU_LOAD_LIMIT_SECONDS": 900,
     "RISU_REPLY_LIMIT_SECONDS": 300,
+    "RISU_ANSWER_LIMIT_SECONDS": 30,  # 檢查用的請求等回應多久；verify 的串流回覆整個的上限
 }
 
 

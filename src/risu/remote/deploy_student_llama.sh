@@ -29,7 +29,6 @@ BODY_LIMIT_BYTES="${BODY_LIMIT_BYTES:-}"     # first use: 4194304; request size,
 CONNECT_TIMEOUT_SECONDS="${CONNECT_TIMEOUT_SECONDS:-}"   # first use: 20
 RESPONSE_TIMEOUT_SECONDS="${RESPONSE_TIMEOUT_SECONDS:-}" # first use: 3600
 SHUTDOWN_GRACE_SECONDS="${SHUTDOWN_GRACE_SECONDS:-}" # first use: 20; Caddy restart grace. RISU ends the Gateway after 45 seconds
-CLASSROOM_TEST_MAX_TOKENS="${CLASSROOM_TEST_MAX_TOKENS:-}" # first use: 512
 STUDENT_COUNT="${STUDENT_COUNT:-}"           # teacher first use: 40; existing keys retained
 LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-}"     # blank: discover compatible existing llama-server
 CADDY_VERSION="${CADDY_VERSION:-}"           # first use: 2.11.9; saved version otherwise
@@ -43,7 +42,7 @@ CADDY_SHA256_ARM64="${CADDY_SHA256_ARM64:-}"
 export OPENAI_BASE_URL
 export GATEWAY_KIND GATEWAY_BIND EXPECTED_CPU_ARCH PUBLIC_PORT PRIVATE_PORT CTX_SIZE PARALLEL N_GPU_LAYERS
 export VLLM_KV_CACHE_GIB VLLM_GPU_MEMORY_UTILIZATION
-export BODY_LIMIT_BYTES CONNECT_TIMEOUT_SECONDS RESPONSE_TIMEOUT_SECONDS CLASSROOM_TEST_MAX_TOKENS
+export BODY_LIMIT_BYTES CONNECT_TIMEOUT_SECONDS RESPONSE_TIMEOUT_SECONDS
 export SHUTDOWN_GRACE_SECONDS
 export STUDENT_COUNT LLAMA_SERVER_BIN CADDY_VERSION CADDY_SHA256_AMD64 CADDY_SHA256_ARM64
 # -----------------------------------------------
@@ -85,6 +84,18 @@ manager() { printf '%s' "$RISU_PYTHON" | python3 /dev/stdin "$@"; }
 if [[ "$ACTION" != key && "$ACTION" != status && "$ACTION" != stop ]]; then
   manager check
 fi
+# deploy 在建立任何東西之前：有保存的設定就和這次要求的比對，沒有就要指定模型。
+if [[ "$ACTION" == deploy ]]; then
+  if risu_saved classic; then
+    rc=0
+    risu_services classic || rc=$?
+    running=running
+    (( rc != 1 )) || running=stopped
+    manager compare "$running"
+  else
+    risu_require_model classic
+  fi
+fi
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
   manager check-key
 fi
@@ -101,13 +112,17 @@ if [[ "$ACTION" == stop ]]; then
   echo '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
+# 保存的模型或執行檔不能用而拒絕的 deploy 也留下紀錄；在建立資料夾與任何安裝之前。
+if [[ "$ACTION" == deploy ]] && risu_saved classic; then
+  manager check-saved "$running"
+fi
 # 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
   mkdir -p "$APP"/{secrets,logs,nginx,caddy,bin,data,run,tmp,cache/pip,cache/huggingface} /workspace/models
   chmod 755 "$APP" "$APP/logs" "$APP/tmp"
   chmod 700 "$APP/secrets" "$APP/run" "$APP/caddy" "$APP/nginx" "$APP/bin" "$APP/data"
 elif [[ "$ACTION" == verify ]]; then
-  # verify 只在 logs/ 不見時建立它（放驗證結果），不改資料夾與 API Key 檔的權限。
+  # verify 只在 logs/ 不見時建立它（放 Nginx 稽核的結果），不改資料夾與 API Key 檔的權限。
   mkdir -p "$APP/logs"
 fi
 # 下載模型要用 hf-venv 裡的套件；其他動作用系統的 python3。
