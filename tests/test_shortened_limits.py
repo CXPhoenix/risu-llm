@@ -74,8 +74,7 @@ _KEPT = {
         "/models/local.gguf", "/workspace/student-llm/config.json", "/workspace/student-llm/secrets/api-key.txt",
     ],
     "basalt": [
-        "/models/local.basalt", "/workspace/basalt-llm/risu.env", "/workspace/basalt-llm/basalt_config.json",
-        "/workspace/basalt-llm/secrets/api-key.txt",
+        "/models/local.basalt", "/workspace/basalt-llm/risu.env", "/workspace/basalt-llm/secrets/api-key.txt",
     ],
 }
 

@@ -247,3 +247,21 @@ names neither `risu stop` nor `risu switch`. 14: a model path that holds the key
 and 15); `status` with the process, model and key checks, the stand-in, the CLI and `README.md` (rows 1 to 5, 7 and 11 to 14); the other
 cases of the key check (rows 5 and 8 to 10); `verify`, the reply check and the end of `deploy`, `switch` and `restart` (row 6 and the
 `verify` part of the other rows).
+
+### 2026-12-26 — comparison approved, code started
+
+Decided by the master under the user's advance acceptance of 2026-12-24:
+
+- The comparison above, its adjustments, the two sentences of `README.md`, the added known limit and the four parts are approved.
+- Missing key file: `status` and `verify` of Basalt say, before `risu restart`, that a restart creates a new key and that every key
+  handed out earlier becomes invalid; if the file can be found, it is restored first and `risu status` is asked again. Only when the file
+  is really missing; an empty file counts as missing, because `restart` treats it so. An unusable content keeps today's rules. Part of row
+  10. T-0020 extends it to the other Inference Engines.
+- `status` shows the path of the saved model with every conclusion that has saved settings, also when nothing runs or the processes cannot
+  be read, because the messages about space point there. Kept by tests. With leftover services there are no saved settings and no path, as
+  before.
+
+**Part 1** (rows 4, files, and 15): every start of Basalt writes its own configuration file and never changes it; the earlier ones are
+deleted once the old services have ended, all of them by `stop`; the fixed file of v0.1.0 stays as it is. Affected tests on Windows:
+`uv run pytest -q tests/test_limits.py tests/test_v010.py tests/test_basalt.py tests/test_key.py`, 40 passed;
+`tests/test_shortened_limits.py`, `tests/test_own_processes.py` and the Basalt test of `tests/test_honest_status.py`, 13 passed.

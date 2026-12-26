@@ -19,7 +19,7 @@ export -n API_KEY HF_TOKEN HUGGING_FACE_HUB_TOKEN HUB_TOKEN reply text
 
 ACTION="${1:-deploy}"
 APP=/workspace/basalt-llm
-CONFIG="$APP/basalt_config.json"
+CONFIG=''   # 這次啟動的設定檔
 SAVED="$APP/risu.env"
 KEY="$APP/secrets/api-key.txt"
 ENGINE_KEY="$APP/secrets/engine-api-key.txt"   # Basalt 讀的副本：去掉頭尾空白的 Key，每次啟動重寫，stop 移除
@@ -102,9 +102,11 @@ esac
 # 時間限制（秒）；limit_or 與停止服務的寬限在 processes.sh。
 LOAD_LIMIT="$(limit_or "${RISU_LOAD_LIMIT_SECONDS:-}" 1800)"
 REPLY_LIMIT="$(limit_or "${RISU_REPLY_LIMIT_SECONDS:-}" 300)"
+ANSWER_LIMIT="$(limit_or "${RISU_ANSWER_LIMIT_SECONDS:-}" 30)"
 # limits 只讀環境變數並印出結果：不需要 Deployment，也不寫任何檔案。
 if [[ "$ACTION" == limits ]]; then
   printf '%s\n' "RISU_LOAD_LIMIT_SECONDS=$LOAD_LIMIT" "RISU_REPLY_LIMIT_SECONDS=$REPLY_LIMIT" \
+    "RISU_ANSWER_LIMIT_SECONDS=$ANSWER_LIMIT" \
     "RISU_ENGINE_GRACE_SECONDS=$(grace_period basalt engine)" \
     "RISU_GATEWAY_GRACE_SECONDS=$(grace_period basalt gateway)"
   exit 0
@@ -168,6 +170,11 @@ stop_server() {
   fi
   # 刪不掉時 rm 說明系統給的原因，照常繼續。
   rm -f "$CADDY_PIDFILE" "$PIDFILE" || true
+  # 之前啟動的設定檔一併刪除；留下這次的（stop 沒有）。
+  local file
+  for file in "$APP"/run/config.*.json; do
+    [[ "$file" == "$CONFIG" ]] || rm -f "$file" || true
+  done
 }
 
 # 對 loopback 的請求一律直連：不讀 ~/.curlrc，也不用環境變數裡的 proxy。這個函式只給 loopback 用，下載不用它。
@@ -562,9 +569,12 @@ fi
 chmod 600 "$KEY"
 
 # Basalt 只綁 loopback；Host 檢查交給 Gateway，所以這裡放行轉送進來的 Host。
-printf '{\n  "version": 2,\n  "models": [{ "model": "%s", "alias": "%s", "gpu": 0, "max-context": %s }],\n  "server": { "host": "127.0.0.1", "port": %s, "allowed-host": ["*"] }\n}\n' \
-  "$MODEL" "$NAME" "$CTX" "$PRIVATE" > "$CONFIG.tmp"
-mv -f "$CONFIG.tmp" "$CONFIG"
+# 每次啟動一個新的設定檔，之後不改寫：執行中引擎的設定檔一直是它啟動時讀的內容。
+template="$APP/run/config.XXXXXX.json"
+CONFIG="$(mktemp "$template")" \
+  && printf '{\n  "version": 2,\n  "models": [{ "model": "%s", "alias": "%s", "gpu": 0, "max-context": %s }],\n  "server": { "host": "127.0.0.1", "port": %s, "allowed-host": ["*"] }\n}\n' \
+    "$MODEL" "$NAME" "$CTX" "$PRIVATE" > "$CONFIG" \
+  || fail "寫不出引擎的設定檔：${CONFIG:-$template}。服務沒有停止。"
 
 # Caddyfile 與 deploy_student_llama.sh 產生的相同：完整比對 Key、只放行三條 API 路徑。
 # 可用的 Key 只含英文字母、數字、- 與 _，不含 Caddyfile 的特殊字元。

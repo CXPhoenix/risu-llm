@@ -19,6 +19,7 @@ _DEFAULTS = {
     "deploy_basalt.sh": {
         "RISU_LOAD_LIMIT_SECONDS": "1800",
         "RISU_REPLY_LIMIT_SECONDS": "300",
+        "RISU_ANSWER_LIMIT_SECONDS": "30",
         "RISU_ENGINE_GRACE_SECONDS": "60",
         "RISU_GATEWAY_GRACE_SECONDS": "45",
     },

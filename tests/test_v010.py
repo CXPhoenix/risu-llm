@@ -79,7 +79,9 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
 
     # v0.1.0 放在固定路徑的檔案；之後的指令都不更動它們。
     left = [f"/workspace/risu/{script}"]
-    if engine != "basalt":
+    if engine == "basalt":
+        left.append(f"/workspace/{app}/basalt_config.json")
+    else:
         left += [f"/workspace/{app}/{name}" for name in ("manager.py", "service.sh", "scripts/nginx-audit.py")]
     as_left = in_host(container, "sha256sum", *left)
 

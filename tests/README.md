@@ -216,7 +216,7 @@ v0.1.0 的部署用 `tests/v010.py`：`v010.held_deploy(container, engine, setti
 |---|---|---|---|
 | `RISU_LOAD_LIMIT_SECONDS` | 等引擎載入模型 | 900 | 1800 |
 | `RISU_REPLY_LIMIT_SECONDS` | 驗證時等回覆 | 300 | 300 |
-| `RISU_ANSWER_LIMIT_SECONDS` | 模型檢查與 Key 檢查的請求等回應；`verify` 的串流回覆整個的上限 | 30 | 無 |
+| `RISU_ANSWER_LIMIT_SECONDS` | 模型檢查與 Key 檢查的請求等回應；`verify` 的串流回覆整個的上限 | 30 | 30 |
 | `RISU_ENGINE_GRACE_SECONDS` | 停止引擎的寬限 | 45 | 60 |
 | `RISU_GATEWAY_GRACE_SECONDS` | 停止 Gateway 的寬限 | 45 | 45 |
 

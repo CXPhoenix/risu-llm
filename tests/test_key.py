@@ -5,6 +5,7 @@ import shlex
 
 import pytest
 
+from exec_record import snapshot
 from probes import engine_status, events, gateway_status, in_host, pids_named, set_behaviour, shows_no_key
 from risu_cli import command_words, risu, ssh_options
 
@@ -261,7 +262,7 @@ _REFUSED_BY_SERVICES = {
             ("--repo", "risu-test/llama", "--file", "model.gguf"), id="llama.cpp",
         ),
         pytest.param(
-            "basalt", "basalt", ["risu.env", "basalt_config.json"],
+            "basalt", "basalt", ["risu.env"],
             ("--repo", "risu-test/basalt", "--file", "model.basalt"), id="basalt",
         ),
     ],
@@ -273,6 +274,10 @@ def test_an_unusable_key_file_leaves_everything_as_it_was(new_host, client_key, 
     key_file = f"{app}/secrets/api-key.txt"
     key = _deploy(machine, client_key, engine)
     kept = [f"{app}/{name}" for name in (*saved, "caddy/Caddyfile", "secrets/engine-api-key.txt")]
+    if engine == "basalt":
+        # 引擎的設定檔每次啟動一個名稱：比對執行中引擎用的那一個。
+        (config,) = [a for p in snapshot(container) for a in p.args if a.startswith(f"{app}/run/config.")]
+        kept.append(config)
 
     def chats() -> int:
         names = "llama-server" if engine == "llama.cpp" else engine
