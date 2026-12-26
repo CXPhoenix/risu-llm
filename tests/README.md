@@ -95,11 +95,19 @@ finally:
 | `models-redirect` | 內容是網址開頭；帶有效 Key 的 `GET /v1/models` 回 302，`Location` 是它加上原本的路徑 |
 | `chat-redirect` | 同 `models-redirect`，用在非串流的對話請求（記下 `chat` 之後） |
 | `stream-redirect` | 同 `models-redirect`，用在串流的對話請求（記下 `chat` 之後） |
+| `models-delay` | 內容是秒數，或 `held`（等到行為檔移除）；帶有效 Key 的 `GET /v1/models` 記下 `models` 後延遲回覆 |
+| `models-status` | 內容是 HTTP status；帶有效 Key 的 `GET /v1/models` 以它回覆（在 `models-delay` 之後） |
+| `props-status` | 內容是 HTTP status；帶有效 Key 的 `GET /props` 以它回覆 |
+| `props-text` | 帶有效 Key 的 `GET /props` 以 200 回覆這段文字（`props-status` 優先） |
+| `loading` | 內容是 `503`：每個路徑的 GET 與 POST 都在檢查 Key 之前回 503，像載入模型中的 llama.cpp |
+| `accept-any-key` | 任何請求（不論帶不帶 Key）都當成帶了有效 Key |
+| `reply-status` | 內容是 HTTP status；帶有效 Key 的對話請求記下 `chat` 後以它回覆 |
+| `refuse-reasoning-field` | 帶有效 Key、帶著 `reasoning_effort` 欄位的對話請求記下 `chat` 後回 400；不帶該欄位的照常回覆 |
 | `reply-text` | 帶有效 Key 的對話請求以 200 回覆這段文字（在 `reply-delay` 之後） |
 | `worker` | 引擎啟動時多開一個不理會 SIGTERM、環境是空的子程序，程序名稱是 `engine-worker`。引擎啟動前設定 |
 | `log-text` | 只有 `basalt`：記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束。引擎啟動前設定 |
 
-事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
+事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流，`max_tokens` 是請求要的 token 數，`reasoning_field` 是請求裡 `reasoning_effort` 的值，沒有帶是 null）、`models`（`models-delay` 生效時）、`health`（`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
 
 ```python
 set_behaviour(container, "reply-delay", "60")
@@ -124,10 +132,12 @@ if behaviour("health-error") is not None and self.path == "/health":
 
 ## Key 與訊息的輔助函式
 
+- `probes.replace_gateway(container, caddyfile, family="classic")`：結束這個家族的 Gateway，以同一支 Caddy、這個 Caddyfile 與家族標記啟動一個，等它監聽後回傳 PID。Caddyfile 可能含 Key，由 stdin 傳入，檔案權限 600。
 - `probes.shows_no_key(output, *keys)`：`output` 裡沒有任何一把 Key 的連續 12 個字元（開頭的 `sk-risu-` 或 `sk-` 不算）；較短的 Key 看整把。
 - `probes.gateway_status()` 與 `probes.engine_status()`：帶或不帶 Key 向 Gateway 或引擎的 port 送 GET，回傳 HTTP status；Key 由 stdin 傳給容器裡的 `curl`。
 - `risu_cli.command_words()`：`risu` 訊息裡應該給出的指令，拆成字詞；`command_text()` 是它在訊息裡的寫法（引號規則）。
 - `probes.workspace_state()`：`/workspace` 底下每個檔案的雜湊，加上檔案與資料夾的權限；`logs` 與 RISU 自己的資料夾、鎖檔不算。被拒絕的指令前後各取一次來比對。
+- `probes.refused_unchanged()`：指令被拒絕，而且 `workspace_state()` 與 `probes.service_pids()`（三種引擎與 Gateway 的 PID）都沒有改變；回傳說明原因的那幾行。
 - 含 Key 的文字與檔案一律由 stdin 傳進容器，不放在指令參數。
 
 ## 模型下載站替身
@@ -138,15 +148,24 @@ if behaviour("health-error") is not None and self.path == "/health":
 point_main(machine.container, models.OLDER)
 ```
 
-目前不支援 Range 請求。私人倉庫、拒絕訊息與慢速下載由行為檔開啟，和引擎替身的行為檔放在同一個資料夾：
+查詢帶 `blobs` 時附每個檔案的大小，模型檔（`.gguf`、`.basalt`、`.safetensors`、`.bin`）另附 `lfs` 的 SHA-256。模型檔的 GET 和真的下載站一樣回 302，由第二個 port（8098，網址帶假的簽章）送內容；HEAD 與其他檔案仍由 8099 直接回應。兩邊都支援 `Range: bytes=N-`（206，起點超過檔案回 416）。
+
+私人倉庫、拒絕與中斷的傳輸由行為檔開啟，和引擎替身的行為檔放在同一個資料夾：
 
 | 名稱 | 效果 |
 |---|---|
 | `private` | 內容是必須帶的 token 的 SHA-256；沒帶或不符的請求回 401（JSON 的 `error` 與 `X-Error-Message` 標頭） |
 | `repeat-token` | 拒絕時的錯誤訊息帶上收到的 token；接受的回應附上帶著它的警告標頭 `X-HF-Warning: token; Received token: …`，`huggingface_hub` 會把它印出來 |
 | `download-delay` | 內容是秒數；取檔案內容（GET）的請求記下事件後才延遲回覆。要小於 `huggingface_hub` 的 10 秒逾時 |
+| `refuse-look-up` | 內容是 HTTP status；查詢與列檔以它回覆 |
+| `refuse-files` | 內容是 HTTP status；第二個 port 以它回覆（只有模型檔的 GET） |
+| `stated-size` | 內容是數字：查詢宣稱模型檔是這麼大（檔案本身不變）；`none`：查詢不給模型檔的大小與 `lfs`。行為檔名 `stated-size-<檔名>` 只套用在那個檔 |
+| `stated-commit` | 內容是文字：查詢宣稱的 commit 是它 |
+| `extra-file` | 內容是檔名：查詢的檔案清單多列這一個（沒有大小與 `lfs`） |
+| `hold-transfer` | 內容是 byte 數；第二個 port 要送的內容比它長時，送出這麼多後記下 `held`（較短的照常送完），行為檔移除後送完。停得比下載端的逾時久時，用 `HF_HUB_DOWNLOAD_TIMEOUT` 加長它 |
+| `reset-transfer` | 內容是 byte 數；第二個 port 送出這麼多後以 RST 斷線。只做一次，替身會移除行為檔 |
 
-行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，不記 token。第一個請求之前沒有這個檔。llama.cpp 與 vLLM 先 `look-up` 再取 `file`；Basalt 下載單一檔案，只有 `file`。
+行為檔只放 token 的雜湊，不放 token。事件紀錄 `/opt/risu-test/log/hub.jsonl` 的事件有 `look-up`（`api/models`）、`list`（`tree`）與 `file`（`resolve`），附 `method`，`file` 另附檔名與 `start`（Range 的起點，沒有帶是 null）；第二個 port 的 `content` 附檔名、`start` 與 `authorization`（有沒有帶 `Authorization`），另有 `held`。都不記 token。第一個請求之前沒有這個檔。目前的 RISU 三個引擎都先 `look-up` 再取 `file`，v0.1.0 fixture 的 Basalt 直接取 `file`；模型檔的 GET 之後都有 `content`。
 
 ## exec 紀錄與快照
 
@@ -197,6 +216,7 @@ v0.1.0 的部署用 `tests/v010.py`：`v010.held_deploy(container, engine, setti
 |---|---|---|---|
 | `RISU_LOAD_LIMIT_SECONDS` | 等引擎載入模型 | 900 | 1800 |
 | `RISU_REPLY_LIMIT_SECONDS` | 驗證時等回覆 | 300 | 300 |
+| `RISU_ANSWER_LIMIT_SECONDS` | 模型檢查與 Key 檢查的請求等回應；`verify` 的串流回覆整個的上限 | 30 | 無 |
 | `RISU_ENGINE_GRACE_SECONDS` | 停止引擎的寬限 | 45 | 60 |
 | `RISU_GATEWAY_GRACE_SECONDS` | 停止 Gateway 的寬限 | 45 | 45 |
 

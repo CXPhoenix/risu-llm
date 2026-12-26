@@ -147,6 +147,7 @@ behind that call, and the condition that should bring it back. Terms follow
 
 - **Question:** Should `risu tunnel` check who listens on the port of the Remote Host before it forwards to it?
 - **Why deferred:** The check of T-0007 covers the requests that RISU sends itself. Through the tunnel the Operator's own program sends them, and
-  the port can be any port. A check would need root and the engine family for a command that only forwards.
+  the port can be any port. A check would need root and the engine family for a command that only forwards. Since T-0012
+  RISU's own requests of `risu status` are covered by the same check, also while an operation is in progress.
 - **Revisit when:** requests that others send to the Deployment come into scope, or an Operator shares the Remote Host with people who may start
   programs there.

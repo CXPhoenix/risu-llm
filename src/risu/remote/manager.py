@@ -9,22 +9,25 @@ import hashlib
 import json
 import logging
 import os
+from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 # 只給這個程序自己下載模型用；先從環境取出，之後啟動的程序都拿不到。
 HUB_TOKEN = os.environ.pop('HF_TOKEN', '').replace('\r', '').replace('\n', '').strip()
 
 # 以下是 RISU 組在同一段文字裡的模組，Remote Host 上沒有它們的檔案。
+import hub_download
 import limits
 import processes  # processes.sh 的文字
 import supervise_vllm
@@ -41,7 +44,14 @@ ENGINE_KEY = APP / 'secrets/engine-api-key.txt'  # llama-server 讀的副本：�
 USABLE_KEY = re.compile(rb'[ \t\r\n]*([A-Za-z0-9_-]+)[ \t\r\n]*')
 HIDDEN = [HUB_TOKEN] if HUB_TOKEN else []  # 訊息裡遮蔽的值；啟動時加入現有的 API Key
 CONFIG = APP / 'config.json'
-HTTP = build_opener(ProxyHandler({}))  # localhost checks must not use a proxy
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # 不跟隨轉址，以第一個回應判斷
+
+
+HTTP = build_opener(ProxyHandler({}), NoRedirect)  # localhost checks must not use a proxy
 BACKEND, GATEWAY = 18080, 18081
 
 
@@ -53,6 +63,22 @@ def shown(message):
     return re.sub(r'sk-[A-Za-z0-9_-]{32,}', '[REDACTED]', text)
 
 
+def saved_word(item, value):
+    """保存的 engine、context 或 parallel：這一項可能的值照原樣，很短的 Key 才不會蓋掉它；其他的遮蔽。"""
+    usual = r'llama\.cpp|vllm' if item == 'engine' else '[0-9]{0,7}'  # context 與 parallel 的上限都在 7 位以內
+    return value if re.fullmatch(usual, str(value)) else shown(value)
+
+
+def error_text(exc):
+    """例外要顯示的文字。"""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        # 只印程式名稱與秒數：參數裡是整段腳本。
+        return f'{Path(exc.cmd[0]).name} 在 {exc.timeout:.0f} 秒內沒有結束。'
+    if isinstance(exc, HTTPError):
+        return f'HTTP {exc.code}'
+    return str(exc)
+
+
 def say(message):
     print(shown(message), file=sys.stderr, flush=True)
 
@@ -60,6 +86,11 @@ def say(message):
 def answer(message):
     """指令的答案寫到 stdout；進度、警告與其他訊息用 say。"""
     print(shown(message), flush=True)
+
+
+def fact(name, *values):
+    """回報給 CLI 的一行事實；每個值併成一行。這裡不遮蔽：很短的 Key 會蓋掉固定的字詞，外部的值在進來的地方經 shown()。"""
+    print('\t'.join(['RISU-FACT', name, *(re.sub(r'[\t\r\n]', ' ', str(value)) for value in values)]), flush=True)
 
 
 def write_json(path, data):
@@ -83,18 +114,13 @@ def config():
     return json.loads(CONFIG.read_bytes()) if CONFIG.exists() else None
 
 
-def ask(name, label, default=''):
-    preserve_spaces = name == 'LOCAL_MODEL_PATH'
+def required(name, label):
     value = os.environ.get(name, '')
-    if not preserve_spaces:
+    if name != 'LOCAL_MODEL_PATH':  # 路徑的前後空白照原樣
         value = value.strip()
-    if value:
-        return value
-    with open('/dev/tty', 'r+') as tty:
-        tty.write(f'{label}' + (f' [{default}]' if default else '') + ': ')
-        tty.flush()
-        answer = tty.readline().rstrip('\n')
-        return (answer if preserve_spaces else answer.strip()) or default
+    if not value:
+        raise ValueError(f'缺少{label}：請設定 {name}。')
+    return value
 
 
 def positive(name, default, upper):
@@ -134,53 +160,42 @@ def check_single_gguf(filename):
         raise ValueError('這是分片 GGUF。此入門腳本只處理單一 GGUF，請改選單檔版本。')
 
 
-def input_config(old, mode):
+def input_config(old):
+    """首次部署與 switch 的設定：這次要求的，沒有給的沿用保存的或用預設值。"""
     previous = old or {}
     source = requested_source(old)
     engine = os.getenv('INFERENCE_ENGINE') or previous.get('engine', 'llama.cpp')
     if engine not in ('llama.cpp', 'vllm'):
         raise ValueError('INFERENCE_ENGINE 只接受 llama.cpp 或 vllm。')
-    legacy_path = None
-    if old and mode == 'deploy':
-        if old.get('model_source') == 'vault' and source == 'local':
-            # A refreshed wizard can redeploy the identical model. Keep the saved
-            # Vault confinement until an explicit switch selects another source.
-            entered = os.getenv('LOCAL_MODEL_PATH')
-            if entered and Path(entered) == Path(old['vault_model_path']):
-                legacy_path, source = old['vault_model_path'], 'vault'
-        if engine != old.get('engine', 'llama.cpp'):
-            raise ValueError('已有部署且引擎不同；請使用 switch 切換引擎。')
-        if source != old.get('model_source', 'huggingface'):
-            raise ValueError('已有部署且模型來源不同；請使用 switch 切換模型。')
-        if not any(os.getenv(n) for n in ('MODEL_REPO', 'MODEL_FILE', 'LOCAL_MODEL_PATH', 'VAULT_MODEL_PATH', 'MODEL_NAME')):
-            return old.copy()
     if source in ('local', 'vault'):
         path_var = 'LOCAL_MODEL_PATH' if source == 'local' else 'VAULT_MODEL_PATH'
         label = '伺服器上完整 Transformers 模型目錄的絕對路徑' if engine == 'vllm' else '伺服器上單檔 GGUF 的絕對路徑'
-        model = {path_var.lower(): legacy_path or ask(path_var, label)}
+        model = {path_var.lower(): required(path_var, label)}
     else:
-        repo = ask('MODEL_REPO', 'Hugging Face 倉庫（owner/repo）')
-        revision = os.environ.get('HF_REVISION', 'main').strip()
+        repo = required('MODEL_REPO', 'Hugging Face 倉庫（owner/repo）')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*', repo):
             raise ValueError('MODEL_REPO 請填 owner/repo，不是完整網址。')
-        if not revision or any(ord(c) < 32 for c in revision):
-            raise ValueError('HF_REVISION 不可空白或含控制字元。')
-        model = {'repo': repo, 'revision': revision}
+        model = {'repo': repo}
         if engine == 'llama.cpp':
-            filename = ask('MODEL_FILE', 'GGUF 完整檔名（含倉庫內子目錄）')
+            filename = required('MODEL_FILE', 'GGUF 完整檔名（含倉庫內子目錄）')
             path = PurePosixPath(filename)
             if not filename.endswith('.gguf') or path.is_absolute() or '..' in path.parts or '\\' in filename or any(ord(c) < 32 for c in filename):
                 raise ValueError('MODEL_FILE 必須是倉庫內安全的相對 .gguf 路徑。')
             check_single_gguf(filename)
             model['file'] = filename
-    name = ask('MODEL_NAME', 'API 模型名稱', 'class-llm')
+        # 同一個倉庫與檔案而沒給 revision：沿用保存的，不換成 main。
+        same = (previous.get('repo'), previous.get('file')) == (repo, model.get('file'))
+        revision = os.environ.get('HF_REVISION', previous.get('revision', 'main') if same else 'main').strip()
+        if not revision or any(ord(c) < 32 for c in revision):
+            raise ValueError('HF_REVISION 不可空白或含控制字元。')
+        model['revision'] = revision
+    name = os.getenv('MODEL_NAME', '').strip() or previous.get('name', 'class-llm')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', name):
         raise ValueError('MODEL_NAME 請用英數、點、底線、連字號，最多 80 字元。')
     return {**model, 'engine': engine, 'model_source': source, 'name': name,
             'context': positive('CTX_SIZE', previous.get('context', 8192), 1048576),
             'parallel': positive('PARALLEL', previous.get('parallel', 2), 64),
-            'base_url': previous.get('base_url', ''),
-            'test_tokens': positive('CLASSROOM_TEST_MAX_TOKENS', previous.get('test_tokens', 512), 4096)}
+            'base_url': previous.get('base_url', '')}
 
 
 def requested_llama_options():
@@ -231,12 +246,17 @@ def vllm_binary(old, conf):
     binary = next((str(Path(p).resolve()) for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
     if not binary:
         raise RuntimeError('找不到 vllm。請使用已安裝相容 CUDA vLLM 的映像，或設定 VLLM_BIN 為其完整路徑。')
+    check_vllm(binary, conf)
+    return binary
+
+
+def check_vllm(binary, conf):
     required = ['--host', '--port', '--served-model-name', '--max-model-len', '--max-num-seqs', '--load-format', '--api-key']
     required.extend(flag for flag, _ in vllm_memory_options(conf))
     for option in ('--help=all', '--help'):
         result = subprocess.run([binary, 'serve', option], capture_output=True, text=True, timeout=120, env=clean_env())
         if result.returncode == 0 and all(flag in result.stdout + result.stderr for flag in required):
-            return binary
+            return
     raise RuntimeError('vllm serve 缺少必要參數或無法執行；請執行精靈的 preflight 並確認映像版本。')
 
 
@@ -250,6 +270,11 @@ def server_binary(old):
     binary = next((str(Path(p).resolve()) for p in candidates if p and os.access(p, os.X_OK)), None)
     if not binary:
         raise RuntimeError('找不到 llama-server。請先在自己的電腦執行 risu prepare。')
+    return binary, check_server(binary)
+
+
+def check_server(binary):
+    """llama-server 要能執行、有需要的參數、看得到 CUDA 裝置；回傳 --help 的內容。"""
     help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
     help_text = help_result.stdout + help_result.stderr
     if help_result.returncode:
@@ -265,7 +290,7 @@ def server_binary(old):
         (APP / 'logs/llama-devices.txt').write_text(devices)
         if probe.returncode or not re.search(r'CUDA\d+\s*:', devices):
             raise RuntimeError('llama.cpp 未列出 CUDA GPU，請檢查 GPU 驅動、CUDA build 與 logs/llama-devices.txt。')
-    return binary, help_text
+    return help_text
 
 
 def write_private(path, text):
@@ -340,6 +365,17 @@ printf '%s\t%s\t%s\n' "$LISTENER" "$HOLDER" "$PROGRAM"
 '''
 
 
+# 接在 processes.sh 之後的呼叫：參數是引擎與 Gateway 的 port。每個服務一行：類、狀態、port、PID；
+# 之後每個占住 port 的別的程式一行：foreign、port、PID、程式。
+ASK_STATES = r'''
+set -Eeuo pipefail
+service_states classic "$1" "$2"
+printf 'engine\t%s\t%s\t%s\n' "$ENGINE_STATE" "$1" "${ENGINE_PIDS[*]-}"
+printf 'gateway\t%s\t%s\t%s\n' "$GATEWAY_STATE" "$2" "${GATEWAY_PIDS[*]-}"
+for holder in ${FOREIGN[@]+"${FOREIGN[@]}"}; do printf 'foreign\t%s\n' "$holder"; done
+'''
+
+
 # 接在 processes.sh 之後的呼叫：參數是要結束的類（gateway、engine），原因由它寫到 stderr。
 END_SERVICES = r'''
 set -Eeuo pipefail
@@ -356,11 +392,16 @@ def end_services(*kinds):
         raise RuntimeError('舊服務沒有停止，沒有啟動新的服務。')
 
 
+class ForeignListener(RuntimeError):
+    """port 由別的程式監聽，沒有送出請求。"""
+
+
 def require_listeners(port, engine_may_be_absent=False):
     """送往 port 的請求之前：由這個部署的服務監聽才回傳。Gateway 會轉給引擎，送往它時兩個 port 都查。
 
-    engine_may_be_absent：送往 Gateway 時，引擎的 port 沒有人監聽也可以；只給等服務就緒的請求用。
-    沒有人監聽丟 ConnectionError，其他情形丟 RuntimeError。
+    engine_may_be_absent：送往 Gateway 時，引擎的 port 沒有人監聽也可以。只給沒有帶可用 Key 的請求用：
+    等 Gateway 就緒、沒帶 Key、固定的錯誤 Key、換掉的舊 Key。
+    沒有人監聽丟 ConnectionError，別的程式監聽丟 ForeignListener，無法判斷丟 RuntimeError。
     """
     for checked in (BACKEND, GATEWAY) if port == GATEWAY else (port,):
         command = ['bash', '-p', '-c', processes.SOURCE + ASK_LISTENER, 'risu', str(checked)]
@@ -374,7 +415,7 @@ def require_listeners(port, engine_may_be_absent=False):
             raise ConnectionError(f'Port {checked} 沒有這個部署的服務在監聽，沒有送出請求。')
         if state == 'foreign':
             who = f'：{program}（PID {holder}），' if holder else '，這台主機沒有顯示是哪個程式。'
-            raise RuntimeError(f'Port {checked} 被別的程式占用{who}沒有送出請求。')
+            raise ForeignListener(f'Port {checked} 被別的程式占用{who}沒有送出請求。')
         unread = result.stderr.strip() or '讀不到監聽中的 port（需要 find 與 awk）'
         reason = f'讀不到程序 {holder} 的狀態' if holder else unread
         raise RuntimeError(f'無法判斷 port {checked} 由誰監聽，沒有送出請求：{reason}')
@@ -403,6 +444,20 @@ def check_ports(*confs):
     status = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=60, env=clean_env()).returncode
     if status:
         sys.exit(1)
+
+
+def service_states(conf):
+    """回傳（類 → (狀態, port, 以空白分隔的 PID)，占住 port 的別的程式 (port, PID, 程式)）；無法判斷時丟出例外。"""
+    ports = [str(conf[field]) for field in ('private_port', 'public_port')]
+    command = ['bash', '-p', '-c', processes.SOURCE + ASK_STATES, 'risu', *ports]
+    # stderr 不收：無法判斷的原因直接給 Operator。
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors='replace',
+                            timeout=60, env=clean_env())
+    if result.returncode:
+        raise RuntimeError('無法判斷服務的狀態。')
+    rows = [line.split('\t') for line in result.stdout.split('\n') if line]
+    states = {name: (state, port, pids) for name, state, port, pids in rows if name != 'foreign'}
+    return states, [(int(port), pid, shown(program)) for name, port, pid, program in rows if name == 'foreign']
 
 
 def owned(kind):
@@ -455,13 +510,26 @@ def request(port, route, key=None, payload=None, timeout=10, engine_may_be_absen
         data = json.dumps(payload).encode()
     req = Request(f'http://127.0.0.1:{port}{route}', headers=headers, data=data)
     if key:
-        req.add_unredirected_header('Authorization', 'Bearer ' + key)  # 被轉址時不帶著 Key
+        req.add_unredirected_header('Authorization', 'Bearer ' + key)
     require_listeners(port, engine_may_be_absent)
     try:
         with HTTP.open(req, timeout=timeout) as result:
             return result.status, result.read(1048576)
     except HTTPError as exc:
         return exc.code, exc.read(8192)
+
+
+def ask(port, route, key=None, payload=None, engine_may_be_absent=False, timeout=None):
+    """檢查用的請求：沒有得到 HTTP 回應時再看一次誰在監聽，仍是這個部署的服務就回傳 None。
+
+    服務已經不是由這個部署監聽時，丟出 require_listeners 的例外。
+    """
+    try:
+        timeout = timeout or limits.limit('RISU_ANSWER_LIMIT_SECONDS')
+        return request(port, route, key, payload, timeout, engine_may_be_absent)
+    except (OSError, HTTPException, ForeignListener):
+        require_listeners(port, engine_may_be_absent)
+        return None
 
 
 def wait_for(kind, port, route, wanted):
@@ -514,6 +582,10 @@ def wait_for(kind, port, route, wanted):
     raise RuntimeError(f'{kind} 就緒檢查逾時（{timeout_seconds}s）：GET {url} 預期 HTTP {wanted}，最後 {observed}。'
                        f'{hint} 日誌：{log_path}；檢查記錄：{report_path}。')
 
+
+INTERNAL_KEY = re.compile(r'sk-[A-Za-z0-9_-]{32,}')
+
+
 def vllm_backend_key():
     path = APP / 'secrets/vllm-backend.key'
     if not path.exists():
@@ -521,7 +593,7 @@ def vllm_backend_key():
     if path.stat().st_mode & 0o077:
         path.chmod(0o600)
     key = path.read_text().strip()
-    if not re.fullmatch(r'sk-[A-Za-z0-9_-]{32,}', key):
+    if not INTERNAL_KEY.fullmatch(key):
         raise ValueError('vLLM 內部金鑰格式錯誤；請檢查私有 secrets/vllm-backend.key。')
     return key
 
@@ -544,8 +616,148 @@ def model_files(conf):
         suffixes = ('.json', '.model', '.tiktoken', '.jinja', '.safetensors')
         files = [file for file in path.iterdir()
                  if (file.name.endswith(suffixes) or file.name in ('vocab.txt', 'merges.txt')) and file.is_file()]
-    stats = {file.name: file.stat() for file in files}
-    return {name: [info.st_size, info.st_mtime_ns // 10**9] for name, info in stats.items()}
+    return {'path': conf['path'], 'files': {file.name: file_facts(file) for file in files}}
+
+
+def file_facts(file):
+    """大小與修改時間（秒），跟著連結。"""
+    info = file.stat()
+    return [info.st_size, info.st_mtime_ns // 10**9]
+
+
+def recorded_files(conf):
+    """啟動引擎時記下的檔案；沒有記錄、記的是別的路徑或形狀不對時是空的。"""
+    record = conf.get('model_files')
+    if isinstance(record, dict) and record.get('path') == conf['path'] and isinstance(record.get('files'), dict):
+        return record['files']
+    return {}
+
+
+def model_state(conf):
+    """保存的模型現在的狀態，依序第一個符合的：missing（要載入的路徑讀不到）、moved（主機上的模型通到的位置和記錄的不同）、
+    changed（和記錄的大小或時間不同）、intact。"""
+    entered = conf.get('local_model_path') or conf.get('vault_model_path')  # 下載的模型沒有
+    if entered:
+        try:
+            location = str(Path(entered).resolve(strict=True))
+        except (OSError, RuntimeError):
+            return 'missing'
+        if location != conf['path']:
+            # 記錄的大小與時間屬於原來的路徑，這裡只看新位置讀不讀得到。
+            return 'missing' if files_state({**conf, 'path': location}) == 'missing' else 'moved'
+    return files_state(conf)
+
+
+def files_state(conf):
+    """保存的模型檔本身：missing、changed 或 intact。"""
+    path = Path(conf['path'])
+    recorded = recorded_files(conf)
+    vllm = conf.get('engine') == 'vllm'  # path 是模型目錄
+    folder = path if vllm else path.parent
+    try:
+        if vllm and not recorded:
+            transformers_directory(path)  # 沒有紀錄可以比對：目錄要通過首次部署的檢查
+        for file in [*([] if vllm else [path]), *(folder / name for name in recorded)]:
+            if not file.is_file():
+                return 'missing'
+            with file.open('rb') as handle:
+                handle.read(1)
+        changed = any(file_facts(folder / name) != facts for name, facts in recorded.items())
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError):  # 後四種來自目錄檢查，例如奇怪的 JSON
+        return 'missing'
+    return 'changed' if changed else 'intact'
+
+
+def executable_state(conf):
+    """保存的推論引擎程式：missing（不在或不能執行）或 intact。"""
+    binary = conf.get('binary') or ''
+    return 'intact' if os.path.isfile(binary) and os.access(binary, os.X_OK) else 'missing'
+
+
+def model_options(repo=None, file=None, revision=None, path=None):
+    """模型寫成 switch 的選項與值；沒有的部分不寫。"""
+    pairs = (('--repo', repo), ('--file', file), ('--revision', revision), ('--model-path', path))
+    return [word for flag, value in pairs if value for word in (flag, shown(value))]
+
+
+def saved_path(conf):
+    """當初要求的模型路徑。"""
+    return conf.get('local_model_path') or conf.get('vault_model_path') or conf['path']
+
+
+def saved_model_options(conf):
+    """讓 switch 載入已保存模型的選項：下載的固定在當時的 commit。"""
+    if conf.get('commit'):
+        return model_options(conf.get('repo'), conf.get('file'), conf['commit'])
+    return model_options(path=saved_path(conf))
+
+
+def model_difference(conf):
+    """這次要求的模型和已保存的不同時回傳兩者的寫法，相同時是 None。來源不同就是不同。"""
+    source = os.environ['MODEL_SOURCE']
+    downloaded = conf.get('model_source', 'huggingface') == 'huggingface'
+    if source == 'huggingface':
+        # 和保存時（required）一樣去掉前後空白。
+        # vLLM 沒有檔名，保存的設定裡沒有這一項。
+        repo, file = os.getenv('MODEL_REPO', '').strip(), os.getenv('MODEL_FILE', '').strip() or None
+        revision = os.getenv('HF_REVISION', '').strip()
+        requested = model_options(repo, file, revision)
+        same = (downloaded and (conf.get('repo'), conf.get('file')) == (repo, file)
+                and revision in ('', conf.get('revision'), conf.get('commit')))
+    else:
+        path = os.getenv('VAULT_MODEL_PATH' if source == 'vault' else 'LOCAL_MODEL_PATH', '')
+        requested = model_options(path=path)
+        try:
+            same = (not downloaded and str(Path(path).resolve(strict=True)) == conf['path']
+                    and files_state(conf) == 'intact')
+        except (OSError, RuntimeError):
+            same = False
+        if same and not recorded_files(conf):
+            say('已保存的設定沒有記錄模型檔的大小與時間，沒有比較這一項。')
+    if same:
+        return None
+    if downloaded:
+        saved = model_options(conf.get('repo'), conf.get('file'), conf.get('revision'))
+    else:
+        saved = model_options(path=saved_path(conf))
+    return ' '.join(saved), ' '.join(requested)
+
+
+def refuse_different(conf, differences, running):
+    """回報逐項的差異、保存的模型與執行檔的狀態，然後以 1 結束。"""
+    for difference in differences:
+        fact('difference', *difference)
+    options = [] if any(item == 'model' for item, *_ in differences) else saved_model_options(conf)
+    fact('different', model_state(conf), executable_state(conf), running, *options)
+    sys.exit(1)
+
+
+def compare(conf, running):
+    """這次要求的和保存的不同時拒絕。只比這次有給的；不寫任何檔案。"""
+    differences = []
+    engine, saved_engine = os.getenv('INFERENCE_ENGINE'), conf.get('engine', 'llama.cpp')
+    if engine and engine != saved_engine:
+        differences.append(('engine', saved_word('engine', saved_engine), engine))
+    if os.getenv('MODEL_SOURCE') and (model := model_difference(conf)):
+        differences.append(('model', *model))
+    for item, variable in (('name', 'MODEL_NAME'), ('context', 'CTX_SIZE'), ('parallel', 'PARALLEL')):
+        wanted = os.getenv(variable, '').strip()
+        if not wanted:
+            continue
+        if item not in conf:
+            say(f'已保存的設定沒有記錄 {item}，沒有比較這一項。')
+        elif str(conf[item]) != wanted:
+            differences.append((item, shown(conf[item]), shown(wanted)))
+    if differences:
+        refuse_different(conf, differences, running)
+
+
+def check_saved(conf, running):
+    """設定相同的 deploy：要啟動引擎（沒在執行，或 Key 改過）而保存的模型或執行檔不能用時拒絕。"""
+    if ((model_state(conf), executable_state(conf)) != ('intact', 'intact')
+            and (not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')
+                 or ENGINE_KEY.exists() and ENGINE_KEY.read_text().strip() != usable_key())):
+        refuse_different(conf, [], running)
 
 
 def start_backend(conf):
@@ -600,57 +812,273 @@ def start_backend(conf):
                     raise RuntimeError(f'{spec} 推測解碼初始化失敗。請核對模型配對與 logs/llama.log。')
 
 
-def verify(conf, rows, revoked=None):
-    payload = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply only: OK'}],
-               'max_tokens': conf.get('test_tokens', 512), 'stream': False}
-    bad_keys = [None, 'invalid-class-test-key'] + ([revoked] if revoked else [])
-    if conf.get('engine') == 'vllm':
-        status, raw = request(BACKEND, '/v1/models', vllm_backend_key())
-        if status != 200 or conf['name'] not in [m.get('id') for m in json.loads(raw).get('data', [])]:
-            raise RuntimeError('vLLM 內部金鑰或 API 模型名稱驗證失敗。')
-    for port in [BACKEND, GATEWAY]:
-        for bad in bad_keys:
-            # /v1/models authentication varies by llama.cpp version. Test inference.
-            status, _ = request(port, '/v1/chat/completions', bad, payload)
-            if status not in (401, 403):
-                raise RuntimeError(f'Port {port} 推論端點拒絕錯誤／缺少金鑰測試失敗，HTTP {status}。')
-    for bad in [*bad_keys, rows[0][1] + 'x']:
-        if request(GATEWAY, '/v1/models', bad)[0] != 401:
-            raise RuntimeError('Gateway 模型清單未完整拒絕無效金鑰。')
-    for ident, key in rows:
-        status, raw = request(GATEWAY, '/v1/models', key)
+def check_process(conf, found=None):
+    """兩個 port 是否由這個部署的服務監聽；回傳沒有通過的（結果, 原因, 值…）。found 是已經問到的 service_states。"""
+    states, foreign = found or service_states(conf)
+    problems = []
+    for name, (state, port, _) in states.items():
+        if state != 'listening':
+            problems.append(('fail', state, name, *([port] if state == 'silent' else [])))
+        problems += [('fail', 'foreign', *holder) for holder in foreign if holder[0] == int(port)]
+    return problems
+
+
+def engine_options(pids, *flags):
+    """第一個帶著這些參數的引擎程序給它們的值；讀不到的是空的。"""
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            words = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').split('\0')
+            given = dict(zip(words, words[1:]))
+            if any(flag in given for flag in flags):
+                return [given.get(flag, '') for flag in flags]
+    return [''] * len(flags)
+
+
+# 各引擎啟動參數裡的 context 與 parallel。
+ENGINE_FLAGS = {'llama.cpp': ('--ctx-size', '--parallel'), 'vllm': ('--max-model-len', '--max-num-seqs')}
+
+
+def check_model(conf, key, found=None):
+    """引擎載入的模型與它啟動時的參數和 conf 相同；回傳沒有通過的，並回報問得到的 loaded。"""
+    found = found or service_states(conf)
+    state, _, pids = found[0]['engine']
+    if state != 'listening':
+        return [('unknown', 'not-asked')]
+    vllm = conf.get('engine') == 'vllm'
+    saved, other = ('vllm', 'llama.cpp') if vllm else ('llama.cpp', 'vllm')
+    # 沒有一個程序帶著保存引擎的參數、而有一個帶著另一個引擎的：執行中的是另一個引擎，照它的方式問。
+    if (not any(engine_options(pids.split(), *ENGINE_FLAGS[saved]))
+            and any(engine_options(pids.split(), *ENGINE_FLAGS[other]))):
+        return [('fail', 'engine', saved, other), *check_model({**conf, 'engine': other}, key, found)]
+    if vllm:  # vLLM 的 port 只接受內部金鑰；只讀它，vllm_backend_key() 會建立檔案並收回權限
+        path = APP / 'secrets/vllm-backend.key'
         try:
-            data = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            raise RuntimeError('模型清單不是有效 JSON。') from None
-        if status != 200 or conf['name'] not in [m.get('id') for m in data.get('data', [])]:
-            raise RuntimeError(f'{ident} 的模型清單或 API 名稱驗證失敗，HTTP {status}。')
-    teacher_key = selected_key(rows, 'teacher')
-    for route in ['/', '/health', '/slots', '/props', '/metrics']:
-        if request(GATEWAY, route, teacher_key)[0] != 404:
-            raise RuntimeError(f'{route} 未依預期封鎖。')
-    say(f'已驗證 {len(rows)} 把金鑰與公開路由，執行一次短推論……')
-    status, raw = request(GATEWAY, '/v1/chat/completions', teacher_key, payload,
-                          timeout=limits.limit('RISU_REPLY_LIMIT_SECONDS'))
+            key = path.read_text().strip() if path.is_file() else ''  # 不開啟資料夾、FIFO
+        except (OSError, ValueError):
+            key = ''
+        if not INTERNAL_KEY.fullmatch(key):
+            return [('unknown', 'internal-key', 'unusable' if path.exists() else 'missing')]
+    elif key is None:
+        return [('unknown', 'key-file')]
+    answered = ask(BACKEND, '/v1/models', key)
+    if answered is None:
+        return [('no-answer', 'timeout')]
+    status, raw = answered
+    if status in (401, 403):
+        return [('unknown', 'internal-key', 'refused') if vllm else ('unknown', 'key-refused', status)]
+    if status != 200:
+        return [('no-answer', 'busy', status) if status == 503 else ('unknown', 'http', status)]
     try:
-        data = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
-        raise RuntimeError('推論回應不是有效 JSON，請查看服務日誌。') from None
-    write_json(APP / 'logs/inference-test.json', data)
-    choices = data.get('choices') or []
-    if status != 200 or not choices:
-        raise RuntimeError(f'推論失敗 HTTP {status}，請查看 logs/inference-test.json。')
-    message = choices[0].get('message') or {}
-    content = message.get('content')
-    if not isinstance(content, str) or not content.strip():
-        raise RuntimeError('未得到最終文字回覆。若模型只有 reasoning 內容，請提高 CLASSROOM_TEST_MAX_TOKENS 後重試，或改用合適的聊天模型。')
+        models = json.loads(raw)['data']
+        model = next((item for item in models if item['id'] == conf['name']), models[0])
+        name, path, problems = model['id'], model['root'] if vllm else '', []
+    except (ValueError, LookupError, TypeError):
+        return [('unknown', 'format')]
+    if not vllm:  # llama.cpp 的模型清單沒有路徑
+        answered = ask(BACKEND, '/props', key)
+        if answered is None:
+            problems = [('no-answer', 'timeout')]
+        elif answered[0] in (401, 403):
+            problems = [('unknown', 'key-refused', answered[0])]
+        elif answered[0] != 200:
+            problems = [('unknown', 'http', answered[0])]
+        else:
+            try:
+                path = json.loads(answered[1])['model_path']
+            except (ValueError, LookupError, TypeError):
+                problems = [('unknown', 'format')]
+    # 不是文字的名稱與路徑當作沒有問到；/props 失敗時已經說了為什麼沒有路徑。
+    name, path = (value if isinstance(value, str) else '' for value in (name, path))
+    if (not name or not path and not problems) and ('unknown', 'format') not in problems:
+        problems.append(('unknown', 'format'))
+    context, parallel = engine_options(pids.split(), *ENGINE_FLAGS[saved])
+    fact('loaded', *map(shown, (name, path, context, parallel)))
+    running = (('name', name), ('path', path), ('context', context), ('parallel', parallel))
+    # 讀不到的、保存的設定沒有的不比。
+    return problems + [('fail', item, shown(conf[item]), shown(value)) for item, value in running
+                       if value and item in conf and str(conf[item]) != str(value)]
+
+
+def check_key(conf, key, found=None, revoked=None):
+    """Gateway 拒絕沒帶 Key 與帶錯 Key 的請求、接受有效的 Key、只開放 API 的路徑，引擎的 port 拒絕帶錯 Key 的請求。
+
+    回傳沒有通過的；遇到沒有檢查 Key 的 Gateway、沒有回應，或 Gateway 以 502、503、504 回應有效的 Key 就停下。
+    """
+    states, foreign = found or service_states(conf)
+    problems = [] if key is not None else [('fail', 'key-file', KEY)]
+    # 這兩種情形不能送任何請求：Gateway 沒有在監聽，或它會轉給占住引擎 port 的別的程式。
+    if states['gateway'][0] != 'listening' or any(port == BACKEND for port, _, _ in foreign):
+        return problems + [('unknown', 'not-asked')]
+    wrong = 'invalid-class-test-key'
+    chat = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply only: OK'}],
+            'max_tokens': 1, 'stream': False}
+    wrongs = (None, wrong, revoked) if revoked else (None, wrong)  # revoked 是換掉的舊 Key
+    refusals = [('models', '/v1/models', None, bad) for bad in wrongs]
+    refusals += [('chat', '/v1/chat/completions', chat, bad) for bad in wrongs]
+    # 改一個字的 Key 含有有效的 Key：放在最後，引擎在監聽時才送，而且兩個 port 都要確認。
+    if key is not None and states['engine'][0] == 'listening':
+        refusals.append(('models', '/v1/models', None, key + 'x'))
+    for asked, route, payload, bad in refusals:
+        answered = ask(GATEWAY, route, bad, payload, engine_may_be_absent=bad in wrongs)
+        if answered is None:
+            return problems + [('no-answer', 'unconfirmed')]
+        if answered[0] != 401:
+            return problems + [('open', asked, 'none' if bad is None else 'wrong', answered[0])]
+    if key is None or states['engine'][0] != 'listening':
+        return problems
+    answered = ask(GATEWAY, '/v1/models', key)
+    if answered is None:
+        return [('no-answer', 'timeout')]
+    if answered[0] in (502, 503, 504):
+        # 引擎正忙或還在載入：之後的請求說明不了什麼。回答的仍要是這個部署的服務。
+        require_listeners(GATEWAY)
+        return [('no-answer', 'busy', answered[0])]
+    if answered[0] != 200:
+        problems = [('fail', 'valid', answered[0])]
+    # Gateway 以 401 拒絕這把 Key 時不看路徑，API 以外的路徑檢查不出什麼。
+    outside = () if answered[0] == 401 else ('/', '/health', '/slots', '/props', '/metrics')
+    answered = ask(BACKEND, '/v1/chat/completions', wrong, chat)
+    if answered is None:
+        return problems + [('no-answer', 'timeout')]
+    if answered[0] not in (401, 403):
+        problems.append(('fail', 'engine', answered[0]))
+    for route in outside:
+        answered = ask(GATEWAY, route, key)
+        if answered is None:
+            return problems + [('no-answer', 'timeout')]
+        if answered[0] != 404:
+            return problems + [('fail', 'outside', route, answered[0])]
+    return problems
+
+
+def check_reply(conf, key):
+    """經 Gateway 帶有效的 Key 要得到有回答文字的回覆；回傳沒有通過的。"""
+    payload = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply only: OK'}],
+               'max_tokens': 512, 'stream': False, 'reasoning_effort': 'none'}
+    deadline = time.monotonic() + limits.limit('RISU_REPLY_LIMIT_SECONDS')
+
+    def send():
+        left = deadline - time.monotonic()
+        return ask(GATEWAY, '/v1/chat/completions', key, payload, timeout=left) if left > 0 else None
+
+    answered = send()
+    if answered and answered[0] == 400:  # vLLM 對有些模型不接受 none
+        del payload['reasoning_effort']
+        answered = send()
+    if answered is None:
+        return [('fail', 'timeout')]
+    status, raw = answered
+    try:
+        message = json.loads(raw)['choices'][0]['message']
+        content, reasoning = message.get('content'), message.get('reasoning_content') or message.get('reasoning')
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return [('fail', 'http', status) if status != 200 else ('fail', 'format')]
+    if status != 200:
+        return [('fail', 'http', status)]
+    if isinstance(content, str) and content.strip():
+        return []
+    return [('fail', 'reasoning' if isinstance(reasoning, str) and reasoning.strip() else 'empty')]
+
+
+def report(item, problems, when='saved'):
+    """一項檢查的結果：沒有問題是一行 pass，每個問題各一行。when 是 saved、requested 或 earlier。"""
+    for values in problems or [('pass',)]:
+        fact('check', when, item, *values)
+
+
+def report_services(conf):
+    """問現在的服務狀態，回報後回傳 service_states 的結果。"""
+    found = service_states(conf)
+    for name, (state, port, pids) in found[0].items():
+        fact('service', name, state, port, pids)
+    return found
+
+
+def report_saved(conf):
+    # CLI 看不懂 saved 的值時會原樣印出那一行。
+    context, parallel = (saved_word(item, conf.get(item, '')) for item in ('context', 'parallel'))
+    fact('saved', saved_word('engine', conf.get('engine', 'llama.cpp')), shown(conf['name']), shown(conf['path']),
+         context, parallel)
+
+
+def report_gone(conf, found, before, when='saved'):
+    """問到一半服務不是由這個部署監聽了：回報程序檢查現在多出的原因。"""
+    if gone := [problem for problem in check_process(conf, found) if problem not in before]:
+        report('process', gone, when)
+
+
+def status(conf):
+    """回報保存的設定、服務與檢查結果；結論與下一步由 CLI 決定。不寫任何檔案。"""
+    report_saved(conf)
+    found = report_services(conf)
+    process = check_process(conf, found)
+    report('process', process)
+    try:
+        key = read_keys()[0][1]
+    except (OSError, RuntimeError, ValueError):
+        key = None  # 不能用的 Key 檔由 Key 檢查說明
+    model = None
+    try:
+        model = check_model(conf, key, found)
+        report('model', model)
+        report('key', check_key(conf, key, found))
+    except (ConnectionError, ForeignListener):
+        # 問到一半服務不是由這個部署監聽了：回報現在的原因，不再送任何請求。
+        now = report_services(conf)
+        report_gone(conf, now, process)
+        if model is None:
+            report('model', [('unknown', 'not-asked')])
+        lost = [] if key is not None else [('fail', 'key-file', KEY)]
+        # key 的 not-asked 說的是引擎的 port 被別的程式占用，只在這種情形送。
+        if any(port == BACKEND for port, _, _ in now[1]):
+            lost.append(('unknown', 'not-asked'))
+        if lost:
+            report('key', lost)
+    fact('files', model_state(conf), executable_state(conf), *saved_model_options(conf))
+
+
+def verify(conf, rows, when='saved', revoked=None):
+    """依序做程序、模型、Key 與回覆檢查，結果以 when 回報；沒有全部通過就丟出指出是哪幾項的例外。
+
+    程序檢查沒有通過時仍做 Key 檢查：沒有檢查 Key 的 Gateway 一定要說出來。rows 是 None 表示 API Key 檔不能用。
+    """
+    found = service_states(conf)
+    process, model = check_process(conf, found), []
+    report('process', process, when)
+    key = rows[0][1] if rows else None  # 不能用的 Key 檔由模型與 Key 檢查說明
+    try:
+        if not process:
+            model = check_model(conf, key, found)
+            report('model', model, when)
+        keys = check_key(conf, key, found, revoked)
+        if not process and not keys:  # 教師版的其他 Key 也要被接受
+            for _, other in rows[1:]:
+                answered = ask(GATEWAY, '/v1/models', other)
+                if not answered or answered[0] != 200:
+                    keys = [('fail', 'valid', answered[0]) if answered else ('no-answer', 'timeout')]
+                    break
+        report('key', keys, when)
+        # 沒有做的 Key 檢查不算沒有通過。
+        checks = (('程序檢查', process), ('模型檢查', model), ('Key 檢查', keys))
+        failed = [label for label, result in checks if result not in ([], [('unknown', 'not-asked')])]
+        if not failed:
+            say(f'已驗證 {len(rows)} 把金鑰與公開路由，執行一次短推論……')
+            reply = check_reply(conf, key)
+            report('reply', reply, when)
+            if reply:
+                failed = ['回覆檢查']
+    except (ConnectionError, ForeignListener) as lost:
+        # 服務不是由這個部署監聽了：是程序檢查沒有通過，之後不再送任何請求。
+        report_gone(conf, service_states(conf), process, when)
+        raise RuntimeError(f'程序檢查沒有通過：{lost}') from None
+    if failed:
+        raise RuntimeError('、'.join(failed) + '沒有通過。')
     say('Chat Completion 最終文字回覆驗證通過。')
 
-    verify_stream(conf, teacher_key)
 
-
-def download(conf):
-    from huggingface_hub import HfApi, hf_hub_download
+def download(conf, recheck=False):
+    # 要在裝 filter 之前匯入：函式庫的 log handler 匯入後才存在。
+    import huggingface_hub.utils.logging  # noqa: F401
 
     # 函式庫把下載站的警告直接印到 stderr，不經過最後的錯誤處理，所以在這裡遮掉 token。
     def hide_token(record):
@@ -661,24 +1089,16 @@ def download(conf):
     token = HUB_TOKEN or None
     if re.search(r'[\s\x00-\x1f\x7f-\x9f]', HUB_TOKEN):
         raise ValueError('Hugging Face token 含有空白或控制字元，請重新設定。')
-    commit = HfApi(token=token).model_info(conf['repo'], revision=conf['revision']).sha
-    conf['commit'] = commit
-    revision_id = hashlib.sha256(commit.encode()).hexdigest()[:12]
-    directory = MODELS / conf['repo'].replace('/', '--') / revision_id
-    directory.mkdir(parents=True, exist_ok=True)
     if conf.get('engine') == 'vllm':
-        from huggingface_hub import snapshot_download
-        directory = directory / 'transformers'
-        say(f"下載／檢查 Transformers 模型：{conf['repo']} @ {commit}")
-        snapshot_download(repo_id=conf['repo'], revision=commit, local_dir=directory, token=token,
-                          ignore_patterns=['*.gguf', '*.bin', '*.pt', '*.pth', '*.onnx', '*.h5', '*.msgpack'])
+        say(f"下載／檢查 Transformers 模型：{conf['repo']}")
+        conf['commit'], directory = hub_download.fetch(
+            MODELS, conf['repo'], conf['revision'], token, say, recheck=recheck)
         conf['path'] = str(transformers_directory(directory))
         return
     say(f"下載／檢查：{conf['repo']} / {conf['file']}")
-    path = Path(hf_hub_download(repo_id=conf['repo'], filename=conf['file'],
-                               revision=commit, local_dir=directory, token=token))
+    commit, path = hub_download.fetch(MODELS, conf['repo'], conf['revision'], token, say, conf['file'], recheck)
     check_gguf_header(path)
-    conf['path'] = str(path)
+    conf['commit'], conf['path'] = commit, str(path)
 
 
 def check_gguf_header(path):
@@ -1253,8 +1673,9 @@ def start_gateway(conf, audit=True):
         nginx_audit(require_running=True)
 
 
-def restore_state(old, rows, was_llama, was_gateway, snapshots):
-    stop_services()
+def restore_state(old, rows, was_llama, was_gateway, snapshots, engine=True):
+    """engine 為假時不停引擎，也不重新驗證它。"""
+    stop_services(engine)
     for path, content in snapshots.items():
         if content is None:
             path.unlink(missing_ok=True)
@@ -1269,8 +1690,8 @@ def restore_state(old, rows, was_llama, was_gateway, snapshots):
     if was_gateway:
         # Legacy binary/config paths remain available for an explicit rollback.
         start_gateway(old, audit=False)
-    if was_llama and was_gateway:
-        verify(old, rows)
+    if engine and was_llama and was_gateway:
+        verify(old, rows, 'earlier')
 
 
 def gateway_snapshots():
@@ -1433,19 +1854,14 @@ def main(action, value=None):
         print(selected_key(read_keys(), value), flush=True)
         return
     if action == 'status':
-        for kind in ('llama', 'vllm', 'nginx', 'caddy'):
-            process = owned(kind)
-            answer(f"{kind}: " + (f"running PID {process['pid']}" if process else 'stopped'))
-        answer('模型：' + (old['name'] if old else '尚未部署'))
-        if old:
-            answer('推論引擎：' + old.get('engine', 'llama.cpp'))
-            answer(f"Gateway：{old['gateway_kind']}；公開 Port：{GATEWAY}；Backend：{BACKEND}")
-            if CLASSROOM:
-                answer(f'學生金鑰數：{len(read_keys())-1}；未顯示金鑰內容。')
+        status(old)
         return
     if action == 'check':
         # 在安裝依賴與下載之前：已保存的與這次要求的 port。
         check_ports(old, runtime_config(saved, use_overrides=True))
+        return
+    if action in ('compare', 'check-saved'):
+        (compare if action == 'compare' else check_saved)(old, value)
         return
     if action == 'model-source':
         print(requested_source(saved))
@@ -1461,18 +1877,30 @@ def main(action, value=None):
     if action != 'deploy' and not old:
         raise RuntimeError('請先完成首次部署。')
     if action == 'verify':
-        test_conf = old.copy()
-        if os.getenv('CLASSROOM_TEST_MAX_TOKENS'):
-            test_conf['test_tokens'] = positive('CLASSROOM_TEST_MAX_TOKENS', 512, 4096)
-        verify(test_conf, read_keys())
+        report_saved(old)
+        try:
+            rows = read_keys()
+        except (OSError, RuntimeError, ValueError):
+            rows = None
+        verify(old, rows)
+        # 四項檢查都通過之後再確認串流與 Nginx 稽核；沒有確認到只是警告。
+        try:
+            verify_stream(old, rows[0][1])
+        except Exception as exc:
+            say(f'警告：沒有確認串流回覆（SSE）：{error_text(exc)}')
         if old['gateway_kind'] == 'nginx':
-            nginx_audit(require_running=True)
+            try:
+                nginx_audit(require_running=True)
+            except Exception as exc:
+                say(f'警告：沒有確認 Nginx 的安全稽核：{error_text(exc)}')
         answer('本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。')
         return
     if action in ('rotate-key', 'add-students'):
         change_keys(action, value, old, read_keys())
         return
-    target = old.copy() if action == 'restart' else input_config(saved, action)
+    # 設定相同的 deploy（compare 已通過）和 restart 一樣從保存的設定出發。
+    reused = action == 'deploy' and bool(old)
+    target = old.copy() if action == 'restart' or reused else input_config(saved)
     target['base_url'] = input_base_url(target)
     # Keep runtime settings across a switch, but never inherit the other source's model.
     model_fields = ('repo', 'file', 'revision', 'commit', 'path', 'local_model_path', 'vault_model_path', 'llama_options')
@@ -1482,9 +1910,7 @@ def main(action, value=None):
     # A new configuration has no legacy engine to inherit.
     if not saved and not os.getenv('GATEWAY_KIND'):
         target['gateway_kind'] = 'caddy'
-    for field, env, fallback, upper in [('context', 'CTX_SIZE', 8192, 1048576),
-                                         ('parallel', 'PARALLEL', 2, 64),
-                                         ('test_tokens', 'CLASSROOM_TEST_MAX_TOKENS', 512, 4096)]:
+    for field, env, fallback, upper in [('context', 'CTX_SIZE', 8192, 1048576), ('parallel', 'PARALLEL', 2, 64)]:
         if os.getenv(env):
             target[field] = positive(env, fallback, upper)
         else:
@@ -1493,7 +1919,9 @@ def main(action, value=None):
         raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
     engine = target.setdefault('engine', 'llama.cpp')
     saved_binary = old if old and old.get('engine', 'llama.cpp') == engine else None
-    if engine == 'vllm':
+    if reused:
+        pass  # 模型、路徑、執行檔與它的參數照用保存的
+    elif engine == 'vllm':
         target.pop('llama_options', None)
         target['binary'] = vllm_binary(saved_binary, target)
         target['extra'] = []
@@ -1507,22 +1935,22 @@ def main(action, value=None):
             target['llama_options'] = requested_llama_options()
         options = target.get('llama_options', {})
         target['extra'].extend(llama_option_args(options, help_text))
-    if action == 'deploy' and old:
-        identity = ('repo', 'file', 'revision', 'local_model_path', 'vault_model_path', 'name', 'context', 'parallel', 'gpu_layers', 'binary', 'extra')
-        if target['model_source'] != old.get('model_source', 'huggingface') or any(target.get(k) != old.get(k) for k in identity):
-            raise RuntimeError('已有部署且模型參數不同。請使用 switch 動作；Gateway 與 Port 可在 deploy / restart 明確調整。')
-        target.update({field: old[field] for field in ('path', 'commit') if field in old})
     # Install/version audit and config validation all happen before stopping old services.
     prepare_gateway(target, install=action in ('deploy', 'switch'))
     source = target['model_source']
-    if source in ('local', 'vault'):
+    if reused:
+        pass  # 不查下載站，也不重做模型檔檢查
+    elif source in ('local', 'vault'):
         field = 'local_model_path' if source == 'local' else 'vault_model_path'
         target['path'] = existing_model_path(target[field], engine, source)
-        if action == 'deploy' and old and target['path'] != old.get('path'):
-            raise ValueError('已下載模型的路徑現在指向另一份權重。請使用 switch 載入並驗證新模型。')
         say(f"使用伺服器上已有的模型：{target['path']}")
-    elif action == 'switch' or (action == 'deploy' and not old):
-        download(target)
+    elif action != 'restart':
+        # 同一個倉庫而保存的模型和載入時不同：大小相符的檔案也比對內容。
+        download(target, recheck=bool(old) and target['repo'] == old.get('repo') and model_state(old) != 'intact')
+        # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
+        requested = (target['repo'], target.get('file'), target['revision'])
+        if old and requested == (old.get('repo'), old.get('file'), old.get('commit')):
+            target['revision'] = old['revision']
     elif engine == 'vllm':
         transformers_directory(target['path'])
     elif not Path(target['path']).is_file():
@@ -1543,24 +1971,35 @@ def main(action, value=None):
     restart_backend = action in ('switch', 'restart') or not old or bool(
         target['private_port'] != old['private_port'] or memory_changed or key_changed
     )
+    # 照保存的設定（重新）啟動引擎之前，在停止任何服務之前確認它起得來。
+    if reused and (restart_backend or not was_llama):
+        # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
+        if engine == 'vllm':
+            check_vllm(target['binary'], target)
+        else:
+            check_server(target['binary'])
     try:
         if was_gateway or (restart_backend and was_llama):
-            say('模型與 Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。')
+            checked = 'Gateway' if reused and was_llama and not restart_backend else '模型與 Gateway'
+            say(f'{checked} 預檢已完成；現在切換服務，進行中的請求會中斷。')
         stop_services(restart_backend)
         candidate.replace(gateway_path(target))
         activate_runtime(target)
         start_backend(target)
         start_gateway(target)
-        verify(target, rows)
+        verify(target, rows, 'saved' if action == 'restart' else 'requested')
         write_json(CONFIG, target)
     except BaseException:
         say('新設定未通過，嘗試恢復原設定與服務狀態……' if old else '部署沒有完成，正在停止服務……')
         try:
-            restore_state(old, rows, was_llama, was_gateway, snapshots)
+            # 這次沒有動過的引擎，保存的檔案不完好時停了就啟動不回來：不停它。
+            stop_engine = (restart_backend or not was_llama
+                           or (model_state(old), executable_state(old)) == ('intact', 'intact'))
+            restore_state(old, rows, was_llama, was_gateway, snapshots, stop_engine)
             if not old:
                 say('部署沒有完成；這種部署現在沒有服務在執行。')
             elif was_llama:
-                say('原服務狀態已恢復。')
+                say('推論引擎已重新載入已保存的模型；目前的狀態請看 risu status。' if stop_engine else '原服務狀態已恢復。')
             else:
                 say('原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。')
         except Exception:
@@ -1578,27 +2017,32 @@ def verify_stream(conf, key):
                   data=json.dumps(payload).encode(), headers=headers)
     req.add_unredirected_header('Authorization', 'Bearer ' + key)
     saw_data, saw_done = False, False
-    reply_limit = limits.limit('RISU_REPLY_LIMIT_SECONDS')
     require_listeners(GATEWAY)
-    with HTTP.open(req, timeout=reply_limit) as response:
-        if response.status != 200 or 'text/event-stream' not in response.headers.get('Content-Type', '').lower():
-            raise RuntimeError('SSE 回應狀態或 Content-Type 不正確。')
-        deadline = time.monotonic() + reply_limit
-        for raw in response:
-            if time.monotonic() > deadline:
-                raise RuntimeError('SSE 測試超時。')
-            if not raw.startswith(b'data:'):
-                continue
-            data = raw[5:].strip()
-            if data == b'[DONE]':
-                saw_done = True
-                break
-            if data:
-                event = json.loads(data)
-                for choice in event.get('choices', []):
-                    delta = choice.get('delta') or {}
-                    saw_data = saw_data or any(isinstance(delta.get(field), str) and delta[field]
-                                               for field in ('content', 'reasoning_content', 'reasoning'))
+
+    def expired(*_):
+        raise TimeoutError('SSE 測試超時。')
+    # 整個串流的上限：單次讀取的逾時管不到一行一行慢慢送來的回覆。
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(limits.limit('RISU_ANSWER_LIMIT_SECONDS'))
+    try:
+        with HTTP.open(req) as response:
+            if response.status != 200 or 'text/event-stream' not in response.headers.get('Content-Type', '').lower():
+                raise RuntimeError('SSE 回應狀態或 Content-Type 不正確。')
+            for raw in response:
+                if not raw.startswith(b'data:'):
+                    continue
+                data = raw[5:].strip()
+                if data == b'[DONE]':
+                    saw_done = True
+                    break
+                if data:
+                    event = json.loads(data)
+                    for choice in event.get('choices', []):
+                        delta = choice.get('delta') or {}
+                        saw_data = saw_data or any(isinstance(delta.get(field), str) and delta[field]
+                                                   for field in ('content', 'reasoning_content', 'reasoning'))
+    finally:
+        signal.alarm(0)
     if not (saw_data and saw_done):
         raise RuntimeError('未收到 SSE 文字事件及 [DONE]；不視為完整串流成功。')
     say('SSE 串流事件與結束訊號驗證通過；公開入口仍需從學生端確認即時送達。')
@@ -1607,12 +2051,12 @@ def verify_stream(conf, key):
 if __name__ == '__main__':
     atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:
         parser.error(args.action + ' 需要學生代號或人數。')
-    if args.action not in ('key', 'rotate-key', 'add-students') and args.value:
+    if args.action not in ('compare', 'check-saved', 'key', 'rotate-key', 'add-students') and args.value:
         parser.error('此動作不接受第二個參數。')
     os.umask(0o077)
     try:
@@ -1621,12 +2065,8 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         print('\n已中止。', file=sys.stderr)
         sys.exit(130)
-    except subprocess.TimeoutExpired as exc:
-        # 只印程式名稱與秒數：參數裡是整段腳本。
-        print('[ERROR] ' + shown(f'{Path(exc.cmd[0]).name} 在 {exc.timeout:.0f} 秒內沒有結束。'), file=sys.stderr)
-        sys.exit(1)
     except Exception as exc:
-        detail = shown(exc)
+        detail = shown(error_text(exc))
         sensitive = [os.getenv('CLASS_LLM_API_KEY', ''), os.getenv('OPENAI_API_KEY', '')]
         for secret in sensitive:
             if secret:

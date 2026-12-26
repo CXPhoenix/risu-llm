@@ -37,6 +37,8 @@ These fill gaps of the spec.
 - Besides what AC-63 asks, `status` shows when the current key replaced an earlier one, so that a rerun does
   not hide it.
 - Whether a recorded `stop` is still in progress is told by the lock file of `stop` (T-0008).
+- A `deploy`, `restart` or `switch` that is refused because the saved model or executable is not intact has a record (T-0010, T-0014,
+  T-0015). The CLI says that nothing was changed, and `status` shows this command as the last operation.
 
 ## 給使用者（zh-TW）
 
@@ -60,4 +62,9 @@ under "Settled in this ticket". No criterion and no dependency changed.
 ### 2026-12-24 — additions after T-0007 and the plan of T-0008
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
+criterion and no dependency changed.
+
+### 2026-12-25 — additions after T-0010
+
+Decided by the master under the user's advance acceptance of 2026-12-24: the last item under "Settled in this ticket". No
 criterion and no dependency changed.
