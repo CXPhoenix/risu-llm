@@ -814,6 +814,33 @@ def test_status_reports_a_failed_key_check_and_always_an_open_gateway(capsys):
         0, _text(failed, *unusable, _SAVED_LINE, "重新啟動：risu restart gpu --engine llama.cpp"), ""
     )
 
+    # Key 檔不存在或是空的（Basalt）：restart 會建立新的 Key，給這個指令時一併說明。
+    missing = "check\tsaved\tkey\tfail\tkey-missing\t/w/api-key.txt"
+    missing_line = "API Key 檔不存在或是空的：/w/api-key.txt"
+    two = [
+        "找得回原本的 API Key 檔時，先恢復它，再看一次：risu status gpu --engine llama.cpp",
+        "找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：risu restart gpu --engine llama.cpp",
+    ]
+    key_missing = [*key_file[:2], missing]
+    reasons = [unusable[0], missing_line]
+    assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *key_missing) == (
+        0, _text(failed, *reasons, _SAVED_LINE, *two), ""
+    )
+    assert _script_ends(capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *key_missing, unconfirmed) == (
+        0, _text(
+            "沒有回應：服務可能正忙，或還在載入模型。", *reasons, unconfirmed_line, _SAVED_LINE,
+            "稍後再看一次：risu status gpu --engine llama.cpp", *two,
+        ), ""
+    )
+    # 保存的檔案不完好時和其他不能用的 Key 檔一樣；沒有檢查 Key 的 Gateway 只給停止指令。
+    assert status(*key_missing) == (0, said(failed, reasons, *restore), "")
+    assert _script_ends(
+        capsys, "status gpu", 0, _HOST_SAVED, _INTACT, *key_missing, "check\tsaved\tkey\topen\tmodels\tnone\t200"
+    ) == (0, _text(
+        failed, *reasons, "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
+        _SAVED_LINE, "先停止服務：risu stop gpu --engine llama.cpp",
+    ), "")
+
     # Gateway 沒有檢查 API Key 時，不論結論是什麼，都說出來並只給停止指令。
     opened = "check\tsaved\tkey\topen\tmodels\tnone\t200"
     open_line = "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。"
@@ -948,6 +975,17 @@ def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsy
     assert _script_ends(capsys, "verify gpu", 1, saved, key_file) == (
         1, _text(file_line, "重新啟動：risu restart gpu --engine vllm"), ""
     )
+    # Key 檔不存在或是空的：restart 會建立新的 Key，給這個指令時一併說明。
+    missing = "check\tsaved\tkey\tfail\tkey-missing\t/w/api-key.txt"
+    missing_line = "Key 檢查沒有通過：API Key 檔不存在或是空的：/w/api-key.txt"
+    assert _script_ends(capsys, "verify gpu", 1, saved, missing) == (1, _text(
+        missing_line,
+        "找得回原本的 API Key 檔時，先恢復它，再看一次：risu status gpu --engine vllm",
+        "找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：risu restart gpu --engine vllm",
+    ), "")
+    assert _script_ends(capsys, "verify gpu", 1, saved, missing, opened) == (
+        1, _text(missing_line, open_line, "先停止服務：risu stop gpu --engine vllm"), ""
+    )
     # 沒有做的檢查不說成沒有通過。
     assert _script_ends(capsys, "verify gpu", 1, saved, *lines[2:4]) == (1, "", "")
     assert _script_ends(capsys, "verify gpu", 0, saved, _PROCESS_OK, _MODEL_OK, _KEY_OK) == (0, "", "")
@@ -990,6 +1028,7 @@ def test_every_reason_of_a_check_has_its_own_sentence(capsys):
         ("saved", "key\tfail\toutside\t/m\x1b[31metrics\t200",
          "/metrics 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。"),
         ("saved", "key\tfail\tkey-file\t/w/api\x07-key.txt", "API Key 檔不存在、讀不到或內容不能用：/w/api-key.txt"),
+        ("saved", "key\tfail\tkey-missing\t/w/api\x07-key.txt", "API Key 檔不存在或是空的：/w/api-key.txt"),
         ("saved", "reply\tfail\tempty", "模型的回覆是空的。"),
         ("saved", "reply\tfail\treasoning", "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。"),
         ("saved", "reply\tfail\tformat", "看不懂模型的回覆。"),

@@ -89,6 +89,7 @@ _REASONS = {
     ("key", "valid"): "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP {}。",
     ("key", "outside"): "{} 不是 API 的路徑，Gateway 卻回應 HTTP {}，不是 404。",
     ("key", "key-file"): "API Key 檔不存在、讀不到或內容不能用：{}",
+    ("key", "key-missing"): "API Key 檔不存在或是空的：{}",
     ("key", "not-asked"): "推論引擎的 port 被別的程式占用，所以沒有檢查 Gateway 有沒有檢查 API Key。",
     ("reply", "empty"): "模型的回覆是空的。",
     ("reply", "reasoning"): "模型在 512 tokens 內只給了推理文字，沒有給出回答。請換另一個模型。",
@@ -378,6 +379,14 @@ def _report_check(args: argparse.Namespace, check: deploy.Check) -> None:
     print(f"{before}{_CHECK_NAMES[check.item]}沒有通過：{_reason(check)}", file=stream, flush=True)
 
 
+def _new_key_steps(args: argparse.Namespace, engine: str) -> list[str]:
+    """API Key 檔不存在或是空的時，代替單一 restart 指令的兩行：restart 會建立新的 Key。"""
+    return [
+        f"找得回原本的 API Key 檔時，先恢復它，再看一次：{_command(args, 'status', engine)}",
+        f"找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：{_command(args, 'restart', engine)}",
+    ]
+
+
 def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusion: str) -> list[str]:
     """status 最後的下一步；沒有要做的時是空的。指令的引擎是主機保存的那一個，看不懂時是這次給的；殘留服務由家族決定。"""
     checks = [item for item in results if isinstance(item, deploy.Check)]
@@ -387,12 +396,14 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         engine = "basalt" if leftover.family == "basalt" else "llama.cpp"
     files = _first(results, deploy.Files)
     intact = files is None or (files.model, files.executable) == ("intact", "intact")
-    key_file = next((clean_value(check.values[0]) for check in checks if check.reason == "key-file" and check.values), None)
+    key_checks = [check for check in checks if check.reason in ("key-file", "key-missing") and check.values]
+    key_file = next((clean_value(check.values[0]) for check in key_checks), None)
+    new_key = any(check.reason == "key-missing" for check in key_checks)
 
     def restart(before: str) -> list[str]:
         """保存的模型與執行檔完好時給 restart，否則改給重新載入的步驟。"""
         if intact:
-            return [f"{before}：{_command(args, 'restart', engine)}"]
+            return _new_key_steps(args, engine) if new_key else [f"{before}：{_command(args, 'restart', engine)}"]
         running = any(isinstance(item, deploy.Service) and item.state != "stopped" for item in results)
         if key_file:  # switch 會因為 Key 檔被拒絕：這時停止服務就啟動不回來
             stay = ["恢復之前不要停止服務。"] if running else []
@@ -692,6 +703,8 @@ def _finish(args: argparse.Namespace, stream: _Stream, status: int) -> int:
         engine = saved.engine if saved else args.engine
         if any(check.result == "open" for check in checks):
             print(f"先停止服務：{_command(args, 'stop', engine)}")
+        elif any((check.item, check.reason) == ("key", "key-missing") for check in checks):
+            print("\n".join(_new_key_steps(args, engine)))
         elif any((check.item, check.reason) == ("key", "key-file") for check in checks):
             print(f"重新啟動：{_command(args, 'restart', engine)}")
     if status != 0:

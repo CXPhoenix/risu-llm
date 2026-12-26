@@ -280,3 +280,19 @@ tests again after the last addition), `tests/test_basalt.py` (5), `tests/test_ri
   was removed or relaxed, and one was added: a service that ends while `status` asks it is not reported as giving no answer.
 - With an engine or a Gateway that does not answer, `status` of Basalt can take up to the limit for an answer (30 seconds) for each
   question, as for the other Inference Engines.
+- Characters outside ASCII in the path of a model: Basalt v0.10.0 writes them unescaped (`serve/handler.py`, lines 342 to 347; answers
+  recorded from a real one hold them and no `\u` escape), so `status` reads such a path. Known limit: a control character other than a
+  line break in the path, a tab for example, is escaped, and `status` then says that it cannot read the engine's answer and names
+  `risu status` and `risu restart`. Neither changes the answer; the file needs another name and a `risu switch` to it. The services are
+  not affected. The name of a model allows only letters, digits, dots, underscores and hyphens.
+
+**Part 3** (rows 5 and 8 to 10): the key check of Basalt has the same steps, order and stops as that of the other Inference Engines; 502,
+503 and 504 for the valid key are "busy", not a failed key check. A missing or empty key file has its own reason, `key-missing`: `status`
+names both ways, restoring the file or a `risu restart` that creates a new key and makes the earlier ones invalid. The CLI does the same for
+`verify`, which reports it from part 4 on. Affected tests on Windows, no failure: `tests/test_parse.py` (27 passed),
+`tests/test_honest_status.py` (9), `tests/test_key.py` (12), `tests/test_deployment.py` (3), `tests/test_v010.py` (4),
+`tests/test_basalt.py` (5), `tests/test_one_operation.py` (8), the two Basalt tests of `tests/test_shortened_limits.py`. After that run one
+test only got a new name.
+
+- Not tested on their own: 502 and 504 (503 is), a listener that changes right after a busy answer, a request to the engine's own port or
+  outside the API that gets no answer, and a missing key file while the services end during `status`. They use the code of tested cases.

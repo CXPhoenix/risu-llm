@@ -6,8 +6,8 @@ import shlex
 import time
 
 from probes import (
-    clear_behaviour, clock, events, foreign_received, in_host, install, pids_named, replace_gateway, send_signal,
-    service_pids, set_behaviour, shows_no_key, start_foreign, wait_until_gone, workspace_state,
+    clear_behaviour, clock, end_foreign, events, foreign_received, in_host, install, pids_named, replace_gateway,
+    send_signal, service_pids, set_behaviour, shows_no_key, start_foreign, wait_until_gone, workspace_state,
 )
 from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 
@@ -790,6 +790,20 @@ def test_basalt_status_says_what_the_running_engine_loaded_and_every_start_has_i
         assert host.status(1) == [_UNKNOWN, unread, saved(typed), answered, *host.services(), *again]
         clear_behaviour(name, "props-text")
 
+    # Gateway 以 503 回應帶有效 Key 的模型清單查詢：是沒有回應。
+    set_behaviour(name, "models-status", "503")
+    facts = [saved(typed), loaded(tidied), *host.services()]
+    assert host.status() == [_NO_ANSWER, "Gateway 以 HTTP 503 回應模型清單的查詢。", *facts, *again]
+    clear_behaviour(name, "models-status")
+    # 暫停的 Gateway 仍握著監聽的 port，但什麼請求都不回。
+    (gateway,) = pids_named(name, "caddy*")
+    send_signal(name, gateway, "STOP")
+    try:
+        unconfirmed = "Gateway 沒有回應測試用的請求，無法確認它有沒有檢查 API Key。"
+        assert host.status() == [_NO_ANSWER, unconfirmed, *facts, *again]
+    finally:
+        send_signal(name, gateway, "CONT")
+
     # 引擎結束：部分執行。
     model = "/models/local.basalt"
     host.run("switch", "--engine", "basalt", "--model-path", model)
@@ -813,7 +827,7 @@ def test_basalt_status_says_what_the_running_engine_loaded_and_every_start_has_i
     assert _configurations(name) == []
 
 
-def test_basalt_status_says_leftover_services_and_a_foreign_program_on_the_engine_port(new_host, client_key):
+def test_basalt_status_says_leftover_services_a_foreign_program_and_which_part_of_the_key_check_failed(new_host, client_key):
     host = _Deployment(new_host, client_key, "basalt", "/models/local.basalt")
     name, record = host.name, f"{_BASALT}/risu.env"
 
@@ -845,3 +859,90 @@ def test_basalt_status_says_leftover_services_and_a_foreign_program_on_the_engin
         f"重新啟動：{host.command('restart')}",
     ]
     assert foreign_received(name, 18080) == []
+
+    # Key 檢查的各部分：每次以這個部署自己的 Gateway 設定改一處。
+    end_foreign(name, foreign)
+    host.run("restart")
+    own = in_host(name, "cat", f"{_BASALT}/caddy/Caddyfile").decode()
+    model = "/models/local.basalt"
+    saved = f"已保存的設定：引擎 basalt，名稱 class-llm，模型 {model}，context 8192"
+    loaded = f"載入的設定：名稱 class-llm，模型 {model}，context 8192"
+    stop = f"先停止服務：{host.command('stop')}"
+    refusal = '        respond @unauthorized "Unauthorized" 401\n'
+    assert own.count(refusal) == 1
+
+    def opened(request: str) -> list[str]:
+        return [
+            "Key 檢查沒有通過：",
+            f"Gateway 沒有檢查 API Key：帶錯誤 Key 的{request}請求得到 HTTP 200，不是 401。",
+            saved, loaded, *host.services(), stop,
+        ]
+
+    # 只多放行帶錯 Key 的對話請求。
+    let_through = (
+        '        @wrong {\n            method POST\n'
+        '            header Authorization "Bearer invalid-class-test-key"\n        }\n        respond @wrong 200\n'
+    )
+    replace_gateway(name, own.replace(refusal, let_through + refusal), family="basalt")
+    assert host.status() == opened("對話")
+
+    # 只多放行改一個字的 Key。這樣的 Key 含有有效的 Key，只在引擎監聽時送。
+    key = in_host(name, "cat", f"{_BASALT}/secrets/api-key.txt").decode().strip()
+    altered = f'        @altered header Authorization "Bearer {key}x"\n        respond @altered 200\n'
+    replace_gateway(name, own.replace(refusal, altered + refusal), family="basalt")
+    told = host.status()
+    assert told == opened("模型清單")
+    assert shows_no_key("\n".join(told), key)
+
+    # 引擎不在：那把 Key 沒有送出，所以不說 Gateway 沒有檢查 Key。
+    host.kill_the_engine()
+    (gateway,) = pids_named(name, "caddy*")
+    partly = [_PARTLY, "推論引擎沒有在執行。", _NOT_ASKED]
+    assert host.status() == [
+        *partly, saved, f"Gateway：PID {gateway}，port 18081", f"重新啟動：{host.command('restart')}",
+    ]
+    # 引擎不在，Gateway 連沒帶 Key 的請求都回 200。
+    gateway = replace_gateway(name, "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n", family="basalt")
+    assert host.status() == [
+        *partly,
+        "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。",
+        saved, f"Gateway：PID {gateway}，port 18081", stop,
+    ]
+    host.run("restart")
+
+    def failed(*reasons: str) -> list[str]:
+        restart = f"重新啟動：{host.command('restart')}"
+        return ["Key 檢查沒有通過：", *reasons, saved, loaded, *host.services(), restart]
+
+    # Gateway 對 API 以外的路徑回 200。
+    assert own.count('respond "Not Found" 404') == 1
+    replace_gateway(name, own.replace('respond "Not Found" 404', 'respond "Found" 200'), family="basalt")
+    assert host.status() == failed("/ 不是 API 的路徑，Gateway 卻回應 HTTP 200，不是 404。")
+    replace_gateway(name, own, family="basalt")
+
+    set_behaviour(name, "accept-any-key")
+    assert host.status() == failed("推論引擎沒有以 401 或 403 拒絕錯誤的 Key（HTTP 200）。")
+    clear_behaviour(name, "accept-any-key")
+
+    # Key 檔換成另一把可用的 Key，執行中的服務仍是原來的。
+    key_file, other_key = f"{_BASALT}/secrets/api-key.txt", "another_made_up_key_2026"
+    write_key = 'echo "$2" > "$1"'
+    in_host(name, "sh", "-c", write_key, "sh", key_file, other_key)
+    told = host.status()
+    assert told == [
+        "Key 檢查沒有通過：",
+        "推論引擎不接受 API Key 檔現在的 Key（HTTP 401），無法得知載入的模型。",
+        "帶著 API Key 檔現在的 Key 查詢模型清單，Gateway 回應 HTTP 401。",
+        saved, *host.services(), f"重新啟動：{host.command('restart')}",
+    ]
+    assert shows_no_key("\n".join(told), key, other_key)
+    # 很短的 Key 只遮蔽主機給的值，RISU 自己的字詞照常讀得懂。
+    in_host(name, "sh", "-c", write_key, "sh", key_file, "basalt")
+    host.run("restart")
+    told = host.status()
+    hidden = "/models/local.[REDACTED]"
+    assert told == [
+        "正在執行：程序、模型與 Key 的檢查都通過。",
+        saved.replace(model, hidden), loaded.replace(model, hidden), *host.services(),
+    ]
+    assert shows_no_key("\n".join(told), key, other_key)

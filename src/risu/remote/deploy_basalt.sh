@@ -15,7 +15,7 @@ set +ax
 set -Eeuo pipefail
 umask 077
 # API Key、token、引擎的回應與未遮蔽的訊息只留在這支腳本裡，不經環境變數交給它啟動的程式。
-export -n API_KEY HF_TOKEN HUGGING_FACE_HUB_TOKEN HUB_TOKEN reply text ANSWER
+export -n API_KEY HF_TOKEN HUGGING_FACE_HUB_TOKEN HUB_TOKEN reply text ANSWER refusals bad
 
 ACTION="${1:-deploy}"
 APP=/workspace/basalt-llm
@@ -385,39 +385,76 @@ check_model() {
   report model
 }
 
+# 不能用的 Key 檔放進 PROBLEMS。不存在或是空的另有原因：restart 會為它建立新的 Key。
+key_file_problems() {
+  local reason=key-file
+  [[ $KEY_STATE != absent ]] || reason=key-missing
+  PROBLEMS=()
+  [[ $KEY_STATE == usable ]] || PROBLEMS=($'fail\t'"$reason"$'\t'"$KEY")
+}
+
 # Gateway 拒絕沒帶 Key 與帶固定錯誤 Key 的請求，接受有效的 Key。
 check_key() {
-  local bad asked rc
-  PROBLEMS=()
+  local asked bad chat route body given rc i outside='/ /health /slots /props /metrics'
+  local -a refusals
   states || { PROBLEMS=(unknown); return 0; }
-  [[ $KEY_STATE == usable ]] || PROBLEMS=($'fail\tkey-file\t'"$KEY")
+  key_file_problems
   # Gateway 沒有在監聽，或它會轉給占住引擎 port 的別的程式：不送任何請求。
   if [[ $GATEWAY_STATE != listening ]] || engine_port_taken; then
     PROBLEMS+=($'unknown\tnot-asked'); report key; return 0
   fi
-  for bad in '' "$WRONG_KEY"; do
-    asked=none rc=0
-    [[ -z $bad ]] || asked=wrong
-    ask "$PORT" "$bad" "$ANSWER_LIMIT" /v1/models || rc=$?
+  chat='{"model":"'"$S_NAME"'","messages":[{"role":"user","content":"Reply only: OK"}],"max_tokens":1,"stream":false}'
+  refusals=(models '' models "$WRONG_KEY" chat '' chat "$WRONG_KEY")
+  # 改一個字的 Key 含有有效的 Key：放在最後，引擎監聽時才送，confirm 對它和有效的 Key 一樣要兩個 port。
+  [[ $KEY_STATE != usable || $ENGINE_STATE != listening ]] || refusals+=(models "${API_KEY}x")
+  for (( i = 0; i < ${#refusals[@]}; i += 2 )); do
+    asked=${refusals[i]} bad=${refusals[i+1]} route=/v1/models body='' given=wrong rc=0
+    [[ $asked == models ]] || route=/v1/chat/completions body=$chat
+    [[ -n $bad ]] || given=none
+    ask "$PORT" "$bad" "$ANSWER_LIMIT" "$route" "$body" || rc=$?
     case $rc:$CODE in
       0:401) continue ;;
-      0:*) PROBLEMS+=($'open\tmodels\t'"$asked"$'\t'"$CODE") ;;
+      0:*) PROBLEMS+=($'open\t'"$asked"$'\t'"$given"$'\t'"$CODE") ;;
       1:) PROBLEMS+=($'no-answer\tunconfirmed') ;;
       *) cut_short "$rc"; return 0 ;;
     esac
     report key; return 0
   done
   # 帶有效 Key 的請求只在 Key 檔可用、引擎監聽時送。
-  if [[ $KEY_STATE == usable && $ENGINE_STATE == listening ]]; then
+  [[ $KEY_STATE == usable && $ENGINE_STATE == listening ]] || { report key; return 0; }
+  rc=0
+  ask "$PORT" "$API_KEY" "$ANSWER_LIMIT" /v1/models || rc=$?
+  case $rc:$CODE in
+    0:200) ;;
+    0:502|0:503|0:504)
+      # 引擎正忙或還在載入：之後的請求說明不了什麼。回答的仍要是這個部署的服務。
+      confirm "$PORT" "$API_KEY" || { cut_short "$?"; return 0; }
+      PROBLEMS=($'no-answer\tbusy\t'"$CODE"); report key; return 0 ;;
+    0:*) PROBLEMS=($'fail\tvalid\t'"$CODE") ;;
+    1:) PROBLEMS=($'no-answer\ttimeout'); report key; return 0 ;;
+    *) cut_short "$rc"; return 0 ;;
+  esac
+  # Gateway 以 401 拒絕這把 Key 時不看路徑，API 以外的路徑檢查不出什麼。
+  [[ $CODE != 401 ]] || outside=''
+  rc=0
+  ask "$PRIVATE" "$WRONG_KEY" "$ANSWER_LIMIT" /v1/chat/completions "$chat" || rc=$?
+  case $rc:$CODE in
+    0:401|0:403) ;;
+    0:*) PROBLEMS+=($'fail\tengine\t'"$CODE") ;;
+    1:) PROBLEMS+=($'no-answer\ttimeout'); report key; return 0 ;;
+    *) cut_short "$rc"; return 0 ;;
+  esac
+  for route in $outside; do
     rc=0
-    ask "$PORT" "$API_KEY" "$ANSWER_LIMIT" /v1/models || rc=$?
+    ask "$PORT" "$API_KEY" "$ANSWER_LIMIT" "$route" || rc=$?
     case $rc:$CODE in
-      0:200) ;;
-      0:*) PROBLEMS=($'fail\tvalid\t'"$CODE") ;;
-      1:) PROBLEMS=($'no-answer\ttimeout') ;;
+      0:404) continue ;;
+      0:*) PROBLEMS+=($'fail\toutside\t'"$route"$'\t'"$CODE") ;;
+      1:) PROBLEMS+=($'no-answer\ttimeout') ;;
       *) cut_short "$rc"; return 0 ;;
     esac
-  fi
+    break
+  done
   report key
 }
 
@@ -436,8 +473,7 @@ report_gone() {
   PROBLEMS=(${gone[@]+"${gone[@]}"})
   (( ! ${#PROBLEMS[@]} )) || report process
   [[ -n $modeled ]] || { PROBLEMS=($'unknown\tnot-asked'); report model; }
-  PROBLEMS=()
-  [[ $KEY_STATE == usable ]] || PROBLEMS=($'fail\tkey-file\t'"$KEY")
+  key_file_problems
   ! engine_port_taken || PROBLEMS+=($'unknown\tnot-asked')
   (( ! ${#PROBLEMS[@]} )) || report key
 }

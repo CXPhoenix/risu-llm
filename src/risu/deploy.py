@@ -471,6 +471,7 @@ _CHECKS = {
     ("key", "fail", "valid"): (_NUMBER,),
     ("key", "fail", "outside"): (".*", _NUMBER),
     ("key", "fail", "key-file"): (".*",),
+    ("key", "fail", "key-missing"): (".*",),
     ("key", "unknown", "not-asked"): (),
     ("reply", "fail", "empty"): (),
     ("reply", "fail", "reasoning"): (),

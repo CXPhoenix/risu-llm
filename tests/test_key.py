@@ -6,8 +6,11 @@ import shlex
 import pytest
 
 from exec_record import snapshot
-from probes import engine_status, events, gateway_status, in_host, pids_named, set_behaviour, shows_no_key
-from risu_cli import command_words, risu, ssh_options
+from probes import (
+    engine_status, events, gateway_status, in_host, pids_named, service_pids, set_behaviour, shows_no_key,
+    workspace_state,
+)
+from risu_cli import command_text, command_words, risu, ssh_options
 
 _DEPLOYMENTS = {
     "llama.cpp": ("/workspace/student-llm/config.json", "/workspace/student-llm/secrets/api-key.txt"),
@@ -308,6 +311,31 @@ def test_an_unusable_key_file_leaves_everything_as_it_was(new_host, client_key, 
     for case, make in _REFUSED_BY_SERVICES.items():
         make(machine, key_file)
         refused(case, "verify")
+    if engine == "basalt":
+        # status 照常回報：Key 檔的原因只說一次，下一步是 restart。
+        _REFUSED_BY_SERVICES["兩行"](machine, key_file)
+
+        def status() -> str:
+            file_before = key_file_state()
+            code, out, err = risu("status", *host)
+            assert (code, err) == (0, ""), out + err
+            assert shows_no_key(out, key, _KEY), out
+            assert (key_file_state(), state()) == (file_before, before)
+            return out
+
+        out = status()
+        assert len([line for line in out.splitlines() if key_file in line]) == 1, out
+        (step,) = [line for line in out.splitlines() if line.startswith("重新啟動：")]
+        expected = ["risu", *command_words(machine, client_key, "restart", "--engine", engine)]
+        assert shlex.split(step.removeprefix("重新啟動：")) == expected, out
+        # 保存的模型檔時間改了：switch 會因為 Key 檔被拒絕，所以不給停止與重新載入。
+        model = "/models/local.basalt"
+        in_host(container, "touch", "-r", model, "/root/model.time")
+        in_host(container, "touch", "-d", "2001-02-03 04:05:06", model)
+        out = status()
+        assert f"先恢復 API Key 檔：{key_file}" in out.splitlines(), out
+        assert "risu stop" not in out and "risu switch" not in out, out
+        in_host(container, "touch", "-r", "/root/model.time", model)
     for case in ("兩行", "讀取失敗"):
         _REFUSED_BY_SERVICES[case](machine, key_file)
         refused(case, "restart")
@@ -328,6 +356,27 @@ def test_basalt_says_that_earlier_keys_are_invalid_when_it_creates_a_new_one(new
     before = _deploy(machine, client_key, "basalt")
     key_file = "/workspace/basalt-llm/secrets/api-key.txt"
     _put(machine, key_file, "true")
+
+    # status 說明 restart 會建立新的 Key，什麼都不改。
+    def command(name: str) -> str:
+        return command_text(["risu", *command_words(machine, client_key, name, "--engine", "basalt")])
+
+    unchanged = workspace_state(container), service_pids(container)
+    code, out, err = risu("status", *host)
+    assert (code, err) == (0, ""), out + err
+    assert (workspace_state(container), service_pids(container)) == unchanged
+    (engine,), (gateway,) = pids_named(container, "basalt"), pids_named(container, "caddy*")
+    assert out.splitlines() == [
+        "Key 檢查沒有通過：",
+        "API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"API Key 檔不存在或是空的：{key_file}",
+        "已保存的設定：引擎 basalt，名稱 class-llm，模型 /models/local.basalt，context 8192",
+        f"推論引擎：PID {engine}，port 18080",
+        f"Gateway：PID {gateway}，port 18081",
+        f"找得回原本的 API Key 檔時，先恢復它，再看一次：{command('status')}",
+        f"找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：{command('restart')}",
+    ]
+    assert shows_no_key(out, before)
 
     code, out, err = risu("restart", *host)
 
