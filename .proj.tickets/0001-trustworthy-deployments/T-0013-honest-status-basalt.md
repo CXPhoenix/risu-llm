@@ -481,3 +481,18 @@ pins no longer has it; this has nothing to do with this ticket. The corrections 
   check and `risu status`. `restart` repaired both. After `stop` no process was left and the memory of the GPU was free.
 - The one that did not pass: the script expected a next command from `verify` also after 503. RISU does not promise that, for no Inference
   Engine. No change.
+
+### 2026-12-26 — final gate
+
+Released by the master for d3367eac6a888c5fc1c1bdc32311faae8597be92, clean tree, contains `main` at 21f1fd0. Both parts on that commit, one
+after the other, each once:
+
+- Linux (WSL), all tests: `uv run pytest -n 1 --cov=risu --cov-report=term-missing`: 294 passed, exit 0. Coverage: `cli.py` 98 % (not run:
+  109-110, 219, 227, 646, 818, 835, 843), `deploy.py` 98 % (92, 138, 142, 148, 157, 210, 616), `transport.py` 98 %, `preflight.py` and
+  `terminal.py` 100 %, total 98 %.
+- Windows, the Operator's side: `uv run pytest -n 1 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py
+  tests/test_terminal.py`: 188 passed, exit 0.
+
+The review committee does not agree on two rare cases, both about the directory of the configuration files when it, or the directory above
+it, is a link to another place: one reviewer asks for changes, two agree to merge. The user decides. Until then nothing is merged, and a
+change of the code needs a new gate.
