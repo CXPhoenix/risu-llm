@@ -277,3 +277,13 @@ after a failed `restart`: all stopped instead of the earlier state. Not covered 
 | 1 | the new order of start and checks; first `deploy` with its input checks and leftover services | 1, 2, 3, 5, 6, 13 |
 | 2 | `restart`: record, refusal, everything stopped after a failure, text and next step in the CLI | 7, 8, 9, 10, 12 |
 | 3 | open Gateway before and after the change; an old service that ends only at the second attempt; the partly unpacked file | 4, 11 |
+
+### 2026-12-26 — adjustments approved
+
+Decided by the master under the user's advance acceptance of 2026-12-24: all six adjustments of the entry above, with two additions.
+
+- Row 11 also covers an open Gateway whose Deployment cannot be stopped completely: exit 1, the operation is recorded as failed with the
+  state before the stop, and `risu status` is named. A missing record must turn it red.
+- The removal of a partly unpacked Caddy concerns only the file that this run created; if its name is a link, only the link is deleted.
+
+No code is written before T-0013 is merged and the CLI, the stand-ins and the tests have been compared with it.
