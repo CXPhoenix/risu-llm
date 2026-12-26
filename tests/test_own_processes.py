@@ -562,9 +562,11 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
         _kill(name, *pids_named(name, "caddy*"))
         foreign = start_foreign(name, 18081, status=401)
     _fails_before_the_foreign_hears_anything(name, run, 18081, lost(18081, foreign))
+    look = command_text(["risu", *command_words(machine, client_key, "status", "--engine", "vllm")])
     assert run.output()[0].splitlines() == [
         "程序檢查沒有通過：Gateway 沒有在執行。",
         f"程序檢查沒有通過：Port 18081 被別的程式占用：python3（PID {foreign}）。",
+        f"看原因與下一步：{look}",
     ]
     end_foreign(name, foreign)
 
@@ -606,8 +608,7 @@ def test_a_listener_replaced_during_a_vllm_verify_receives_nothing(new_host, cli
     wait_until_gone(name, gateway)
     code, out, err = risu("verify", *host)
     assert code == 1, out + err
-    restart = command_text(["risu", *command_words(machine, client_key, "restart", "--engine", "vllm")])
-    assert out.splitlines() == ["程序檢查沒有通過：Gateway 沒有在執行。", f"重新啟動：{restart}"], err
+    assert out.splitlines() == ["程序檢查沒有通過：Gateway 沒有在執行。", f"看原因與下一步：{look}"], err
 
     # 經 Gateway 的請求會把 Key 轉給引擎：引擎的檢查都通過之後、Gateway 轉送之前，引擎結束了，
     # 它的 port 沒有人監聽，或由外來程序監聽。

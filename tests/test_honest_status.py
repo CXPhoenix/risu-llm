@@ -102,7 +102,7 @@ def test_status_tells_a_partly_running_deployment_from_a_stopped_one(new_host, c
     ]
     # verify 指出程序檢查，不做模型與回覆檢查。
     assert host.verify() == (
-        ["程序檢查沒有通過：推論引擎沒有在執行。", f"重新啟動：{host.command('restart')}"], ["[ERROR] 程序檢查沒有通過。"]
+        ["程序檢查沒有通過：推論引擎沒有在執行。", f"看原因與下一步：{host.command('status')}"], ["[ERROR] 程序檢查沒有通過。"]
     )
 
     # 保存的模型檔不完好：不給 restart，改給停止與重新載入。
@@ -851,7 +851,7 @@ def test_basalt_status_and_verify_ask_the_running_engine_and_every_start_has_its
     assert host.status() == [*partly, f"重新啟動：{host.command('restart')}"]
     # verify 指出程序檢查，不做模型與回覆檢查。
     assert host.verify() == (
-        ["程序檢查沒有通過：推論引擎沒有在執行。", f"重新啟動：{host.command('restart')}"], ["[ERROR] 程序檢查沒有通過。"]
+        ["程序檢查沒有通過：推論引擎沒有在執行。", f"看原因與下一步：{host.command('status')}"], ["[ERROR] 程序檢查沒有通過。"]
     )
 
     # 保存的模型檔不完好：不給 restart，改給停止與重新載入。

@@ -407,7 +407,10 @@ def _next_steps(args: argparse.Namespace, results: list[deploy.Result], conclusi
         running = any(isinstance(item, deploy.Service) and item.state != "stopped" for item in results)
         if key_file:  # 先恢復 Key 檔：不能用時 switch 會被拒絕，停了就啟動不回來；不存在時 switch 會換掉 Key
             stay = ["恢復之前不要停止服務。"] if running else []
-            lost = "找不回來時，用 risu switch 重新指定模型；會建立新的 Key，先前發出的 Key 全部失效。"
+            lost = (
+                f"找不回來時，重新指定模型（加上 --model-path，或 --repo 與 --file）。這會{'停止現在的服務並' if running else ''}"
+                f"建立新的 Key，先前發出的 Key 全部失效：{_command(args, 'switch', engine)}"
+            )
             return [
                 f"先恢復 API Key 檔：{key_file}", *stay, f"恢復之後再看一次：{_command(args, 'status', engine)}",
                 *([lost] if new_key else []),
@@ -705,16 +708,16 @@ def _finish(args: argparse.Namespace, stream: _Stream, status: int) -> int:
         checks = [item for item in stream.results if isinstance(item, deploy.Check)]
         saved = _first(stream.results, deploy.Saved)
         engine = saved.engine if saved else args.engine
+        stopped = sum((check.item, check.reason) == ("process", "stopped") for check in checks)
+        foreign = any(check.reason == "foreign" for check in checks)
         if any(check.result == "open" for check in checks):
             print(f"先停止服務：{_command(args, 'stop', engine)}")
         elif any((check.item, check.reason) == ("key", "key-missing") for check in checks):
             print("\n".join(_new_key_steps(args, engine)))
-        elif any((check.item, check.reason) == ("key", "key-file") for check in checks) or (
-            any((check.item, check.reason) == ("process", "stopped") for check in checks)
-            # 別的程式占用 port 時 restart 會被拒絕。
-            and not any(check.reason == "foreign" for check in checks)
-        ):
+        elif any((check.item, check.reason) == ("key", "key-file") for check in checks) or (stopped == 2 and not foreign):
             print(f"重新啟動：{_command(args, 'restart', engine)}")
+        elif stopped:  # restart 會停止還在執行的那一個；status 另外看保存的檔案與占用 port 的程式
+            print(f"看原因與下一步：{_command(args, 'status', engine)}")
     if status != 0:
         return EXIT_FAILED
     if args.command == "restart":

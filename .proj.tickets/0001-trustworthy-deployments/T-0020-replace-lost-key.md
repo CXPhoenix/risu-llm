@@ -67,7 +67,8 @@ For the work on this ticket; scope and criteria do not change. From the reviews 
   keys handed out earlier invalid (`_key` in `src/risu/cli.py`, as on `main` before T-0013). `deploy.KeyFileError` does not tell a missing file
   from unusable contents. The two lines that `status` and `verify` print are in `_new_key_steps`.
 - `status` and `verify` print these lines for the reason `key-missing`, which only Basalt reports so far. The CLI does not look at the engine:
-  the others only have to report the reason. The line about `risu switch` for saved files that are not intact comes with it.
+  the others only have to report the reason. `status` alone then also prints the line with `risu switch` for saved files that are not intact;
+  that line is true only for an engine whose `switch` creates a new key.
 - Basalt writes the new key, and says that the earlier ones are invalid, before the old services stop (AC-45). If the start fails in between, the
   running services still accept the earlier key. If only the message were moved after the stop, a run that fails in between would never
   give it, because the next run finds a usable key file.
