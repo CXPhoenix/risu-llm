@@ -50,8 +50,8 @@ while True:
 """
 
 
-def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True):
-    """needs_key(path) 決定哪些路徑要帶 Key；pages 是 GET 路徑對應的回應內容。"""
+def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True, content="OK"):
+    """needs_key(path) 決定哪些路徑要帶 Key；pages 是 GET 路徑對應的回應內容；content 是非串流回覆的回答文字。"""
 
     class Handler(BaseHTTPRequestHandler):
         def send(self, status, data, content_type="application/json"):
@@ -148,7 +148,7 @@ def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True):
                 chunk = {"model": alias, "choices": [{"delta": {"content": "OK"}}]}
                 events = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
                 return self.send(200, events.encode(), "text/event-stream")
-            message = {"role": "assistant", "content": "OK"}
+            message = {"role": "assistant", "content": content}
             self.reply(200, {"model": alias, "choices": [{"message": message}]})
 
         def log_message(self, *args):

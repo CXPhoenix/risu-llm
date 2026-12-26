@@ -82,12 +82,11 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     code, out, err = risu("preflight", *host, "--engine", engine)
     assert code == 0, out + err
 
+    passed = "本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。"
+    progress = "已驗證 1 把金鑰與公開路由，執行一次短推論……"
     if engine == "basalt":
-        passed = "本機驗證完成：經 Gateway 帶 API Key 的請求成功，未帶 Key 的請求得到 401。"
         deployed = [passed, "Base URL（經 risu tunnel）：http://127.0.0.1:18081/v1　模型名稱：class-llm"]
-        progress = "啟動 basalt serve（loopback port 18080，模型 class-llm）…"
     else:
-        passed = "本機驗證完成。公開 HTTPS 入口仍需從學生電腦驗證。"
         deployed = [
             "",
             f"部署完成；Model：class-llm；引擎：{engine}；Gateway：caddy",
@@ -102,7 +101,6 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
             "Gateway 設定：/workspace/student-llm/caddy/Caddyfile（含金鑰，不要分享）",
             "API Key 檔案：/workspace/student-llm/secrets/api-key.txt（內容不顯示）",
         ]
-        progress = "已驗證 1 把金鑰與公開路由，執行一次短推論……"
     host_words = command_text(command_words(machine, client_key, "key")[1:])
 
     code, out, err = risu("deploy", *host, "--engine", engine, *source)
@@ -117,6 +115,9 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
         "Base URL 為 http://127.0.0.1:18081/v1",
     )
     assert progress in err.splitlines() and progress not in out, err
+    if engine == "basalt":
+        started = "啟動 basalt serve（loopback port 18080，模型 class-llm）…"
+        assert started in err.splitlines() and started not in out, err
 
     code, out, err = risu("status", *host)
     assert code == 0, out + err
@@ -147,9 +148,7 @@ def test_first_deployment_serves_the_newer_revision_until_stopped(
     assert code == 0, out + err
     printed += out + err
     _assert_answer(out, passed)
-    if engine != "basalt":
-        # Basalt 的 verify 沒有進度訊息。
-        assert progress in err.splitlines() and progress not in out, err
+    assert progress in err.splitlines() and progress not in out, err
 
     code, out, err = risu("key", *host)
     assert code == 0, err

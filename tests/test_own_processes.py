@@ -421,7 +421,8 @@ def test_a_port_taken_while_basalt_gets_ready_receives_nothing(new_host, client_
     finally:
         run.kill()
     assert code == 1, out + err
-    assert "[ERROR] Port 18080 沒有這個部署的服務在監聽，沒有送出請求。" in err.splitlines(), out + err
+    assert "程序檢查沒有通過：推論引擎沒有在執行。" in err.splitlines(), out + err
+    assert "[ERROR] 程序檢查沒有通過。" in err.splitlines(), out + err
     in_host(name, "mv", "-f", f"{caddy}.real", caddy)
 
     # Gateway 就緒之後、帶 Key 的請求之前，監聽者換了。外來程序的程式已由前面的 start_foreign 放進容器。
@@ -437,7 +438,9 @@ def test_a_port_taken_while_basalt_gets_ready_receives_nothing(new_host, client_
         pid = int(in_host(name, "cat", f"/tmp/foreign-{port}.pid"))
         assert foreign_received(name, port) == [], out + err
         assert code == 1, out + err
-        assert f"[ERROR] {_not_sent(port, pid)}" in err.splitlines(), out + err
+        lines = err.splitlines()
+        assert f"程序檢查沒有通過：Port {port} 被別的程式占用：python3（PID {pid}）。" in lines, out + err
+        assert "[ERROR] 程序檢查沒有通過。" in lines, out + err
         end_foreign(name, pid)
 
     restart_and_swap(18081, "caddy")

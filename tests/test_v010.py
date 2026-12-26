@@ -115,7 +115,7 @@ def test_the_commands_work_on_a_v010_deployment_and_keep_its_key(
     assert (unread in told) == (engine == "basalt"), told
     since = clock(container)
     run("verify")
-    if engine == "llama.cpp":
+    if engine in ("llama.cpp", "basalt"):
         # 回覆檢查固定要 512 tokens。
         chats = [e for e in events(container, process) if e["event"] == "chat" and e["time"] > since]
         assert [e["max_tokens"] for e in chats if not e["stream"]] == [512], chats

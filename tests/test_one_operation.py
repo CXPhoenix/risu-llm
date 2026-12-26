@@ -669,13 +669,15 @@ def test_a_basalt_restart_goes_on_without_the_operator_and_is_recorded(new_host,
     record = _record(container, "basalt-stop")
     assert (record.get("operation"), record.get("earlier"), record.get("outcome")) == ("stop", "unknown", "failed"), record
 
-    # 主機沒有系統 python3 時，status、key、restart 照常成功，stop 照常完成並留下紀錄。
+    # 主機沒有系統 python3 時，status、verify、key、restart 照常成功，stop 照常完成並留下紀錄。
     python = in_host(container, "sh", "-c", 'command -v python3').decode().strip()
     in_host(container, "mv", python, "/root/python3.away")
     try:
         code, out, err = risu("status", *host)
         assert code == 0, out + err
         assert "正在執行：程序、模型與 Key 的檢查都通過。" in out.splitlines(), out + err
+        code, out, err = risu("verify", *host)
+        assert code == 0, out + err
         code, key, err = risu("key", *host)
         assert code == 0 and key.strip(), err
         # restart 記下模型檔現在的大小與修改時間：之後被拒絕的 deploy 不說它和載入時不同，時間再改才說。

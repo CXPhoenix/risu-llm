@@ -378,6 +378,18 @@ def test_basalt_says_that_earlier_keys_are_invalid_when_it_creates_a_new_one(new
     ]
     assert shows_no_key(out, before)
 
+    # verify 同樣說出原因與這兩行，什麼都不改。
+    code, out, err = risu("verify", *host)
+    assert (code, err.splitlines()) == (1, ["[ERROR] 模型檢查、Key 檢查沒有通過。"]), out + err
+    assert out.splitlines() == [
+        "模型檢查沒有通過：API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"Key 檢查沒有通過：API Key 檔不存在或是空的：{key_file}",
+        f"找得回原本的 API Key 檔時，先恢復它，再看一次：{command('status')}",
+        f"找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：{command('restart')}",
+    ]
+    assert (workspace_state(container), service_pids(container)) == unchanged
+    assert shows_no_key(out, before)
+
     code, out, err = risu("restart", *host)
 
     assert code == 0, out + err
@@ -393,7 +405,7 @@ def test_basalt_says_that_earlier_keys_are_invalid_when_it_creates_a_new_one(new
 _PLAIN = "Class_room-2026-Key-A7"
 
 
-def test_basalt_shows_a_reply_and_the_engine_log_without_keys(new_host, client_key):
+def test_basalt_shows_no_key_from_a_reply_or_the_engine_log(new_host, client_key):
     machine = new_host()
     host = ssh_options(machine, client_key)
     before = _deploy(machine, client_key, "basalt")
@@ -401,16 +413,16 @@ def test_basalt_shows_a_reply_and_the_engine_log_without_keys(new_host, client_k
     code, out, err = risu("restart", *host)
     assert code == 0, out + err
     head = f"reason=broken\nsecond-line present={_PLAIN} earlier={before} "
-    # 最後一把 Key 跨在回覆第 300 個字元上，訊息只取回覆的前 300 個字元。
-    set_behaviour(machine.container, "reply-text", head + "x" * (285 - len(head)) + _PLAIN + " end")
+    set_behaviour(machine.container, "reply-text", head + "end")
 
     code, out, err = risu("verify", *host)
 
     assert code == 1, out + err
     assert shows_no_key(out + err, _PLAIN, before), out + err
-    (line,) = [line for line in err.splitlines() if "驗證失敗：回應不含 choices" in line]
-    for shown in ("reason=broken second-line", "present=[REDACTED]", "earlier=[REDACTED]"):
-        assert shown in line, (shown, line)
+    # 看不懂的回覆不引用，它的任何部分都不顯示。
+    assert "回覆檢查沒有通過：看不懂模型的回覆。" in out.splitlines(), out + err
+    for part in ("reason=broken", "second-line", "present=", "earlier="):
+        assert part not in out + err, (part, out + err)
 
     # 引擎載入中結束：記錄檔裡的原因照常顯示。
     set_behaviour(machine.container, "log-text", f"模型載入失敗：記憶體不足\n目前 {_PLAIN}\n先前 {before}")

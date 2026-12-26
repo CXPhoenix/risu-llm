@@ -73,8 +73,7 @@ def test_a_local_model_is_verified_and_reached_through_a_tunnel_until_ctrl_c(new
     code, out, err = risu("verify", *host)
     assert foreign_received(machine.container, 18099) == [], out + err
     assert code == 1, out + err
-    # 收到的是沒有內容的轉址回應。
-    assert "[ERROR] 驗證失敗：回應不含 choices：" in err.splitlines(), out + err
+    assert "回覆檢查沒有通過：對話請求得到 HTTP 302。" in out.splitlines(), out + err
     clear_behaviour(machine.container, "chat-redirect")
     end_foreign(machine.container, foreign)
 
@@ -556,7 +555,7 @@ while True:
         in_host(name, "sh", "-c", write, "sh", path, input=content.encode())
     code, out, err = risu("verify", *host)
     assert code == 1, out + err
-    assert "basalt 沒有在執行" in err, out + err
+    assert "程序檢查沒有通過：推論引擎沒有在執行。" in out.splitlines(), out + err
     code, out, err = risu("restart", *host)
     assert code == 0, out + err
     assert_untouched("restart")

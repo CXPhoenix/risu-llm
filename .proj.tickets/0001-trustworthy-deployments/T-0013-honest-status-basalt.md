@@ -296,3 +296,21 @@ test only got a new name.
 
 - Not tested on their own: 502 and 504 (503 is), a listener that changes right after a busy answer, a request to the engine's own port or
   outside the API that gets no answer, and a missing key file while the services end during `status`. They use the code of tested cases.
+
+**Part 4** (row 6 and the `verify` part of the other rows): `verify` of Basalt and the end of its `deploy`, `switch` and `restart` do the
+process, model, key and reply checks in the order of the other Inference Engines and name the checks that failed. The reply check wants
+the text of an answer, not only HTTP 200. An unusable or missing key file is reported by the checks instead of ending `verify` before
+them. A reply that RISU cannot read is no longer quoted. Line 66 of `README.md`. Affected tests on Windows, one process, every last run
+without a failure: `tests/test_parse.py` (27 passed), `tests/test_cli.py` (38), `tests/test_limits.py` (19), `tests/test_deployment.py`
+(3), `tests/test_honest_status.py` (9, in two runs), `tests/test_basalt.py` (5), `tests/test_own_processes.py` (7),
+`tests/test_shortened_limits.py` (5), `tests/test_key.py` (12), `tests/test_one_operation.py` (8), `tests/test_v010.py` (4),
+`tests/test_different_settings.py` (2), `tests/test_downloads.py` (3), `tests/test_secrets.py` (8), `tests/test_own_scripts.py` (3),
+`tests/test_right_deployment.py` (2).
+
+- Existing assertions about the old wording of Basalt's `verify` now expect the wording of the other Inference Engines. The assertions that
+  a program of someone else receives nothing and that no key is shown are unchanged.
+- Two differences from the other Inference Engines: a reply whose message has no content field at all "cannot be read" instead of being
+  "empty"; the extra progress line after a successful reply check is not printed. Both exit with the same status.
+- Not tested on their own: services that end or are replaced between two checks of `verify` (tried once by hand: the process check failed,
+  the other program received nothing); a reply after the limit; an HTTP error other than a redirect for the chat request; listeners that
+  cannot be determined during `verify`; a failed check at the end of `deploy` or `switch` (that of `restart` is tested).
