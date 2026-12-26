@@ -364,8 +364,10 @@ not reviewed them. Security report:
 
 **Known limits, added.**
 
-- If a new commit is requested after an interruption and that run is interrupted while it still compares files of other revisions, the next run
-  can fetch complete files again. The result is right.
+- When a commit is requested again whose earlier run did not finish, complete files of other revisions are not compared again and can be fetched
+  once more. Examples: that run was interrupted while it still compared them; commit A was interrupted, then commit B, then A is requested again;
+  the first run was refused and left an empty partial file. If the space is too small for that, the command is refused until space is made. The
+  content is right in every case.
 - If the saved model is intact, `switch` to another revision that is on the host compares only the size. A file that somebody changed there
   without changing its size is loaded, also when two revisions share it. This is weaker than `main`, which noticed the changed time. The
   same holds after a failed download, when the Operator switches to another revision and back.
@@ -381,7 +383,11 @@ not reviewed them. Security report:
 - Space that the file system keeps for root counts as not available.
 - A mirror that sends private models back to huggingface.co gets no token there, so the download is refused.
 - With a model path that is a folder instead of a file, the error comes only after the download.
-- If the hub states a larger size than the file has, every rerun is refused.
+- If the hub states a larger size than the file has, every rerun is refused. If it states a smaller one, the SHA-256 still guarantees the content,
+  but the space that is needed is underestimated, and the next run downloads the file again.
+- A file system that does not report its capacity (a total of 0) counts as full, so the download is refused. `--model-path` works.
+- If the folder of a commit has been replaced by a symbolic link to another disk, downloading into it fails. The old file and the
+  services stay as they were.
 - A file of the repository whose own name ends in `.part` can be taken for a partial file.
 
 **What the evidence does not show.** No download from the real hub was interrupted and continued. Measured there on 2026-12-24: ranges after the
@@ -403,3 +409,8 @@ sshd and stand-ins for the hub and the Inference Engines. All commands ended as 
 - No output contained a key.
 
 Not used: the real hub, a real Remote Host, a real Inference Engine.
+
+### 2026-12-26 — review committee, round 1
+
+Three reviewers on 00d7feb: two agree, one agrees after changes. The master checked the points and decided them under the user's advance
+acceptance of 2026-12-24: the code and the tests stay as they are; four known limits above and two sentences of the security report are more precise.
