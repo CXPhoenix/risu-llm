@@ -225,3 +225,55 @@ T-0010 to T-0019. Scope and criteria do not change. Where this entry differs fro
 - **Tests.** 2 new containers instead of 3: A (first `deploy`) and B (`restart`), which starts from a v0.1.0 Deployment and runs
   row 10 first, then rows 7, 8, 9 and 11. Row 7 also expects `--engine` in the printed commands and a record of the failed
   operation. The open Gateway uses the helper of T-0012.
+
+### 2026-12-26 — plan compared with `main` before writing code
+
+Compared with `main` at 21f1fd0, which contains T-0010, T-0012 and T-0011, by reading only; nothing was run. T-0013 (a778dd5) is
+complete but not merged. It does not touch `manager.py`, `deploy_student_llama.sh` or the shared Bash files, so only the CLI, the
+stand-ins and the tests are compared again after its merge. **The goal, the scope, every criterion and the breakdown stand.** The
+proposals below wait for the master's judgement.
+
+**Already there and used as it is:** the comparison for *intact* and the refusal (T-0010); a `deploy` with equal settings that starts
+from the saved path, executable and arguments, whose condition `restart` joins; the check of the saved executable before a stop; the four
+checks with their reports, the state "loading" with 503 and the helper that puts another Gateway in place (T-0012). The time a health
+answer takes already counts towards the limit (AC-21).
+
+**Adjustments proposed.**
+
+1. The CLI, not the script, names the next step after a failed `restart`, with the connection options, by the rule `verify` has since
+   T-0013: both services stopped, `risu restart`; only the reply check failed and both listen, `risu verify`; everything else,
+   `risu status`. The Remote Host reports the state of both services in the existing format. So a failure after which a service is left names
+   `risu status` instead of `risu stop`: it says what is left and what to do.
+2. The look for an open Gateway stops the services itself before the operation is recorded.
+3. The refusal of step 5 is made at the same place as that of `deploy` and ends with the same sentence; the entry of 2026-12-24 asked for
+   another one.
+4. An executable that cannot be run is reported as missing. One that lists no GPU, or lacks an argument, keeps its own message.
+5. A refusal in `settings.sh` because the state cannot be told leaves no record: the operation has not begun. From step 2 on it does.
+6. Caddy is still unpacked at every operation. If that fails, it fails before a service is stopped, and a download that fills the disk
+   gives back enough space for it. New: a partly unpacked file is removed, so that it does not hold the last free space.
+
+**Files that are deleted or replaced by new code or at a new place.** Models, the key file and the saved settings are never deleted.
+
+| Action | Path below `/workspace/student-llm` | If it is a link or a folder |
+|---|---|---|
+| delete, new | `bin/caddy-<version>.new` after a failure | only the link is deleted |
+| delete, existing function, two more places that call it | the process records in `run/`, `secrets/engine-api-key.txt` | only the link is deleted; a folder stays, and the message says that services may still run |
+| replace, as before | `caddy/Caddyfile`, `config.json` | the link is replaced, not its target |
+
+**Every place that will report a result** was followed to the source of its values: fixed words, states, ports, process ids and HTTP
+status codes, or values that existing functions already hide a key in. There is no new outside value.
+
+**Known limits added.** After an open Gateway was stopped, `risu restart` can still refuse, because of the key file (until T-0020) or
+because the saved files are not intact; it then names the next step. A process record that is a folder makes a complete stop look incomplete.
+
+**Tests.** Row 11 uses the helper of T-0012 for the running Gateway. Rows 4 and 8 replace the Caddy archive. The stand-in only
+gains "accepts and does not answer". Rows 7, 10 and 11 also check the printed command. `test_honest_status.py` changes what it expects
+after a failed `restart`: all stopped instead of the earlier state. Not covered in addition: the removal of the partly unpacked file.
+
+**Three parts**, each committed on its own:
+
+| Part | Content | Rows |
+|---|---|---|
+| 1 | the new order of start and checks; first `deploy` with its input checks and leftover services | 1, 2, 3, 5, 6, 13 |
+| 2 | `restart`: record, refusal, everything stopped after a failure, text and next step in the CLI | 7, 8, 9, 10, 12 |
+| 3 | open Gateway before and after the change; an old service that ends only at the second attempt; the partly unpacked file | 4, 11 |
