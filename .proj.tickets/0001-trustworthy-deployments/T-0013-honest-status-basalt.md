@@ -183,3 +183,67 @@ criteria and the rows of the test plan table do not change.
 - The order of the operation record is not changed here. `status` and `verify` write none; T-0015 changes it for Basalt.
 - The tests use the behaviours of the stand-ins and the Gateway helper of T-0012. This ticket adds only behaviours for the properties
   endpoint.
+
+### 2026-12-26 — compared again with `main` after T-0010, T-0012 and T-0011
+
+Compared by reading; no test was run. **Scope, criteria and the breakdown do not change.** The test plan table keeps its 15 rows and 2
+new containers.
+
+**What `main` changes for the plan.**
+
+- The exception in the CLI for the earlier output of Basalt: T-0012 already treats check results without readable saved settings as
+  "checks not finished", exit 1. What is left is a `status` that ends with 0 and reports neither. No script does that once Basalt
+  reports its results, so the exception goes and that case gets the same conclusion. Basalt needs nothing more: its saved settings are
+  checked field by field before any command uses them.
+- T-0011 made `status` of Basalt name the model file, because the messages about space point to it. The lines for the saved and the
+  loaded settings replace that line and hold the full path. The saved settings are reported first, so the path is also shown when the
+  services cannot be asked.
+- `README.md` says that only llama.cpp and vLLM ask the running services and make the four checks. This ticket makes that untrue and
+  changes the two sentences.
+- `verify` uses the two sentences of T-0012 for its progress and its success.
+- Order and details of the key check follow T-0012 as merged: the valid key with one more character is the last refusal, sent only while
+  the engine listens; 502, 503 or 504 for the valid key is reported alone; the port of the engine is asked through the chat path; the
+  paths outside the API are not asked if the Gateway refuses the key of the key file.
+- An unreadable name or path is reported as such and left out of the loaded settings; the other differences are still reported.
+- Settings are compared as they are and hidden only when they are reported.
+
+**Every value from outside that the script reports, and its source.** `risu_fact` hides nothing itself.
+
+| Result | Value | Source | Shown |
+|---|---|---|---|
+| `saved` | name, path | saved settings | API Key and token hidden |
+| | context | saved settings, a positive number | as it is up to 7 digits, otherwise hidden as above |
+| `service` | port, process ids | saved settings, checked to be a port; the process list | as they are |
+| `loaded` | name, path | the answer of the engine | hidden as above |
+| | context | the configuration file of the running process, digits only | hidden as above |
+| `check` | HTTP status, port, process id | numbers | as they are |
+| | name of a foreign program | the process list | hidden as above |
+| | both values of a difference | saved or requested settings; the engine | hidden as above |
+| `files`, `different`, `difference` | values of the model options and of the settings | saved settings; the options of this command | hidden as above, already on `main` |
+
+The Inference Engine, the names of results, reasons, services and options, the paths asked and the path of the key file are fixed words
+of RISU and shown as they are.
+
+**The same questions as in the earlier reviews.**
+
+- Following a printed command: if the key file is missing, `restart` of Basalt creates a new key, and every key handed out earlier
+  becomes invalid (AC-45, already on `main`); `restart` of llama.cpp and vLLM refuses until T-0020. AC-35 and AC-37 name `risu restart`
+  here. Proposed to the master: `status` and `verify` say this before the command, for Basalt until T-0020 makes it true for all. With an
+  unusable key file and saved files that are not intact, the CLI already asks for the key file first; Basalt reports what that needs.
+- Two corrections together: the process that holds a port is looked up again for the engine after both ports were looked at; two model
+  files that are one file on disk count as the same model; the configuration files in `run/` are not taken for process records.
+- v0.1.0 without a record of size, time or place: the files count as intact, as in T-0010.
+- Full disk: `status` and `verify` write nothing. A start that cannot write its configuration file ends with a sentence before it stops a
+  service.
+
+**Known limit, added.** A service of v0.1.0 whose process record is gone counts as another program, for every Inference Engine.
+
+**Added to rows of the test plan table.** 5: `verify` as well while the model list gets 503. 6: a reply later than the limit for other
+answers still passes; the request asks for no reasoning. 8: the valid key with one more character is let through; it is not sent without
+an engine. 9: a key equal to a fixed word hides only values from outside. 10: the unusable key file together with a changed model file
+names neither `risu stop` nor `risu switch`. 14: a model path that holds the key. The existing test of a full disk covers the new output.
+
+**Four parts,** each with its tests first and a commit at its end: one configuration file per start and the limit for an answer (rows 4
+and 15); `status` with the process, model and key checks, the stand-in, the CLI and `README.md` (rows 1 to 5, 7 and 11 to 14); the other
+cases of the key check (rows 5 and 8 to 10); `verify`, the reply check and the end of `deploy`, `switch` and `restart` (row 6 and the
+`verify` part of the other rows).
