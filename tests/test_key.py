@@ -5,8 +5,12 @@ import shlex
 
 import pytest
 
-from probes import engine_status, events, gateway_status, in_host, pids_named, set_behaviour, shows_no_key
-from risu_cli import command_words, risu, ssh_options
+from exec_record import snapshot
+from probes import (
+    engine_status, events, gateway_status, in_host, pids_named, replace_gateway, service_pids, set_behaviour,
+    shows_no_key, workspace_state,
+)
+from risu_cli import command_text, command_words, risu, ssh_options
 
 _DEPLOYMENTS = {
     "llama.cpp": ("/workspace/student-llm/config.json", "/workspace/student-llm/secrets/api-key.txt"),
@@ -261,7 +265,7 @@ _REFUSED_BY_SERVICES = {
             ("--repo", "risu-test/llama", "--file", "model.gguf"), id="llama.cpp",
         ),
         pytest.param(
-            "basalt", "basalt", ["risu.env", "basalt_config.json"],
+            "basalt", "basalt", ["risu.env"],
             ("--repo", "risu-test/basalt", "--file", "model.basalt"), id="basalt",
         ),
     ],
@@ -273,6 +277,10 @@ def test_an_unusable_key_file_leaves_everything_as_it_was(new_host, client_key, 
     key_file = f"{app}/secrets/api-key.txt"
     key = _deploy(machine, client_key, engine)
     kept = [f"{app}/{name}" for name in (*saved, "caddy/Caddyfile", "secrets/engine-api-key.txt")]
+    if engine == "basalt":
+        # 引擎的設定檔每次啟動一個名稱：比對執行中引擎用的那一個。
+        (config,) = [a for p in snapshot(container) for a in p.args if a.startswith(f"{app}/run/engine-config/")]
+        kept.append(config)
 
     def chats() -> int:
         names = "llama-server" if engine == "llama.cpp" else engine
@@ -303,6 +311,31 @@ def test_an_unusable_key_file_leaves_everything_as_it_was(new_host, client_key, 
     for case, make in _REFUSED_BY_SERVICES.items():
         make(machine, key_file)
         refused(case, "verify")
+    if engine == "basalt":
+        # status 照常回報：Key 檔的原因只說一次，下一步是 restart。
+        _REFUSED_BY_SERVICES["兩行"](machine, key_file)
+
+        def status() -> str:
+            file_before = key_file_state()
+            code, out, err = risu("status", *host)
+            assert (code, err) == (0, ""), out + err
+            assert shows_no_key(out, key, _KEY), out
+            assert (key_file_state(), state()) == (file_before, before)
+            return out
+
+        out = status()
+        assert len([line for line in out.splitlines() if key_file in line]) == 1, out
+        (step,) = [line for line in out.splitlines() if line.startswith("重新啟動：")]
+        expected = ["risu", *command_words(machine, client_key, "restart", "--engine", engine)]
+        assert shlex.split(step.removeprefix("重新啟動：")) == expected, out
+        # 保存的模型檔時間改了：switch 會因為 Key 檔被拒絕，所以不給停止與重新載入。
+        model = "/models/local.basalt"
+        in_host(container, "touch", "-r", model, "/root/model.time")
+        in_host(container, "touch", "-d", "2001-02-03 04:05:06", model)
+        out = status()
+        assert f"先恢復 API Key 檔：{key_file}" in out.splitlines(), out
+        assert "risu stop" not in out and "risu switch" not in out, out
+        in_host(container, "touch", "-r", "/root/model.time", model)
     for case in ("兩行", "讀取失敗"):
         _REFUSED_BY_SERVICES[case](machine, key_file)
         refused(case, "restart")
@@ -324,6 +357,66 @@ def test_basalt_says_that_earlier_keys_are_invalid_when_it_creates_a_new_one(new
     key_file = "/workspace/basalt-llm/secrets/api-key.txt"
     _put(machine, key_file, "true")
 
+    # status 說明 restart 會建立新的 Key，什麼都不改。
+    def command(name: str) -> str:
+        return command_text(["risu", *command_words(machine, client_key, name, "--engine", "basalt")])
+
+    unchanged = workspace_state(container), service_pids(container)
+    code, out, err = risu("status", *host)
+    assert (code, err) == (0, ""), out + err
+    assert (workspace_state(container), service_pids(container)) == unchanged
+    (engine,), (gateway,) = pids_named(container, "basalt"), pids_named(container, "caddy*")
+    assert out.splitlines() == [
+        "Key 檢查沒有通過：",
+        "API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"API Key 檔不存在或是空的：{key_file}",
+        "已保存的設定：引擎 basalt，名稱 class-llm，模型 /models/local.basalt，context 8192",
+        f"推論引擎：PID {engine}，port 18080",
+        f"Gateway：PID {gateway}，port 18081",
+        f"找得回原本的 API Key 檔時，先恢復它，再看一次：{command('status')}",
+        f"找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：{command('restart')}",
+    ]
+    assert shows_no_key(out, before)
+
+    # verify 同樣說出原因與這兩行，什麼都不改。
+    code, out, err = risu("verify", *host)
+    assert (code, err.splitlines()) == (1, ["[ERROR] 模型檢查、Key 檢查沒有通過。"]), out + err
+    assert out.splitlines() == [
+        "模型檢查沒有通過：API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"Key 檢查沒有通過：API Key 檔不存在或是空的：{key_file}",
+        f"找得回原本的 API Key 檔時，先恢復它，再看一次：{command('status')}",
+        f"找不回來時才重新啟動，會建立新的 Key，先前發出的 Key 全部失效：{command('restart')}",
+    ]
+    assert (workspace_state(container), service_pids(container)) == unchanged
+    assert shows_no_key(out, before)
+
+    # Gateway 又沒有檢查 Key 時，Key 檔不在也照樣查出來，下一步只有停止指令。下面的 restart 換回它自己的 Gateway。
+    respond = "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n"
+    gateway = replace_gateway(container, respond, family="basalt")
+    unchanged = workspace_state(container), service_pids(container)
+    opened = "Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。"
+    code, out, err = risu("status", *host)
+    assert (code, err) == (0, ""), out + err
+    assert out.splitlines() == [
+        "Key 檢查沒有通過：",
+        "API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"API Key 檔不存在或是空的：{key_file}",
+        opened,
+        "已保存的設定：引擎 basalt，名稱 class-llm，模型 /models/local.basalt，context 8192",
+        f"推論引擎：PID {engine}，port 18080",
+        f"Gateway：PID {gateway}，port 18081",
+        f"先停止服務：{command('stop')}",
+    ]
+    code, out, err = risu("verify", *host)
+    assert (code, err.splitlines()) == (1, ["[ERROR] 模型檢查、Key 檢查沒有通過。"]), out + err
+    assert out.splitlines() == [
+        "模型檢查沒有通過：API Key 檔不能用，所以沒有問推論引擎載入的模型。",
+        f"Key 檢查沒有通過：API Key 檔不存在或是空的：{key_file}",
+        f"Key 檢查沒有通過：{opened}",
+        f"先停止服務：{command('stop')}",
+    ]
+    assert (workspace_state(container), service_pids(container)) == unchanged
+
     code, out, err = risu("restart", *host)
 
     assert code == 0, out + err
@@ -339,7 +432,7 @@ def test_basalt_says_that_earlier_keys_are_invalid_when_it_creates_a_new_one(new
 _PLAIN = "Class_room-2026-Key-A7"
 
 
-def test_basalt_shows_a_reply_and_the_engine_log_without_keys(new_host, client_key):
+def test_basalt_shows_no_key_from_a_reply_or_the_engine_log(new_host, client_key):
     machine = new_host()
     host = ssh_options(machine, client_key)
     before = _deploy(machine, client_key, "basalt")
@@ -347,16 +440,16 @@ def test_basalt_shows_a_reply_and_the_engine_log_without_keys(new_host, client_k
     code, out, err = risu("restart", *host)
     assert code == 0, out + err
     head = f"reason=broken\nsecond-line present={_PLAIN} earlier={before} "
-    # 最後一把 Key 跨在回覆第 300 個字元上，訊息只取回覆的前 300 個字元。
-    set_behaviour(machine.container, "reply-text", head + "x" * (285 - len(head)) + _PLAIN + " end")
+    set_behaviour(machine.container, "reply-text", head + "end")
 
     code, out, err = risu("verify", *host)
 
     assert code == 1, out + err
     assert shows_no_key(out + err, _PLAIN, before), out + err
-    (line,) = [line for line in err.splitlines() if "驗證失敗：回應不含 choices" in line]
-    for shown in ("reason=broken second-line", "present=[REDACTED]", "earlier=[REDACTED]"):
-        assert shown in line, (shown, line)
+    # 看不懂的回覆不引用，它的任何部分都不顯示。
+    assert "回覆檢查沒有通過：看不懂模型的回覆。" in out.splitlines(), out + err
+    for part in ("reason=broken", "second-line", "present=", "earlier="):
+        assert part not in out + err, (part, out + err)
 
     # 引擎載入中結束：記錄檔裡的原因照常顯示。
     set_behaviour(machine.container, "log-text", f"模型載入失敗：記憶體不足\n目前 {_PLAIN}\n先前 {before}")

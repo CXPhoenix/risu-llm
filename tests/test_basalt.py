@@ -4,7 +4,6 @@
 只能在實機上驗證。
 """
 
-import re
 import socket
 import subprocess
 import time
@@ -73,8 +72,8 @@ def test_a_local_model_is_verified_and_reached_through_a_tunnel_until_ctrl_c(new
     code, out, err = risu("verify", *host)
     assert foreign_received(machine.container, 18099) == [], out + err
     assert code == 1, out + err
-    # 收到的是沒有內容的轉址回應。
-    assert "[ERROR] 驗證失敗：回應不含 choices：" in err.splitlines(), out + err
+    assert "回覆檢查沒有通過：對話請求得到 HTTP 302。" in out.splitlines(), out + err
+    assert "[ERROR] 回覆檢查沒有通過。請看 /workspace/basalt-llm/logs/basalt.log" in err.splitlines(), out + err
     clear_behaviour(machine.container, "chat-redirect")
     end_foreign(machine.container, foreign)
 
@@ -174,7 +173,7 @@ def test_stop_waits_until_an_engine_that_is_still_ending_has_ended(new_host, cli
 
     code, out, err = risu("status", *host)
     assert code == 0, out + err
-    assert f"basalt: running PID {engine}" in out.splitlines(), out + err
+    assert f"推論引擎：PID {engine}，port 18080" in out.splitlines(), out + err
 
     code, out, err = risu("stop", *host)
     ended = clock(machine.container)
@@ -543,7 +542,7 @@ while True:
         # 時限短：讀紀錄的指令停住時很快就失敗。
         code, out, err = start_risu("status", *host).wait(40)
         assert code == 0, (record, out + err)
-        assert re.search(r"^basalt: stopped\b", out + err, re.MULTILINE), (record, out + err)
+        assert "已停止：推論引擎與 Gateway 都沒有在執行。" in out.splitlines(), (record, out + err)
 
         code, out, err = start_risu("stop", *host).wait(40)
         assert code == 0, (record, out + err)
@@ -556,7 +555,7 @@ while True:
         in_host(name, "sh", "-c", write, "sh", path, input=content.encode())
     code, out, err = risu("verify", *host)
     assert code == 1, out + err
-    assert "basalt 沒有在執行" in err, out + err
+    assert "程序檢查沒有通過：推論引擎沒有在執行。" in out.splitlines(), out + err
     code, out, err = risu("restart", *host)
     assert code == 0, out + err
     assert_untouched("restart")
