@@ -181,3 +181,24 @@ The master checked two points that the reviewers could not:
 - The old address is nowhere left in `src/`, README.md or `tests/`, except in the frozen files of v0.1.0.
 
 Still open: the user's answer about the approval, the run on a real Ubuntu 22.04 and the final gate.
+
+### 2026-12-27: the user's answers, and v0.1.1 prepared
+
+**The user's answer** of 2026-12-27, given in the master session and passed on by the master: 「已同步，除了還是要做 v0.1.1 並且提供下載，但要特別註明為 early release ；其他都照建議」.
+It means:
+
+- The authorization of the second batch also covers this ticket: after the run on a real host and the final gate, it may be merged into the local `main`.
+- The pinned versions stay as they are here. Newer ones are T-0030, before v0.2.0.
+- v0.1.1 is made and offered for download, clearly marked as an early release. The user confirms the final content before anything is published.
+
+**v0.1.1 is prepared locally** on the branch `release/v0.1.1`, HEAD 7fe37d38afbd6f443d797ae8dd12a2e4c553d607. Nothing is pushed, tagged or uploaded.
+
+- 4abbbb2, on top of 6f55788, holds the packaging of the published 0.1.0. The wheel built from it equals the one on PyPI byte for byte, which confirms
+  6f55788 as the source of v0.1.0.
+- 7fe37d3 holds the change of the two scripts (the same lines as here), the tests, the version, and the early release marks in README, summary and
+  classifier. Compared with 0.1.0, the wheel differs only in the two scripts and its metadata.
+- SHA-256 of the wheel: `7285867427f80bf65d615f819877d7c18112a8a304be896711a8cd9d657f4000`; of the sdist:
+  `e42b99d9557cb2b1cf93099855cda0ebad3aacad2e5d10335a38121d072b0f88`. A second build gave the same values. Installed in a separate folder, both commands say 0.1.1.
+- The master has read the difference, README, release note and publishing steps, with nothing to change.
+
+Still open: the run on a real Ubuntu 22.04 for both versions, the tests of `release/v0.1.1`, and the final gate.
