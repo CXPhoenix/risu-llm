@@ -550,6 +550,14 @@ def ask(port, route, key=None, payload=None, engine_may_be_absent=False, timeout
         return None
 
 
+class OpenGateway(RuntimeError):
+    """沒有帶 Key 的請求沒有被 Gateway 拒絕；status 是它得到的 HTTP status。"""
+
+    def __init__(self, status):
+        super().__init__(f'Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP {status}，不是 401。')
+        self.status = status
+
+
 def wait_for(kind, port, route, wanted):
     started = time.monotonic()
     timeout_seconds = limits.limit('RISU_LOAD_LIMIT_SECONDS') if is_engine(kind) else 20
@@ -579,6 +587,9 @@ def wait_for(kind, port, route, wanted):
             last_error = None
             if last_status == wanted:
                 return
+            if not is_engine(kind):  # Gateway 沒帶 Key 只該回 401：不用等到時限
+                save_failure('unexpected_status')
+                raise OpenGateway(last_status)
         except (URLError, TimeoutError, ConnectionError) as exc:
             last_status = None
             last_error = type(exc).__name__
@@ -594,9 +605,7 @@ def wait_for(kind, port, route, wanted):
     if is_engine(kind):
         hint = f'請由 {kind} 日誌確認模型載入、context 與記憶體狀態。'
     else:
-        hint = '請由代理日誌確認監聽介面、Port、站台 Host 比對與路由；此錯誤不是模型記憶體不足的判定。'
-        if kind == 'caddy' and last_status == 200 and wanted == 401:
-            hint += 'Caddy 的站台位址請省略 Host，另以 bind 指定監聽介面。'
+        hint = '請由代理日誌確認監聽介面與 Port；此錯誤不是模型記憶體不足的判定。'
     raise RuntimeError(f'{kind} 就緒檢查逾時（{timeout_seconds}s）：GET {url} 預期 HTTP {wanted}，最後 {observed}。'
                        f'{hint} 日誌：{log_path}；檢查記錄：{report_path}。')
 
@@ -1143,12 +1152,34 @@ def start_and_check(conf, key, label, reply_may_fail=False):
         else:
             require('回覆檢查', 'reply', reply)
             say('Chat Completion 最終文字回覆驗證通過。')
-    start_gateway(conf)
+    try:
+        start_gateway(conf)
+    except OpenGateway as opened:
+        require('Key 檢查', 'key', [('open', 'models', 'none', opened.status)])
     with services_kept(conf, label):
         found = service_states(conf)
         require('程序檢查', 'process', check_process(conf, found))
         require('Key 檢查', 'key', check_key(conf, key, found))
     return reply
+
+
+def close_open_gateway(conf):
+    """restart 變更之前：Gateway 不檢查 Key 時說出原因、停止全部服務，以 3 結束。其他檢查結果留到啟動之後。"""
+    try:
+        keys = check_key(conf, None)
+    except (ConnectionError, ForeignListener):
+        return  # 查到一半不再由這個部署監聽：沒有看到不檢查 Key 的 Gateway
+    if not (opened := [problem for problem in keys if problem[0] == 'open']):
+        return
+    report('key', opened)
+    try:
+        stop_services()
+        say('已停止全部服務，設定與 API Key 保留。')
+    except Exception:
+        say('服務沒有全部停止，可能仍在執行。設定與 API Key 保留。')
+    with contextlib.suppress(Exception):
+        report_services(conf)
+    sys.exit(3)
 
 
 def download(conf, recheck=False):
@@ -1560,14 +1591,19 @@ def install_caddy(conf):
         member = bundle.getmember('caddy')
         if not member.isfile() or member.size > 268435456:
             raise RuntimeError('Caddy 官方 archive 結構異常。')
-        with bundle.extractfile(member) as source, temporary.open('wb') as output:
-            shutil.copyfileobj(source, output)
-    temporary.chmod(0o700)
-    result = subprocess.run([str(temporary), 'version'], capture_output=True, text=True, timeout=20, env=clean_env())
-    if result.returncode or not result.stdout.startswith('v' + version + ' '):
-        temporary.unlink(missing_ok=True)
-        raise RuntimeError('Caddy binary 版本檢查失敗。')
-    temporary.replace(binary)
+        try:
+            with bundle.extractfile(member) as source, temporary.open('wb') as output:
+                shutil.copyfileobj(source, output)
+            temporary.chmod(0o700)
+            result = subprocess.run([str(temporary), 'version'], capture_output=True, text=True, timeout=20,
+                                    env=clean_env())
+            if result.returncode or not result.stdout.startswith('v' + version + ' '):
+                raise RuntimeError('Caddy binary 版本檢查失敗。')
+            temporary.replace(binary)
+        finally:
+            # 解到一半的檔案不可占著剩下的空間；改名成功後已經沒有它。刪不掉時保留原本的錯誤。
+            with contextlib.suppress(OSError):
+                temporary.unlink()
     conf.update(caddy_version=version, caddy_archive_sha256=digest)
     write_json(APP / 'logs/caddy-install.json', {'version': version, 'architecture': architecture,
                'archive_sha256': digest, 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -1756,8 +1792,6 @@ def restore_state(old, rows, was_llama, was_gateway, snapshots, engine=True):
             path.unlink(missing_ok=True)
         else:
             write_private(path, content)
-    if not old:
-        return
     old = runtime_config(old)
     activate_runtime(old)
     if was_llama:
@@ -1958,6 +1992,9 @@ def main(action, value=None):
         return
     if action != 'deploy' and not old:
         raise RuntimeError('請先完成首次部署。')
+    if action == 'open-gateway':
+        close_open_gateway(old)
+        return
     if action == 'verify':
         report_saved(old)
         try:
@@ -2159,7 +2196,7 @@ def verify_stream(conf, key):
 if __name__ == '__main__':
     atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-restart', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-restart', 'open-gateway', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:

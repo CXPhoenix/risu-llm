@@ -328,3 +328,45 @@ stopped and nothing is started again; if only the reply check fails, the service
   (16 passed), `test_key.py`, `test_one_operation.py`, `test_v010.py`, `test_shortened_limits.py` and `test_different_settings.py`
   (30 passed, 1 failed). After the change to `test_different_settings.py` that file passes (2 passed); nothing else was changed after the
   earlier runs.
+
+### 2026-12-27 — part 3 written
+
+Rows 4 and 11, and the cleanup of a partly unpacked Caddy. `restart` looks for an open Gateway of its own Deployment before any other
+change, stops all services if it finds one, and records the operation with the state read before the stop. A Gateway that has just been
+started and does not refuse a request without a key fails at once, in every command that starts one.
+
+- Seen red first because the behaviour was missing: the open Gateway named as the reason after the start and before the change; the sentence
+  for services that could not all be stopped. The time limit of 20 seconds and the old engine that ends only at the second attempt passed at
+  once; each was seen red with the guarded point broken on purpose, and the file was restored to the same SHA-256. So was the record of the
+  operation in both cases of row 11.
+- The removal of the partly unpacked file has no permanent test. It was checked with a temporary one: a failed
+  rename, a version check that does not end within 20 seconds, a name that is a link (only the link is deleted), and an archive without a usable
+  `caddy` while a file of that name is left from before (it stays).
+- A fresh read-only reviewer read this part before the tests ran: nothing high or medium, 5 low. Decided by the master under the user's
+  advance acceptance of 2026-12-24. Corrected: a Gateway that does not answer does not stop `restart` (new case); the test now proves that an
+  open Gateway fails before the 20 seconds are over; the hint after those 20 seconds names only the address and port, because a wrong host or
+  route now gives another reason; a repeated expression and the name of the second test. Not changed: the action `open-gateway` ends with 3
+  when it finds one, which the script does not tell apart from other failures yet; T-0016 uses the same number.
+- `restore_state` lost a branch for a Deployment without settings that no caller reaches any more.
+- Unchanged: a refused command can leave the new Gateway configuration next to the one in use, as before this ticket. The next `deploy`, `switch`
+  or `restart` overwrites it; no service reads it.
+
+**Notes the master asked for**
+
+- `require_free` waits up to 300 seconds instead of 60. It looks at the port up to 21 times with half a second in between. On a host where
+  each look is slow, 60 seconds ended the call first, and the message then named neither the port nor the program that holds it.
+- During the start the reply is asked for at the port of the engine; through the Gateway there is only the key check. It finds a Gateway that
+  does not reach the engine or passes the wrong key on (the model list with the valid key is not 200), one that does not refuse a missing or a
+  fixed wrong key for the model list and the chat route, or the valid key with one more character for the model list, and one that opens `/`,
+  `/health`, `/slots`, `/props` or `/metrics`. The look before `restart` sends only the four requests with a missing or fixed wrong key. It does not find an error that concerns only a
+  chat request with a valid key: its forwarding, size limit, time limit or streaming. `risu verify` sends that request through the Gateway.
+- If a first `deploy` cannot tell whether services are left, it announces that it stops leftover services first
+  and that there is no service until the deployment is complete. If that fails, the lines after it apply: which process could not be read, that
+  services may still be running, and `risu status`. The first line says what the command sets out to do, not what it has found; this also holds
+  if a service cannot be stopped. It is reached only if the answer changes between two looks, because `deploy` refuses earlier when it cannot
+  tell.
+- `RISU_EARLIER` cannot be set by an option: the CLI passes a fixed set of names, and the script sets the variable anew for every `restart`,
+  whatever the environment of the Remote Host holds. Only `restart` reads it.
+- When the saved executable is there but cannot run, a `deploy` with equal settings keeps the message of T-0010; the master evaluates in
+  T-0016 whether it should match `restart`.
+- Linux (WSL), one content for all: 15 affected test files, 151 passed, no failure. The clock of the test machine was checked before each group.

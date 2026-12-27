@@ -99,7 +99,11 @@ fi
 # 把這次操作寫進紀錄，連同之前的服務狀態。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart || "$ACTION" == stop ]]; then
   earlier="$(earlier_state classic "$APP/config.json" 2>/dev/null)" || earlier=unknown
+  # restart 在任何變更之前先停掉不檢查 Key 的 Gateway；結果如何都寫紀錄，用停止之前讀到的狀態。
+  rc=0
+  [[ "$ACTION" != restart ]] || manager open-gateway || rc=$?
   risu_record "$earlier"
+  (( rc == 0 )) || exit 1
 fi
 # restart 只在有服務執行時說會中斷請求：由程序判斷的 earlier 交給 manager.py，指令列不變。
 [[ "$ACTION" != restart ]] || export RISU_EARLIER=$earlier

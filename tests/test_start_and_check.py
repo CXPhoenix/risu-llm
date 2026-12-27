@@ -1,4 +1,4 @@
-"""啟動服務的順序與首次 deploy：引擎的檢查通過才開 Gateway，沒有通過就停止全部。"""
+"""首次 deploy 與 restart：引擎的檢查通過才開 Gateway；restart 先確認保存的部署；失敗就停止全部，什麼都不再啟動。"""
 
 import json
 import subprocess
@@ -7,8 +7,9 @@ from contextlib import contextmanager
 
 from deploy_host import HUB_ENDPOINT
 from probes import (
-    ENGINE_PORT, GATEWAY_PORT, clear_behaviour, clock, events, in_host, install, listening_ports, loaded_model, pids_named,
-    send_signal, set_behaviour, shows_no_key, wait_for_download, wait_until_gone,
+    ENGINE_PORT, GATEWAY_PORT, clear_behaviour, clock, events, gateway_status, in_host, install, listening_ports,
+    loaded_model, pids_named, replace_gateway, send_signal, set_behaviour, shows_no_key, wait_for_download,
+    wait_until_gone,
 )
 from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 from stand_ins import models
@@ -31,6 +32,22 @@ _DEPLOY_AGAIN = "排除原因後，再執行一次同樣的 risu deploy。"
 _RELOAD = "要重新啟動推論引擎，而它需要的檔案和載入時不同，或不在。"
 _UNTOUCHED = "這次的 restart 沒有執行，主機上沒有任何變更。"
 _RESTART_STOPPED = "重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。"
+_OPEN_GATEWAY = "Key 檢查沒有通過：Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP 200，不是 401。"
+_OPEN_CADDYFILE = "{\n\tadmin off\n}\nhttp://:18081 {\n\trespond 200\n}\n"  # 不檢查 Key，任何請求都回 200。
+_OPEN_STOPPED = "已停止全部服務，設定與 API Key 保留。"
+_OPEN_LEFT = "服務沒有全部停止，可能仍在執行。設定與 API Key 保留。"
+# 放在 /usr/local/bin/bash：停止服務的呼叫（bash -p -c <程式> risu <類>…）每次取走 /root/unkillable 的一行，
+# 那一次對那個 PID 的 SIGKILL 沒有作用。其他呼叫原樣交給 /usr/bin/bash。
+_UNKILLABLE_BASH = r'''#!/usr/bin/bash
+rounds=/root/unkillable
+if [[ "${1-} ${2-}" == "-p -c" && "${3-}" == *'end_services classic "$@"'* && -s $rounds ]]; then
+  read -r pid < $rounds
+  sed -i 1d $rounds
+  ignore="kill() { [[ \"\$1 \${2-}\" == \"-KILL $pid\" ]] || builtin kill \"\$@\"; }"
+  set -- -p -c "$ignore"$'\n'"$3" "${@:4}"
+fi
+exec /usr/bin/bash "$@"
+'''
 
 
 def _wait_for_event(container: str, stand_in: str, event: str, since: float, run) -> float:
@@ -46,6 +63,11 @@ def _wait_for_event(container: str, stand_in: str, event: str, since: float, run
         assert run.process.poll() is None, run.output()
         time.sleep(0.2)
     raise AssertionError(run.output())
+
+
+def _started(container: str, since: float) -> list[dict]:
+    """since 之後啟動過的引擎。"""
+    return [e for e in events(container, "llama-server") if e["event"] == "started" and e["time"] > since]
 
 
 def _assert_no_services(container: str) -> None:
@@ -102,6 +124,27 @@ def _wrapped_caddy(container: str, wrapper: str):
     finally:
         restore = 'cp /root/caddy.tar.gz "$1" && cat /root/environment.kept > /etc/environment'
         in_host(container, "sh", "-c", restore, "sh", _CADDY_ARCHIVE)
+
+
+def _caddy_serving(port: int) -> str:
+    """給 _wrapped_caddy 的 wrapper：Gateway 改在 port 上監聽，不檢查 Key，任何請求都回 200。"""
+    return f"""[ "$1" != run ] || {{
+    printf '{{\\n\\tadmin off\\n}}\\nhttp://:{port} {{\\n\\trespond 200\\n}}\\n' > /root/open.Caddyfile
+    set -- run --config /root/open.Caddyfile --adapter caddyfile
+}}"""
+
+
+@contextmanager
+def _outlives_one_stop(container: str, pid: int):
+    """pid 暫停著，下一次停止服務結束不了它，再下一次可以。離開時移除包裝，讓它結束。"""
+    wrap = 'cat > /usr/local/bin/bash && chmod 755 /usr/local/bin/bash && echo "$1" > /root/unkillable'
+    send_signal(container, pid, "STOP")
+    in_host(container, "sh", "-c", wrap, "sh", str(pid), input=_UNKILLABLE_BASH.encode())
+    try:
+        yield
+    finally:
+        in_host(container, "rm", "/usr/local/bin/bash")
+        send_signal(container, pid, "CONT")
 
 
 def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_host, client_key):
@@ -221,7 +264,33 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     assert f"[ERROR] 強制結束後 10 秒仍在執行：llama-server（PID {engine}）。" in err.splitlines(), err
     assert "看現在的狀態：risu status" in err.splitlines(), err
     assert [e for e in events(name, "hub") if e["time"] > since] == [], err
-    assert [e for e in events(name, "llama-server") if e["event"] == "started" and e["time"] > since] == [], err
+    assert _started(name, since) == [], err
+    send_signal(name, engine, "CONT")  # 等著的 SIGTERM 讓它結束。
+    wait_until_gone(name, engine)
+
+    # 新啟動的 Gateway 不檢查 Key：立刻說出是哪個請求得到什麼，不等到 20 秒；停止全部。
+    startup_check = f"{_APP}/logs/startup-check.json"
+    in_host(name, "rm", "-f", startup_check)  # 之後讀到的一定是這一次寫的。
+    with _wrapped_caddy(name, _caddy_serving(GATEWAY_PORT)):
+        code, out, err = risu(*downloaded)
+    lines = err.splitlines()
+    assert code == 1, out + err
+    assert _OPEN_GATEWAY in lines and _DEPLOY_AGAIN in lines, out + err
+    report = json.loads(in_host(name, "cat", startup_check))
+    assert (report["kind"], report["outcome"]) == ("caddy", "unexpected_status"), report
+    assert report["elapsed_seconds"] < 20, report
+    _assert_all_stopped(name)
+    assert shows_no_key(out + err, key), out + err
+
+    # Gateway 一直不監聽：從它啟動起等約 20 秒就放棄，停止全部。
+    started = '[ "$1" != run ] || python3 -c "import time; print(time.monotonic())" > /root/gateway-started'
+    with _wrapped_caddy(name, f"{_caddy_serving(18099)}\n{started}"):
+        code, out, err = risu(*downloaded)
+    elapsed = clock(name) - float(in_host(name, "cat", "/root/gateway-started"))
+    assert code == 1, out + err
+    assert 20 - 2 <= elapsed <= 20 + 15, (elapsed, err)
+    assert "caddy 就緒檢查逾時（20s）" in err, out + err
+    _assert_all_stopped(name)
 
 
 def _older_model(container: str, key: str) -> str:
@@ -231,7 +300,7 @@ def _older_model(container: str, key: str) -> str:
     return path
 
 
-def test_restart_checks_the_saved_deployment_before_it_stops_anything(new_host, client_key, v010_deployment):
+def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, client_key, v010_deployment):
     machine = new_host(environment=_LIMITS)
     name, host = machine.container, ssh_options(machine, client_key)
     v010_deployment(machine, "llama.cpp")
@@ -262,7 +331,7 @@ def test_restart_checks_the_saved_deployment_before_it_stops_anything(new_host, 
     assert "[ERROR] 模型檢查沒有通過。" in lines and _RESTART_STOPPED in lines, out + err
     assert lines[-1] == f"重新啟動：{command('restart')}", out + err
     _assert_no_services(name)
-    started = [e for e in events(name, "llama-server") if e["event"] == "started" and e["time"] > since]
+    started = _started(name, since)
     assert len(started) == 1, started
     assert saved_files() == kept
     assert shows_no_key(out + err, key), out + err
@@ -324,10 +393,14 @@ def test_restart_checks_the_saved_deployment_before_it_stops_anything(new_host, 
     _assert_no_services(name)
     assert in_host(name, "cat", f"{_APP}/logs/caddy.log") == gateway_log
 
-    def last_change() -> tuple[str, str]:
-        """主機上最後一次操作的紀錄：操作與結果。"""
+    def change_record() -> dict[str, str]:
+        """主機上最後一次操作的紀錄。"""
         lines = in_host(name, "cat", "/workspace/risu/classic-change").decode().splitlines()
-        record = dict(line.split("=", 1) for line in lines)
+        return dict(line.split("=", 1) for line in lines)
+
+    def last_change() -> tuple[str, str]:
+        """最後一次操作與結果。"""
+        record = change_record()
         return record["operation"], record.get("outcome")
 
     def services() -> list[list[int]]:
@@ -392,7 +465,7 @@ def test_restart_checks_the_saved_deployment_before_it_stops_anything(new_host, 
     assert code == 1, out + err
     assert err.splitlines() == [_RELOAD, gone, prepare, reload, _UNTOUCHED], out + err
     assert services() == [[], []]
-    assert [e for e in events(name, "llama-server") if e["event"] == "started" and e["time"] > since] == []
+    assert _started(name, since) == []
     in_host(name, "sh", "-c", 'mv "$1" "$2" && rm "$3"', "sh", away, server, other)
     code, out, err = risu("restart", *host)
     assert code == 0, out + err
@@ -406,3 +479,70 @@ def test_restart_checks_the_saved_deployment_before_it_stops_anything(new_host, 
     invalid = "[ERROR] Gateway 設定驗證失敗，這一步沒有停止或啟動服務，詳見私有 logs/gateway-config-test.log。"
     assert invalid in err.splitlines(), out + err
     assert services() == running
+
+    # Gateway 沒有回應（暫停著）：不算不檢查 Key，restart 照常換成新的服務。
+    ((engine,), (gateway,)) = running
+    send_signal(name, gateway, "STOP")
+    try:
+        code, out, err = risu("restart", *host)
+    finally:
+        send_signal(name, gateway, "CONT")
+    assert code == 0, out + err
+    ((new_engine,), (new_gateway,)) = services()
+    assert new_engine != engine and new_gateway != gateway, (running, services())
+    assert {ENGINE_PORT, GATEWAY_PORT} <= listening_ports(name)
+    assert gateway_status(name, "/v1/models", key) == "200"
+
+    # 變更之前就看到不檢查 Key 的 Gateway：原因是它（不是不能用的 Key 檔），停止全部，什麼都不啟動。
+    replace_gateway(name, _OPEN_CADDYFILE)
+    key_bytes = in_host(name, "cat", _KEY)
+    in_host(name, "sh", "-c", 'printf "two\\nlines\\n" > "$1"', "sh", _KEY)
+    since = clock(name)
+    code, out, err = risu("restart", *host)
+    lines = err.splitlines()
+    assert code == 1, out + err
+    assert _OPEN_GATEWAY in lines and _OPEN_STOPPED in lines, out + err
+    assert "API Key 檔" not in out + err, out + err
+    assert lines[-1] == f"重新啟動：{command('restart')}", out + err
+    _assert_no_services(name)
+    assert _started(name, since) == []
+    record = change_record()
+    assert (record["operation"], record["outcome"], record["earlier"]) == ("restart", "failed", "running")
+    assert shows_no_key(out + err, key), out + err
+    in_host(name, "sh", "-c", 'cat > "$1"', "sh", _KEY, input=key_bytes)
+
+    # 同樣的 Gateway，而引擎停不掉：指名它，紀錄照樣寫下失敗與停止前的狀態，什麼都不啟動。
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    replace_gateway(name, _OPEN_CADDYFILE)
+    (engine,) = pids_named(name, "llama-server")
+    since = clock(name)
+    with _outlives_one_stop(name, engine):
+        code, out, err = risu("restart", *host)
+        left = services()
+    lines = err.splitlines()
+    assert code == 1, out + err
+    assert f"[ERROR] 強制結束後 10 秒仍在執行：llama-server（PID {engine}）。" in lines, out + err
+    assert _OPEN_GATEWAY in lines and _OPEN_LEFT in lines, out + err
+    assert left == [[engine], []], (left, err)
+    assert lines[-1] == f"看原因與下一步：{command('status')}", out + err
+    assert _started(name, since) == []
+    record = change_record()
+    assert (record["operation"], record["outcome"], record["earlier"]) == ("restart", "failed", "running")
+    assert shows_no_key(out + err, key), out + err
+    wait_until_gone(name, engine)
+
+    # 舊引擎第二次才停得掉：全部停了，這次仍算失敗，什麼都不啟動。
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    (engine,) = pids_named(name, "llama-server")
+    since = clock(name)
+    with _outlives_one_stop(name, engine):
+        code, out, err = risu("restart", *host)
+        _assert_no_services(name)
+    lines = err.splitlines()
+    assert code == 1, out + err
+    assert f"[ERROR] 強制結束後 10 秒仍在執行：llama-server（PID {engine}）。" in lines, out + err
+    assert _RESTART_STOPPED in lines, out + err
+    assert _started(name, since) == []
+    assert lines[-1] == f"重新啟動：{command('restart')}", out + err
