@@ -400,7 +400,8 @@ It never replaces or votes on the stage 3 adversarial review, where
   notes also say "no second review" (step 4).
 - Codex: the command in step 4 with effort `"ultra"`.
 - agy, run from the repository root (its workspace is the current directory):
-  `agy -p "Use only your file-reading tool. Read <prompt file, repository path> and do what it says." --mode plan --sandbox --output-format text --print-timeout 10m < /dev/null > "<output file>"`.
+  `agy --model gemini-4-neon-high -p "Use only your file-reading tool. Read <prompt file, repository path> and do what it says." --mode plan --sandbox --output-format text --print-timeout 10m < /dev/null > "<output file>"`.
+  The user fixed the model on 2026-12-27, so that a changed default of agy does not change the committee.
   Give the path, never the prompt text itself: inside double quotes Bash would run any backticks in
   it. Do not add `--disable-slash-commands`; agy then warns that plan mode has no effect. Headless
   agy cannot run shell commands. It exits 0 even when it produced nothing. Plan mode refusing a write
