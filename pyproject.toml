@@ -1,12 +1,13 @@
 [project]
 name = "risu-llm"
-version = "0.1.0"
-description = "透過網路（預設 SSH）在遠端機器上開啟與設定 inference service 的 Python 工具，提供 CLI、TUI 與 GUI。"
+version = "0.1.1"
+description = "Early release（早期版本）：透過網路（預設 SSH）在遠端機器上開啟與設定 inference service 的 Python CLI 工具。"
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "CXPhoenix" }]
+classifiers = ["Development Status :: 3 - Alpha"]
 dependencies = ["asyncssh[bcrypt]>=2.25.0"]
 
 [project.scripts]

@@ -30,12 +30,13 @@ BASALT_VERSION=0.10.0
 BASALT_SHA256_AMD64=9770620da927d1cb6e6d3e0a5235f04f3cd12d49457ae837060ded0833251392
 # Ubuntu 22.04 這類 glibc 低於 2.38 的主機：官方預先編譯版無法直接執行。做法是把 Ubuntu 24.04 的
 # glibc 與 libstdc++ 解到私有目錄，再用 patchelf 讓 Basalt 的執行檔改用它們；不動系統的函式庫。
-SYSROOT_URL=https://archive.ubuntu.com/ubuntu/pool/main/g
-LIBC_DEB=glibc/libc6_2.39-0ubuntu8.13_amd64.deb
+# archive.ubuntu.com 會移除被取代的版本；Launchpad 仍提供這三個釘住的檔案。
+SYSROOT_URL=https://launchpad.net/ubuntu/+archive/primary/+files
+LIBC_DEB=libc6_2.39-0ubuntu8.13_amd64.deb
 LIBC_SHA256=e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f
-LIBGCC_DEB=gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb
+LIBGCC_DEB=libgcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb
 LIBGCC_SHA256=7f73898296df2842701361260233d9938c7d3b4a8bbdf358db315ad7f156f193
-LIBSTDCPP_DEB=gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.2_amd64.deb
+LIBSTDCPP_DEB=libstdc++6_14.2.0-4ubuntu2~24.04.2_amd64.deb
 LIBSTDCPP_SHA256=6bbdae98df0b6ecaa52f552a6c09669f9b36421fa7f1062b364b08eef4caf82d
 PATCHELF_WHEEL=b3/d8/b261671a4064a145ae8129c5585ac79d121d852055043d03b66ee0aa4653/patchelf-0.19.3.0-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.musllinux_1_1_x86_64.whl
 PATCHELF_SHA256=1668a30fcc414debbb1604cd0a361b2f28a33a0ff6e74a74bc71766ee746e21f
@@ -170,7 +171,8 @@ say "Basalt：$HOME_DIR"
 # fetch <網址> <sha256> <存放路徑>：已存在且雜湊相符就不重抓；雜湊不符一律拒絕。
 fetch() {
   if ! printf '%s  %s\n' "$2" "$3" | sha256sum -c --status 2>/dev/null; then
-    curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$3.part" "$1"
+    curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$3.part" "$1" \
+      || fail "下載失敗：${1##*/}"
     printf '%s  %s\n' "$2" "$3.part" | sha256sum -c --status || { rm -f "$3.part"; fail "SHA-256 不符：$1"; }
     mv -f "$3.part" "$3"
   fi
