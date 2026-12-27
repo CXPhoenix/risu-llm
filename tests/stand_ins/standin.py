@@ -10,6 +10,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +22,7 @@ BEHAVIOUR = "/opt/risu-test/behaviour"
 def behaviour(name):
     """測試放的行為檔內容；沒有這個檔是 None。"""
     try:
-        with open(f"{BEHAVIOUR}/{name}") as file:
+        with open(f"{BEHAVIOUR}/{name}", newline="") as file:  # log-text 的 CRLF 照原樣
             return file.read().strip()
     except FileNotFoundError:
         return None
@@ -80,13 +81,17 @@ def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True, 
             return True
 
         def loading(self):
-            """載入模型中：不看 Key，每個路徑都回 503。"""
+            """載入模型中，不看 Key：`503` 是每個路徑都回 503，`silent` 是接受連線但不回應。"""
+            while behaviour("loading") == "silent":
+                time.sleep(0.1)
             if behaviour("loading") != "503":
                 return False
             self.reply(503, {})
             return True
 
         def do_GET(self):
+            if self.path == "/health":  # 載入中的健康檢查也要記
+                record(engine, "health", authorization="Authorization" in self.headers)
             if self.loading():
                 return
             if self.path == "/v1/models" and self.redirected("models-redirect"):
@@ -107,8 +112,6 @@ def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True, 
                     return self.reply(int(status), {})
                 if (text := behaviour("props-text")) is not None:
                     return self.send(200, text.encode())
-            if self.path == "/health":
-                record(engine, "health", authorization="Authorization" in self.headers)
             if needs_key(self.path) and not self.authorized():
                 self.reply(401, {"error": "unauthorized"})
             elif self.path in pages:
@@ -156,6 +159,11 @@ def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True, 
 
     if behaviour("worker") is not None:
         subprocess.Popen(["/usr/bin/python3", "-c", _WORKER], env={})
+    # 寫到自己的輸出之後過一下子才以 1 結束：啟動它的一方先看到它在執行。
+    if (text := behaviour("log-text")) is not None:
+        print(text, file=sys.stderr, flush=True)
+        time.sleep(1)
+        sys.exit(1)
     # 永遠不開始監聽；SIGTERM 仍照預設結束程序。
     while behaviour("never-listen") is not None:
         signal.pause()

@@ -257,11 +257,7 @@ def test_the_token_reaches_only_the_download_step(
         return out + err
 
     with recording_execs(machine, client_key) as recording:
-        for token, message in (
-            (_BLANK_INSIDE, "Hugging Face token 含有空白或控制字元，請重新設定。"),
-            (_UNKNOWN, "Received token: [REDACTED]"),
-        ):
-            assert message in run("deploy", *source, env={"HF_TOKEN": token}, expected=1)
+        assert "Received token: [REDACTED]" in run("deploy", *source, env={"HF_TOKEN": _UNKNOWN}, expected=1)
         since = clock(name)
         set_behaviour(name, "download-delay", "5")
         deploy = start_risu("deploy", *host, *source, env=env)
@@ -281,6 +277,11 @@ def test_the_token_reaches_only_the_download_step(
         running = snapshot(name)
         run("stop")
         execs = recording.finish()
+
+    # Operator 沒有給 token、主機自己的中間有空白：主機端拒絕，也不顯示它。
+    _set_host_tokens(name, {"HF_TOKEN": _BLANK_INSIDE})
+    assert "Hugging Face token 含有空白或控制字元，請重新設定。" in run("switch", *source, expected=1)
+    _set_host_tokens(name, {})
 
     processes = execs + during + running
     tokens = [_TOKEN, _BLANK_INSIDE, _UNKNOWN]

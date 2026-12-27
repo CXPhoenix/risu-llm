@@ -96,13 +96,20 @@ if [[ "$ACTION" == deploy ]]; then
     risu_require_model classic
   fi
 fi
-if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
-  manager check-key
-fi
 # 把這次操作寫進紀錄，連同之前的服務狀態。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart || "$ACTION" == stop ]]; then
   earlier="$(earlier_state classic "$APP/config.json" 2>/dev/null)" || earlier=unknown
+  # restart 在任何變更之前：Gateway 不檢查 Key 時停止全部服務。結果如何都寫紀錄，用停止之前讀到的狀態。
+  rc=0
+  [[ "$ACTION" != restart ]] || manager open-gateway || rc=$?
   risu_record "$earlier"
+  (( rc == 0 )) || exit 1
+fi
+# restart 只在有服務執行時說會中斷請求：由程序判斷的 earlier 交給 manager.py，指令列不變。
+[[ "$ACTION" != restart ]] || export RISU_EARLIER=$earlier
+# 操作紀錄之後才檢查：因為 Key 檔或保存的檔案而停下的指令也留下紀錄。
+if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then
+  manager check-key
 fi
 # stop 不讀設定：先 Gateway 再引擎，都結束了才刪除程序紀錄與引擎讀的 Key 副本。
 if [[ "$ACTION" == stop ]]; then
@@ -112,9 +119,31 @@ if [[ "$ACTION" == stop ]]; then
   echo '本腳本管理的服務已停止；模型、設定與金鑰均保留。'
   exit 0
 fi
+# 首次 deploy：之前留下的服務在建立環境與下載之前停止；停不掉就不繼續。
+if [[ "$ACTION" == deploy ]] && ! risu_saved classic; then
+  # 停止之前先看下載要用的 token（不下載時 RISU 已經移除它）。規則和 manager.py 的 HUB_TOKEN 與 download() 相同，
+  # 改的時候兩邊一起改。token 只經 stdin 交給 Python。
+  [[ "${HF_TOKEN:-}" == *[![:space:]]* ]] || HF_TOKEN="${HUGGING_FACE_HUB_TOKEN:-}"
+  printf '%s' "$HF_TOKEN" | python3 -IB -c '
+import re, sys
+token = sys.stdin.buffer.read().decode("utf-8", "replace").replace("\r", "").replace("\n", "").strip()
+sys.exit(1 if re.search(r"[\s\x00-\x1f\x7f-\x9f]", token) else 0)' || { echo 'Hugging Face token 含有空白或控制字元，請重新設定。' >&2; exit 1; }
+  rc=0
+  risu_services classic || rc=$?
+  if (( rc != 1 )); then
+    echo '先停止之前留下的服務；部署完成之前沒有服務。' >&2
+    end_services classic gateway engine || { echo '看現在的狀態：risu status' >&2; exit 1; }
+  fi
+fi
 # 保存的模型或執行檔不能用而拒絕的 deploy 也留下紀錄；在建立資料夾與任何安裝之前。
 if [[ "$ACTION" == deploy ]] && risu_saved classic; then
   manager check-saved "$running"
+fi
+# restart 在停止任何服務之前，保存的模型與推論引擎程式要完好。
+if [[ "$ACTION" == restart ]]; then
+  running=running
+  [[ "$earlier" != stopped ]] || running=stopped
+  manager check-restart "$running"
 fi
 # 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart ]]; then

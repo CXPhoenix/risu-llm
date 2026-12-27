@@ -162,6 +162,8 @@ def model_settings(
             settings["MODEL_FILE"] = file
         if revision:
             settings["HF_REVISION"] = revision
+        if re.search(r"[\s\x00-\x1f\x7f-\x9f]", token):
+            raise ValueError("環境變數 HF_TOKEN 中間有空白或控制字元，請重新設定")
         if token:
             settings["HF_TOKEN"] = token
     if name:
@@ -320,7 +322,7 @@ class Difference:
 
 @dataclass(frozen=True)
 class Different:
-    """deploy 因為這次要求的和已保存的對不上而被拒絕；哪幾項不同由之前的 Difference 回報。
+    """deploy 或 restart 因為和已保存的部署對不上（要求不同，或保存的檔案不能用）而被拒絕；要求不同的項目由之前的 Difference 回報。
 
     model 是已保存的模型檔的狀態，executable 是已保存的推論引擎程式的狀態；
     running 表示服務正在執行，或無法判斷。options 是主機給的已保存模型，寫成 switch 的選項與值；

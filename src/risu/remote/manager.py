@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import time
+import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -58,7 +59,7 @@ BACKEND, GATEWAY = 18080, 18081
 def shown(message):
     """含有外部值的訊息：併成一行，遮蔽 API Key 與 token；控制字元由 CLI 清理。"""
     text = re.sub(r'[\t\r\n]', ' ', str(message))
-    for secret in HIDDEN:
+    for secret in sorted(HIDDEN, key=len, reverse=True):  # 很短的 Key 先換會拆掉較長的
         text = text.replace(secret, '[REDACTED]')
     return re.sub(r'sk-[A-Za-z0-9_-]{32,}', '[REDACTED]', text)
 
@@ -198,6 +199,11 @@ def input_config(old):
             'base_url': previous.get('base_url', '')}
 
 
+def check_context(context):
+    if type(context) is not int or not 1024 <= context <= 1048576:
+        raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
+
+
 def requested_llama_options():
     mode = os.getenv('SPEC_MODE', 'off')
     if mode not in ('off', 'mtp', 'dspark'):
@@ -245,19 +251,26 @@ def vllm_binary(old, conf):
     candidates = [explicit] if explicit else [(old or {}).get('binary'), shutil.which('vllm')]
     binary = next((str(Path(p).resolve()) for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
     if not binary:
-        raise RuntimeError('找不到 vllm。請使用已安裝相容 CUDA vLLM 的映像，或設定 VLLM_BIN 為其完整路徑。')
+        raise RuntimeError('找不到 vllm。請先在自己的電腦執行 risu prepare --engine vllm。')
     check_vllm(binary, conf)
     return binary
 
 
-def check_vllm(binary, conf):
+def check_vllm(binary, conf, saved=False):
+    """saved：檢查的是保存的執行檔，多給一條用 switch 重新指定模型的出路。"""
     required = ['--host', '--port', '--served-model-name', '--max-model-len', '--max-num-seqs', '--load-format', '--api-key']
     required.extend(flag for flag, _ in vllm_memory_options(conf))
+    failed = 'vllm serve 缺少必要參數或無法執行'
+    remedy = '；請先在自己的電腦執行 risu prepare --engine vllm，再試一次' + (
+        '；仍然失敗時，用 risu switch --engine vllm 重新指定模型。' if saved else '。')
     for option in ('--help=all', '--help'):
-        result = subprocess.run([binary, 'serve', option], capture_output=True, text=True, timeout=120, env=clean_env())
+        try:
+            result = subprocess.run([binary, 'serve', option], capture_output=True, text=True, timeout=120, env=clean_env())
+        except OSError as exc:
+            raise RuntimeError(f'{failed}（{exc}）{remedy}') from exc
         if result.returncode == 0 and all(flag in result.stdout + result.stderr for flag in required):
             return
-    raise RuntimeError('vllm serve 缺少必要參數或無法執行；請執行精靈的 preflight 並確認映像版本。')
+    raise RuntimeError(failed + (stderr_reason(result.stderr) if result.returncode else '') + remedy)
 
 
 def server_binary(old):
@@ -273,12 +286,17 @@ def server_binary(old):
     return binary, check_server(binary)
 
 
-def check_server(binary):
-    """llama-server 要能執行、有需要的參數、看得到 CUDA 裝置；回傳 --help 的內容。"""
-    help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
+def check_server(binary, saved=False):
+    """llama-server 要能執行、有需要的參數、看得到 CUDA 裝置；回傳 --help 的內容。saved 同 check_vllm。"""
+    failed = 'llama-server --help 執行失敗'
+    remedy = '；請先在自己的電腦執行 risu prepare，再試一次' + ('；仍然失敗時，用 risu switch 重新指定模型。' if saved else '。')
+    try:
+        help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
+    except OSError as exc:
+        raise RuntimeError(f'{failed}（{exc}）{remedy}') from exc
     help_text = help_result.stdout + help_result.stderr
     if help_result.returncode:
-        raise RuntimeError('llama-server --help 執行失敗；請檢查範本的 CUDA／共享程式庫是否相容。')
+        raise RuntimeError(failed + stderr_reason(help_result.stderr) + remedy)
     required = ['--api-key-file', '--alias', '--parallel', '--model', '--host', '--port', '--ctx-size', '--n-gpu-layers', '--list-devices']
     missing = [flag for flag in required if flag not in help_text]
     if missing:
@@ -389,7 +407,7 @@ def end_services(*kinds):
     # 逾時要大於它可能等的時間（每一類是寬限時間加 10 秒）；寬限的預設值只定義在 processes.sh，600 秒容得下。
     timeout = 600 + sum(limits.given(f'RISU_{kind.upper()}_GRACE_SECONDS') or 0 for kind in kinds)
     if subprocess.run(command, stdin=subprocess.DEVNULL, timeout=timeout, env=clean_env()).returncode:
-        raise RuntimeError('舊服務沒有停止，沒有啟動新的服務。')
+        raise RuntimeError('無法確認舊服務都已在期限內結束。')
 
 
 class ForeignListener(RuntimeError):
@@ -431,8 +449,9 @@ port_free classic "$1"
 def require_free(port):
     """啟動服務之前：port 沒有任何監聽者。"""
     command = ['bash', '-p', '-c', processes.SOURCE + ASK_FREE, 'risu', str(port)]
+    # port_free 最多看 21 次；時限給得寬，主機很慢時才等得到它說出是誰占用。
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
-                            timeout=60, env=clean_env())
+                            timeout=300, env=clean_env())
     if result.returncode:
         raise RuntimeError(result.stdout.strip() or f'無法判斷 port {port} 是否被占用：{result.stderr.strip()}')
 
@@ -474,7 +493,70 @@ def owned(kind):
     return None if stopped else {'pid': int(pid)}
 
 
+# 終端機的跳脫序列：CSI，OSC 等帶字串的，其他兩三個字元的。字串遇到下一個起始字元就停，沒收尾的很多時才不會比很久。
+ESCAPES = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]'
+                     r'|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x90\x98\x9c-\x9f]*(?:\x07|\x1b\\|\x9c)'
+                     r'|\x1b[ -/]*[0-~]')
+# 例外的訊息行；名稱只從字的開頭比對，很長的一行才不會比很久。
+ERROR_TEXT = re.compile(r'(?<![\w.])[\w.]+(?:Error|Exception): .*\S')
+
+
+def log_line(raw, last=False):
+    """日誌的一行整理成可以顯示的：去掉跳脫序列與控制字元，再遮蔽；截短由呼叫端在最後做。
+
+    last：日誌的最後一行，而且沒有換行：引擎可能寫到一半就停（例如磁碟滿）。
+    """
+    line = raw.decode(errors='replace')
+    text = ''.join(c for c in ESCAPES.sub('', line) if c in '\t\r' or unicodedata.category(c) not in ('Cc', 'Cf'))
+    # 跳脫序列吃掉 Key 的開頭時，剩下的部分認不出來：整行不顯示。
+    if any(line.count(secret) > text.count(secret) for secret in HIDDEN):
+        return '[REDACTED]'
+    # 半把 Key 不能照值遮蔽：有任何一把的連續 4 個字就整行不顯示。前 3 個字（sk-、hf_）是公開的格式。
+    if last and any(secret[n:n + 4] in text for secret in HIDDEN for n in range(len(secret) - 3)):
+        return '[REDACTED]'
+    return shown(text)
+
+
+def stderr_reason(text):
+    """stderr 最後一行非空白的內容，整理方式同日誌，放進括號；沒有就是空的。"""
+    lines = [line.strip() for line in map(log_line, text.encode().split(b'\n'))]
+    return next((f'（{line[:300]}）' for line in reversed(lines) if line), '')
+
+
+def show_log(kind, since):
+    """引擎自己退出時，把這次啟動較早的錯誤與最後幾行日誌寫到 stderr；讀不到就不寫。"""
+    # 這次啟動才建立的 Key 與 vLLM 的內部金鑰也要照值遮蔽。
+    for read in (usable_key, lambda: (APP / 'secrets/vllm-backend.key').read_text().strip()):
+        with contextlib.suppress(Exception):
+            if value := read():
+                HIDDEN.append(value)
+    with contextlib.suppress(OSError), (APP / f'logs/{kind}.log').open('rb') as log:
+        start = max(since, log.seek(0, os.SEEK_END) - 65536)
+        skipped = int(start > since)
+        log.seek(start - skipped)
+        # 還有程序在寫時，讀到底會讀不完：多讀 1 個 byte，只為了知道後面還有沒有。
+        content = log.read(skipped + 65536 + 1)
+        more = len(content) > skipped + 65536
+        # 前面略過了內容時第一段、後面還有內容時最後一段，都是不完整的一行（或空的）：丟掉，才不會露出半把 Key。
+        rows = content.split(b'\n')[skipped:-1 if more else None]
+        lines = [log_line(row, last=number == len(rows) and not more) for number, row in enumerate(rows, 1)]
+        if lines := [line for line in lines if line.strip()]:
+            # 真正的原因常在最後 20 行之前。同樣的錯誤文字取最早的一行，最後 20 行已有的不列。
+            errors = {}
+            for line in lines:
+                if found := ERROR_TEXT.search(line):
+                    errors.setdefault(found[0], line)
+            for found in filter(None, map(ERROR_TEXT.search, lines[-20:])):
+                errors.pop(found[0], None)
+            if errors:
+                say(f'{kind} 這次啟動較早的錯誤：')
+                print(*(line[:300] for line in list(errors.values())[:3]), sep='\n', file=sys.stderr, flush=True)
+            say(f'{kind} 這次啟動的日誌最後幾行：')
+            print(*(line[:300] for line in lines[-20:]), sep='\n', file=sys.stderr, flush=True)
+
+
 def spawn(kind, cmd, environment=None):
+    """啟動服務並寫下程序紀錄；回傳啟動前的日誌大小。"""
     # 標記由子程序繼承，processes.sh 以它認出 RISU 啟動的服務。
     environment = dict(environment if environment is not None else clean_env(), RISU_SERVICE='classic')
     if kind == 'vllm':
@@ -483,6 +565,7 @@ def spawn(kind, cmd, environment=None):
     end_services('engine' if is_engine(kind) else 'gateway')
     require_free(BACKEND if is_engine(kind) else GATEWAY)
     with (APP / f'logs/{kind}.log').open('ab') as log, open(os.devnull, 'rb') as devnull:
+        since = log.tell()
         process = subprocess.Popen(cmd, stdin=devnull, stdout=log, stderr=log,
                                    start_new_session=True, close_fds=True, env=environment)
     # 等參數穩定才寫紀錄：紀錄保留完整參數（shebang 啟動器可能再 exec 一次），也藉此發現立刻退出的程序。
@@ -494,8 +577,11 @@ def spawn(kind, cmd, environment=None):
             break
         identity = current
     if not identity:
+        if is_engine(kind):
+            show_log(kind, since)
         raise RuntimeError(f'{kind} 立即退出，請查看 logs/{kind}.log。')
     write_json(APP / f'run/{kind}.json', {'pid': process.pid, 'identity': identity})
+    return since
 
 
 def is_engine(kind):
@@ -532,7 +618,16 @@ def ask(port, route, key=None, payload=None, engine_may_be_absent=False, timeout
         return None
 
 
-def wait_for(kind, port, route, wanted):
+class OpenGateway(RuntimeError):
+    """沒有帶 Key 的請求沒有被 Gateway 拒絕；status 是它得到的 HTTP status。"""
+
+    def __init__(self, status):
+        super().__init__(f'Gateway 沒有檢查 API Key：沒有帶 Key 的模型清單請求得到 HTTP {status}，不是 401。')
+        self.status = status
+
+
+def wait_for(kind, port, route, wanted, since=None):
+    """since 是這次啟動引擎之前的日誌大小；引擎原本就在執行、或是 Gateway 時不給。"""
     started = time.monotonic()
     timeout_seconds = limits.limit('RISU_LOAD_LIMIT_SECONDS') if is_engine(kind) else 20
     deadline = started + timeout_seconds
@@ -555,12 +650,17 @@ def wait_for(kind, port, route, wanted):
     while time.monotonic() < deadline:
         if not owned(kind):
             save_failure('process_exited')
+            if since is not None:
+                show_log(kind, since)
             raise RuntimeError(f'{kind} 已退出。請查看 {log_path}；本次檢查記錄：{report_path}。')
         try:
             last_status, _ = request(port, route, timeout=3, engine_may_be_absent=True)
             last_error = None
             if last_status == wanted:
                 return
+            if not is_engine(kind):  # Gateway 沒帶 Key 只該回 401：不用等到時限
+                save_failure('unexpected_status')
+                raise OpenGateway(last_status)
         except (URLError, TimeoutError, ConnectionError) as exc:
             last_status = None
             last_error = type(exc).__name__
@@ -576,9 +676,7 @@ def wait_for(kind, port, route, wanted):
     if is_engine(kind):
         hint = f'請由 {kind} 日誌確認模型載入、context 與記憶體狀態。'
     else:
-        hint = '請由代理日誌確認監聽介面、Port、站台 Host 比對與路由；此錯誤不是模型記憶體不足的判定。'
-        if kind == 'caddy' and last_status == 200 and wanted == 401:
-            hint += 'Caddy 的站台位址請省略 Host，另以 bind 指定監聽介面。'
+        hint = '請由 Gateway 的日誌確認監聽介面與 Port；此錯誤不是模型記憶體不足的判定。'
     raise RuntimeError(f'{kind} 就緒檢查逾時（{timeout_seconds}s）：GET {url} 預期 HTTP {wanted}，最後 {observed}。'
                        f'{hint} 日誌：{log_path}；檢查記錄：{report_path}。')
 
@@ -752,16 +850,26 @@ def compare(conf, running):
         refuse_different(conf, differences, running)
 
 
-def check_saved(conf, running):
-    """設定相同的 deploy：要啟動引擎（沒在執行，或 Key 改過）而保存的模型或執行檔不能用時拒絕。"""
-    if ((model_state(conf), executable_state(conf)) != ('intact', 'intact')
-            and (not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')
-                 or ENGINE_KEY.exists() and ENGINE_KEY.read_text().strip() != usable_key())):
+def require_intact(conf, running):
+    """保存的模型或推論引擎程式不完好時，回報保存的設定與兩者的狀態後以 1 結束。"""
+    if (model_state(conf), executable_state(conf)) != ('intact', 'intact'):
+        report_saved(conf)
         refuse_different(conf, [], running)
+    if conf.get('engine') == 'vllm':
+        transformers_directory(conf['path'])  # 載入時的檔案都沒變，目錄仍可能多了壞掉的索引
+
+
+def check_saved(conf, running):
+    """設定相同的 deploy：要啟動引擎（沒在執行，或 Key 改過）時，保存的模型與執行檔要完好。"""
+    if (not owned('vllm' if conf.get('engine') == 'vllm' else 'llama')
+            or ENGINE_KEY.exists() and ENGINE_KEY.read_text().strip() != usable_key()):
+        require_intact(conf, running)
 
 
 def start_backend(conf):
+    """回傳這次啟動引擎之前的日誌大小；引擎原本就在執行時是 None。"""
     if conf.get('engine') == 'vllm':
+        since = None
         if not owned('vllm'):
             if owned('llama'):
                 raise RuntimeError('舊 llama.cpp 後端仍在執行。')
@@ -782,9 +890,9 @@ def start_backend(conf):
             for flag, value in vllm_memory_options(conf):
                 cmd.extend((flag, value))
             conf['model_files'] = model_files(conf)
-            spawn('vllm', cmd, environment=env)
-        wait_for('vllm', BACKEND, '/health', 200)
-        return
+            since = spawn('vllm', cmd, environment=env)
+        wait_for('vllm', BACKEND, '/health', 200, since)
+        return since
     if owned('vllm'):
         raise RuntimeError('舊 vLLM 後端仍在執行。')
     if owned('llama'):
@@ -795,28 +903,32 @@ def start_backend(conf):
            '--host', '127.0.0.1', '--port', str(BACKEND), '--alias', conf['name'],
            '--api-key-file', str(KEY if CLASSROOM else ENGINE_KEY), *conf.get('extra', [])]
     spec = conf.get('llama_options', {}).get('mode', 'off')
-    log_path = APP / 'logs/llama.log'
-    log_start = log_path.stat().st_size if spec != 'off' and log_path.exists() else 0
     if not CLASSROOM:  # 教師版的 Key 檔一行一把，引擎直接讀它
         write_private(ENGINE_KEY, usable_key() + '\n')
     conf['model_files'] = model_files(conf)
-    spawn('llama', cmd)
-    wait_for('llama', BACKEND, '/health', 200)
+    since = spawn('llama', cmd)
+    wait_for('llama', BACKEND, '/health', 200, since)
     # b12864 can serve ordinary completions after rejecting a drafter.
     if spec != 'off':
-        with log_path.open('a+b') as log:
-            log.seek(log_start)
+        with (APP / 'logs/llama.log').open('a+b') as log:
+            log.seek(since)
             for line in log:
                 if (b'failed to initialize speculative decoding context' in line or
                         b'speculative decoding not supported by this context' in line):
                     raise RuntimeError(f'{spec} 推測解碼初始化失敗。請核對模型配對與 logs/llama.log。')
+    return since
 
 
-def check_process(conf, found=None):
-    """兩個 port 是否由這個部署的服務監聽；回傳沒有通過的（結果, 原因, 值…）。found 是已經問到的 service_states。"""
+def check_process(conf, found=None, engine_only=False):
+    """兩個 port 是否由這個部署的服務監聽；回傳沒有通過的（結果, 原因, 值…）。
+
+    found 是已經問到的 service_states；engine_only 只看引擎（Gateway 還沒啟動時）。
+    """
     states, foreign = found or service_states(conf)
     problems = []
     for name, (state, port, _) in states.items():
+        if engine_only and name != 'engine':
+            continue
         if state != 'listening':
             problems.append(('fail', state, name, *([port] if state == 'silent' else [])))
         problems += [('fail', 'foreign', *holder) for holder in foreign if holder[0] == int(port)]
@@ -951,15 +1063,18 @@ def check_key(conf, key, found=None, revoked=None):
     return problems
 
 
-def check_reply(conf, key):
-    """經 Gateway 帶有效的 Key 要得到有回答文字的回覆；回傳沒有通過的。"""
+def check_reply(conf, key, port=None):
+    """帶有效的 Key 要得到有回答文字的回覆；回傳沒有通過的。port 沒給時經 Gateway，給引擎的 port 時直接問引擎。"""
+    port = port or GATEWAY  # 呼叫時才取：activate_runtime 會改它
+    if port == BACKEND and conf.get('engine') == 'vllm':
+        key = vllm_backend_key()  # vLLM 的 port 只接受內部金鑰
     payload = {'model': conf['name'], 'messages': [{'role': 'user', 'content': 'Reply only: OK'}],
                'max_tokens': 512, 'stream': False, 'reasoning_effort': 'none'}
     deadline = time.monotonic() + limits.limit('RISU_REPLY_LIMIT_SECONDS')
 
     def send():
         left = deadline - time.monotonic()
-        return ask(GATEWAY, '/v1/chat/completions', key, payload, timeout=left) if left > 0 else None
+        return ask(port, '/v1/chat/completions', key, payload, timeout=left) if left > 0 else None
 
     answered = send()
     if answered and answered[0] == 400:  # vLLM 對有些模型不接受 none
@@ -1001,9 +1116,9 @@ def report_saved(conf):
          context, parallel)
 
 
-def report_gone(conf, found, before, when='saved'):
+def report_gone(conf, found, before, when='saved', engine_only=False):
     """問到一半服務不是由這個部署監聽了：回報程序檢查現在多出的原因。"""
-    if gone := [problem for problem in check_process(conf, found) if problem not in before]:
+    if gone := [problem for problem in check_process(conf, found, engine_only) if problem not in before]:
         report('process', gone, when)
 
 
@@ -1076,6 +1191,76 @@ def verify(conf, rows, when='saved', revoked=None):
     say('Chat Completion 最終文字回覆驗證通過。')
 
 
+@contextlib.contextmanager
+def services_kept(conf, when, engine_only=False):
+    """啟動途中的檢查：服務不是由這個部署監聽了算程序檢查沒有通過，之後不再送任何請求。"""
+    try:
+        yield
+    except (ConnectionError, ForeignListener) as lost:
+        report_gone(conf, service_states(conf), [], when, engine_only)
+        raise RuntimeError(f'程序檢查沒有通過：{lost}') from None
+
+
+def start_and_check(conf, key, label, reply_may_fail=False):
+    """啟動引擎，它的程序、模型與回覆檢查通過才啟動 Gateway，再檢查兩個服務與 Key；前一項沒過就丟例外。
+
+    回傳回覆檢查的問題；reply_may_fail 為真時回覆沒過仍繼續。
+    """
+    def require(name, item, problems):
+        report(item, problems, label)
+        if problems:
+            raise RuntimeError(name + '沒有通過。')
+
+    since = start_backend(conf)
+    try:
+        with services_kept(conf, label, engine_only=True):
+            found = service_states(conf)
+            require('程序檢查', 'process', check_process(conf, found, engine_only=True))
+            require('模型檢查', 'model', check_model(conf, key, found))
+            say('執行一次短推論……')
+            reply = check_reply(conf, key, BACKEND)
+            if reply and reply_may_fail:
+                report('reply', reply, label)
+            else:
+                require('回覆檢查', 'reply', reply)
+                say('Chat Completion 最終文字回覆驗證通過。')
+        try:
+            start_gateway(conf)
+        except OpenGateway as opened:
+            require('Key 檢查', 'key', [('open', 'models', 'none', opened.status)])
+        with services_kept(conf, label):
+            found = service_states(conf)
+            require('程序檢查', 'process', check_process(conf, found))
+            require('Key 檢查', 'key', check_key(conf, key, found))
+    except Exception:
+        # 這次啟動的引擎不再監聽它的 port（監管程序可能還在收工作程序）：在原本的錯誤之前印出它的日誌。
+        # 問不到狀態時不印，原本的錯誤照常丟出。
+        with contextlib.suppress(Exception):
+            if since is not None and service_states(conf)[0]['engine'][0] != 'listening':
+                show_log('vllm' if conf.get('engine') == 'vllm' else 'llama', since)
+        raise
+    return reply
+
+
+def close_open_gateway(conf):
+    """restart 變更之前：Gateway 不檢查 Key 時說出原因、停止全部服務，以 3 結束。其他檢查結果留到啟動之後。"""
+    try:
+        keys = check_key(conf, None)
+    except (ConnectionError, ForeignListener):
+        return  # 查到一半不再由這個部署監聽：沒有看到不檢查 Key 的 Gateway
+    if not (opened := [problem for problem in keys if problem[0] == 'open']):
+        return
+    report('key', opened)
+    try:
+        stop_services()
+        say('已停止全部服務，設定與 API Key 保留。')
+    except Exception:
+        say('服務沒有全部停止，可能仍在執行。設定與 API Key 保留。')
+    with contextlib.suppress(Exception):
+        report_services(conf)
+    sys.exit(3)
+
+
 def download(conf, recheck=False):
     # 要在裝 filter 之前匯入：函式庫的 log handler 匯入後才存在。
     import huggingface_hub.utils.logging  # noqa: F401
@@ -1087,6 +1272,7 @@ def download(conf, recheck=False):
     for handler in logging.getLogger('huggingface_hub').handlers:
         handler.addFilter(hide_token)
     token = HUB_TOKEN or None
+    # 首次 deploy 停止服務之前，deploy_student_llama.sh 先做同樣的檢查：改的時候兩邊一起改。
     if re.search(r'[\s\x00-\x1f\x7f-\x9f]', HUB_TOKEN):
         raise ValueError('Hugging Face token 含有空白或控制字元，請重新設定。')
     if conf.get('engine') == 'vllm':
@@ -1319,7 +1505,7 @@ def package_command(command):
     with (APP / 'logs/package-install.log').open('ab') as log:
         result = subprocess.run(command, stdout=log, stderr=log, env=environment)
     if result.returncode:
-        raise RuntimeError('原廠套件安裝／更新失敗；舊服務尚未停止，詳見 logs/package-install.log。')
+        raise RuntimeError('原廠套件安裝／更新失敗；這一步沒有停止或啟動服務，詳見 logs/package-install.log。')
 
 
 @contextlib.contextmanager
@@ -1332,7 +1518,7 @@ def block_package_service_actions():
         fcntl.flock(package_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         package_lock.close()
-        raise RuntimeError('另一份課堂部署正在更新系統套件；請稍後重試，舊服務未停止。') from None
+        raise RuntimeError('另一份課堂部署正在更新系統套件；請稍後重試，這一步沒有停止或啟動服務。') from None
     existed = policy.exists() or policy.is_symlink()
     link = os.readlink(policy) if policy.is_symlink() else None
     metadata = policy.lstat() if existed else None
@@ -1485,14 +1671,19 @@ def install_caddy(conf):
         member = bundle.getmember('caddy')
         if not member.isfile() or member.size > 268435456:
             raise RuntimeError('Caddy 官方 archive 結構異常。')
-        with bundle.extractfile(member) as source, temporary.open('wb') as output:
-            shutil.copyfileobj(source, output)
-    temporary.chmod(0o700)
-    result = subprocess.run([str(temporary), 'version'], capture_output=True, text=True, timeout=20, env=clean_env())
-    if result.returncode or not result.stdout.startswith('v' + version + ' '):
-        temporary.unlink(missing_ok=True)
-        raise RuntimeError('Caddy binary 版本檢查失敗。')
-    temporary.replace(binary)
+        try:
+            with bundle.extractfile(member) as source, temporary.open('wb') as output:
+                shutil.copyfileobj(source, output)
+            temporary.chmod(0o700)
+            result = subprocess.run([str(temporary), 'version'], capture_output=True, text=True, timeout=20,
+                                    env=clean_env())
+            if result.returncode or not result.stdout.startswith('v' + version + ' '):
+                raise RuntimeError('Caddy binary 版本檢查失敗。')
+            temporary.replace(binary)
+        finally:
+            # 解到一半的檔案不可占著剩下的空間；改名成功後已經沒有它。刪不掉時保留原本的錯誤。
+            with contextlib.suppress(OSError):
+                temporary.unlink()
     conf.update(caddy_version=version, caddy_archive_sha256=digest)
     write_json(APP / 'logs/caddy-install.json', {'version': version, 'architecture': architecture,
                'archive_sha256': digest, 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -1644,7 +1835,7 @@ def gateway_config(conf, rows, candidate=False):
     result = subprocess.run(command, capture_output=True, text=True, timeout=30, env=clean_env())
     write_private(APP / 'logs/gateway-config-test.log', result.stdout + result.stderr)
     if result.returncode:
-        raise RuntimeError('Gateway 設定驗證失敗；舊服務尚未停止，詳見私有 logs/gateway-config-test.log。')
+        raise RuntimeError('Gateway 設定驗證失敗，這一步沒有停止或啟動服務，詳見私有 logs/gateway-config-test.log。')
     return destination
 
 
@@ -1681,8 +1872,6 @@ def restore_state(old, rows, was_llama, was_gateway, snapshots, engine=True):
             path.unlink(missing_ok=True)
         else:
             write_private(path, content)
-    if not old:
-        return
     old = runtime_config(old)
     activate_runtime(old)
     if was_llama:
@@ -1860,8 +2049,9 @@ def main(action, value=None):
         # 在安裝依賴與下載之前：已保存的與這次要求的 port。
         check_ports(old, runtime_config(saved, use_overrides=True))
         return
-    if action in ('compare', 'check-saved'):
-        (compare if action == 'compare' else check_saved)(old, value)
+    checks = {'compare': compare, 'check-saved': check_saved, 'check-restart': require_intact}
+    if action in checks:
+        checks[action](old, value)
         return
     if action == 'model-source':
         print(requested_source(saved))
@@ -1873,9 +2063,18 @@ def main(action, value=None):
         # 在安裝依賴與下載之前檢查：不能用的 Key 檔讓動作在這裡結束。首次部署沒有 Key 檔時留到之後建立。
         if old or KEY.exists():
             read_keys()
+        if not old:  # 首次 deploy：停止任何服務之前，先查不花時間的輸入
+            target = input_config(saved)
+            check_context(target['context'])
+            source = target['model_source']
+            if source in ('local', 'vault'):
+                existing_model_path(target[f'{source}_model_path'], target['engine'], source)
         return
     if action != 'deploy' and not old:
         raise RuntimeError('請先完成首次部署。')
+    if action == 'open-gateway':
+        close_open_gateway(old)
+        return
     if action == 'verify':
         report_saved(old)
         try:
@@ -1898,9 +2097,9 @@ def main(action, value=None):
     if action in ('rotate-key', 'add-students'):
         change_keys(action, value, old, read_keys())
         return
-    # 設定相同的 deploy（compare 已通過）和 restart 一樣從保存的設定出發。
-    reused = action == 'deploy' and bool(old)
-    target = old.copy() if action == 'restart' or reused else input_config(saved)
+    # restart 和設定相同的 deploy（compare 已通過）從保存的設定出發。
+    reused = action == 'restart' or action == 'deploy' and bool(old)
+    target = old.copy() if reused else input_config(saved)
     target['base_url'] = input_base_url(target)
     # Keep runtime settings across a switch, but never inherit the other source's model.
     model_fields = ('repo', 'file', 'revision', 'commit', 'path', 'local_model_path', 'vault_model_path', 'llama_options')
@@ -1915,8 +2114,7 @@ def main(action, value=None):
             target[field] = positive(env, fallback, upper)
         else:
             target.setdefault(field, fallback)
-    if type(target['context']) is not int or not 1024 <= target['context'] <= 1048576:
-        raise ValueError('CTX_SIZE 請填 1,024 至 1,048,576 之間的整數（tokens）。')
+    check_context(target['context'])
     engine = target.setdefault('engine', 'llama.cpp')
     saved_binary = old if old and old.get('engine', 'llama.cpp') == engine else None
     if reused:
@@ -1929,13 +2127,13 @@ def main(action, value=None):
         binary, help_text = server_binary(saved_binary)
         target['binary'] = binary
         target['extra'] = [flag for flag in ['--cont-batching', '--no-ui', '--no-slots'] if flag in help_text]
-        # Restarts reuse the saved pair. A model switch starts with fresh options.
+        # A model switch starts with fresh options.
         if action == 'switch' or (action == 'deploy' and
                 any(k in os.environ for k in ('SPEC_MODE', 'MMPROJ_PATH'))):
             target['llama_options'] = requested_llama_options()
         options = target.get('llama_options', {})
         target['extra'].extend(llama_option_args(options, help_text))
-    # Install/version audit and config validation all happen before stopping old services.
+    # 套件安裝、版本稽核與設定驗證都在停止舊服務之前；首次 deploy 之前留下的服務由腳本更早停止。
     prepare_gateway(target, install=action in ('deploy', 'switch'))
     source = target['model_source']
     if reused:
@@ -1944,17 +2142,13 @@ def main(action, value=None):
         field = 'local_model_path' if source == 'local' else 'vault_model_path'
         target['path'] = existing_model_path(target[field], engine, source)
         say(f"使用伺服器上已有的模型：{target['path']}")
-    elif action != 'restart':
+    else:
         # 同一個倉庫而保存的模型和載入時不同：大小相符的檔案也比對內容。
         download(target, recheck=bool(old) and target['repo'] == old.get('repo') and model_state(old) != 'intact')
         # 要求的就是保存的 commit（倉庫與檔案也相同）：保存的 revision 維持原來的名稱。
         requested = (target['repo'], target.get('file'), target['revision'])
         if old and requested == (old.get('repo'), old.get('file'), old.get('commit')):
             target['revision'] = old['revision']
-    elif engine == 'vllm':
-        transformers_directory(target['path'])
-    elif not Path(target['path']).is_file():
-        raise RuntimeError('原模型檔不存在；請重新下載／部署。')
     rows = read_keys(create=not old)
     KEY.chmod(0o600)  # 只有改變部署的動作收緊權限；verify 與被拒絕的指令不改。
     if CLASSROOM and old and os.getenv('STUDENT_COUNT') and os.getenv('STUDENT_COUNT') != str(len(rows)-1):
@@ -1975,37 +2169,65 @@ def main(action, value=None):
     if reused and (restart_backend or not was_llama):
         # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
         if engine == 'vllm':
-            check_vllm(target['binary'], target)
+            check_vllm(target['binary'], target, saved=True)
         else:
-            check_server(target['binary'])
+            check_server(target['binary'], saved=True)
     try:
-        if was_gateway or (restart_backend and was_llama):
+        interrupts = was_gateway or (restart_backend and was_llama)
+        if action == 'restart':  # 腳本在操作之前由程序判斷的狀態
+            interrupts = os.environ.get('RISU_EARLIER') != 'stopped'
+        if interrupts:
             checked = 'Gateway' if reused and was_llama and not restart_backend else '模型與 Gateway'
             say(f'{checked} 預檢已完成；現在切換服務，進行中的請求會中斷。')
         stop_services(restart_backend)
         candidate.replace(gateway_path(target))
         activate_runtime(target)
-        start_backend(target)
-        start_gateway(target)
-        verify(target, rows, 'saved' if action == 'restart' else 'requested')
-        write_json(CONFIG, target)
+        if action == 'restart':
+            reply = start_and_check(target, rows[0][1], 'saved', reply_may_fail=True)
+        else:
+            reply = start_and_check(target, rows[0][1], 'requested')
+        if not reply:  # 只有 restart 會帶著沒過的回覆回來：服務留著，不寫設定
+            try:
+                write_json(CONFIG, target)
+            except OSError as exc:
+                if action != 'restart':
+                    raise
+                say(f'警告：服務已通過檢查，但存不了這次的設定（{error_text(exc)}）；保存的設定和之前一樣。')
     except BaseException:
-        say('新設定未通過，嘗試恢復原設定與服務狀態……' if old else '部署沒有完成，正在停止服務……')
+        if action == 'restart' or not old:  # 不回到原狀：停止全部，什麼都不再啟動
+            if not old:
+                say('部署沒有完成，正在停止服務……')
+            try:
+                stop_services()
+                told = (['重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。'] if old else
+                        ['部署沒有完成；這種部署現在沒有服務在執行。', '排除原因後，再執行一次 risu deploy。'])
+            except Exception:
+                told = (['重新啟動沒有成功；服務沒有全部停止，可能仍在執行。設定與 API Key 保留。'] if old else
+                        ['服務沒有全部停止，可能仍在執行；API Key 仍保留。', '看現在的狀態：risu status'])
+            for line in told:
+                say(line)
+            if action == 'restart':
+                with contextlib.suppress(Exception):
+                    report_services(target)
+            raise
+        say('新設定未通過，嘗試恢復原設定與服務狀態……')
         try:
             # 這次沒有動過的引擎，保存的檔案不完好時停了就啟動不回來：不停它。
             stop_engine = (restart_backend or not was_llama
                            or (model_state(old), executable_state(old)) == ('intact', 'intact'))
             restore_state(old, rows, was_llama, was_gateway, snapshots, stop_engine)
-            if not old:
-                say('部署沒有完成；這種部署現在沒有服務在執行。')
-            elif was_llama:
+            if was_llama:
                 say('推論引擎已重新載入已保存的模型；目前的狀態請看 risu status。' if stop_engine else '原服務狀態已恢復。')
             else:
                 say('原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。')
         except Exception:
-            say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。' if old
-                else '服務沒有全部停止，可能仍在執行；API Key 仍保留。')
+            say('服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。')
         raise
+    if reply:
+        say('服務已重新啟動並留著執行，但沒有得到可用的回覆。')
+        with contextlib.suppress(Exception):
+            report_services(target)
+        sys.exit(1)
     announce(target, rows)
 
 
@@ -2051,12 +2273,12 @@ def verify_stream(conf, key):
 if __name__ == '__main__':
     atexit.register(collect_ended_children)
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
+    parser.add_argument('action', choices=['deploy', 'switch', 'restart', 'status', 'check', 'compare', 'check-saved', 'check-restart', 'open-gateway', 'check-key', 'dependencies', 'model-source', 'verify', 'key', 'rotate-key', 'add-students'])
     parser.add_argument('value', nargs='?')
     args = parser.parse_args()
     if args.action in ('key', 'rotate-key', 'add-students') and not args.value:
         parser.error(args.action + ' 需要學生代號或人數。')
-    if args.action not in ('compare', 'check-saved', 'key', 'rotate-key', 'add-students') and args.value:
+    if args.action not in ('compare', 'check-saved', 'check-restart', 'key', 'rotate-key', 'add-students') and args.value:
         parser.error('此動作不接受第二個參數。')
     os.umask(0o077)
     try:

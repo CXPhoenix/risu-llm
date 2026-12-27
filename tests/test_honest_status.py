@@ -212,14 +212,16 @@ def test_status_says_a_service_that_does_not_answer_apart_from_one_that_answers_
     assert in_host(host.name, "cat", f"{_APP}/config.json") == config
     assert host.status()[0] == "正在執行：程序、模型與 Key 的檢查都通過。"
 
-    # restart 比對的是保存的設定；恢復原本的設定之後沒有通過的另外標明。
+    # restart 比對的是保存的設定；沒有通過就停止全部，不回到原本的服務。
     install(host.name, _ENGINE, _SMALLER_CONTEXT.format(8192))
     code, out, err = risu("restart", *host.host)
     lines = err.splitlines()
     assert code == 1, out + err
     reason = "模型檢查沒有通過：context：已保存 8192；執行中 2048"
-    for line in (reason, f"恢復原本的設定後，{reason}", "服務恢復失敗；原設定與金鑰仍保留，請檢查私有日誌。"):
+    for line in (reason, "重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。"):
         assert line in lines, err
+    assert not any(line.startswith("恢復原本的設定後") for line in lines), err
+    assert service_pids(host.name) == [[], [], [], []], err
     in_host(host.name, "mv", "-f", _MOVED, _ENGINE)
     host.run("restart")
     assert host.streams() == streams  # switch 與 restart 的結尾不送串流請求

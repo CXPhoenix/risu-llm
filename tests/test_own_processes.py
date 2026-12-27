@@ -10,7 +10,8 @@ import pytest
 
 from probes import (
     GATEWAY_PORT, clear_behaviour, clock, end_foreign, ended_children, events, file_hashes, foreign_received, in_host,
-    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone, workspace_state,
+    install, listening_ports, pids_named, send_signal, set_behaviour, shows_no_key, start_foreign, wait_until_gone,
+    workspace_state,
 )
 from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 
@@ -216,6 +217,88 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         run("deploy", *model)
         (engine_after,) = pids_named(name, process)
         assert engine_after != child
+        # 引擎自己退出：看得到這次啟動的日誌，內部金鑰與 API Key 都遮掉。
+        keys = [in_host(name, "cat", f"{app}/secrets/{file}").decode().strip()
+                for file in ("vllm-backend.key", "api-key.txt")]
+        log, earlier = _vllm_log(*keys)
+        set_behaviour(name, "log-text", log)
+        code, out, err = risu("restart", *host)
+        clear_behaviour(name, "log-text")
+        lines = [line.rstrip() for line in err.splitlines()]
+        assert code == 1, out + err
+        assert "重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。" in lines, out + err
+        # 最後幾行之前，列出較早的錯誤：最早的三個，同樣的文字一次，最後幾行已有的不列。
+        first = lines.index("vllm 這次啟動較早的錯誤：")
+        assert lines[first + 1:lines.index("vllm 這次啟動的日誌最後幾行：")] == earlier, out + err
+        assert sum("Engine core initialization failed" in line for line in lines) == 1, out + err
+        assert shows_no_key(out + err, *keys), out + err
+        run("restart")
+
+        # 引擎載入之後才退出，而監管程序還在收工作程序：一樣印出這次啟動的日誌。
+        set_behaviour(name, "worker")
+        set_behaviour(name, "reply-delay", "held")
+        since = clock(name)
+        run_held = start_risu("restart", *host)
+        try:
+            deadline = time.monotonic() + 120
+            while not any(e["event"] == "chat" and e["time"] > since for e in events(name, "vllm")):
+                assert run_held.process.poll() is None and time.monotonic() < deadline, run_held.output()
+                time.sleep(0.2)
+            append = 'echo printed-while-the-reply-was-being-checked >> "$1"'
+            in_host(name, "sh", "-c", append, "sh", f"{app}/logs/vllm.log")
+            (main_process,) = pids_named(name, process)
+            send_signal(name, main_process, "KILL")
+            code, out, err = run_held.wait(180)
+        finally:
+            run_held.kill()
+        clear_behaviour(name, "reply-delay")
+        clear_behaviour(name, "worker")
+        lines = err.splitlines()
+        assert code == 1, out + err
+        assert lines.count("vllm 這次啟動的日誌最後幾行：") == 1, out + err
+        error = next(number for number, line in enumerate(lines) if line.startswith("[ERROR] "))
+        assert lines.index("printed-while-the-reply-was-being-checked") < error, out + err
+        assert "重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。" in lines, out + err
+        assert services() == ([], []) and not pids_named(name, "engine-worker"), out + err
+        assert shows_no_key(out + err, *keys), out + err
+
+        # 首次 deploy（沒有保存的設定）：執行檔缺少參數或不在，只叫人 prepare；--help 以 0 結束時不附原因。
+        program, kept = "/usr/local/bin/vllm", "/root/vllm.kept"
+        in_host(name, "cp", "-p", program, kept)
+        in_host(name, "mv", saved, "/root/config.kept")
+        install(name, program, "echo --host; echo some-warning >&2")
+        code, out, err = risu("deploy", *host, *model)
+        assert code == 1, out + err
+        assert ("[ERROR] vllm serve 缺少必要參數或無法執行；請先在自己的電腦執行 risu prepare --engine vllm，"
+                "再試一次。") in err.splitlines(), out + err
+        in_host(name, "rm", program)
+        code, out, err = risu("deploy", *host, *model)
+        assert code == 1, out + err
+        assert "[ERROR] 找不到 vllm。請先在自己的電腦執行 risu prepare --engine vllm。" in err.splitlines(), out + err
+        in_host(name, "cp", "-p", kept, program)
+        in_host(name, "mv", "/root/config.kept", saved)
+        run("restart")
+
+        # 保存的執行檔以非 0 結束：附上 stderr 最後一行，多一條 switch 的出路；服務不動。
+        install(name, program, r"printf 'first line\n\033[31mImportError: libcuda.so.1\033[0m\n\n' >&2; exit 1")
+        running = services()
+        code, out, err = risu("restart", *host)
+        assert code == 1, out + err
+        assert ("[ERROR] vllm serve 缺少必要參數或無法執行（ImportError: libcuda.so.1）；"
+                "請先在自己的電腦執行 risu prepare --engine vllm，再試一次；"
+                "仍然失敗時，用 risu switch --engine vllm 重新指定模型。") in err.splitlines(), out + err
+        assert services() == running
+        in_host(name, "cp", "-p", kept, program)
+
+        # 載入時的檔案都沒變，模型目錄多了一個壞掉的索引：停止任何服務之前就停下，說出原因。
+        index = f"{model_path}/model.safetensors.index.json"
+        broken = b'{"weight_map": {"layer": "gone.safetensors"}}'
+        in_host(name, "sh", "-c", 'cat > "$1"', "sh", index, input=broken)
+        code, out, err = risu("restart", *host)
+        assert code == 1, out + err
+        assert "[ERROR] safetensors 索引不完整或缺少對應的權重分片。" in err.splitlines(), out + err
+        assert services() == running
+        in_host(name, "rm", index)
 
     # 引擎被強制結束，它的 port 被占住，自己的 Gateway 還在。
     engines = pids_named(name, process)
@@ -226,8 +309,7 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
     _kill(name, *engines)
 
     if engine == "vllm":
-        # 新的引擎還沒監聽就結束：原本在執行的 Gateway 在引擎的 port 沒有人監聽時照樣恢復。
-        # T-0014 會改變 restart 失敗後的狀態。
+        # 新的引擎還沒監聽就結束：restart 停止全部，原本在執行的 Gateway 也不留。
         set_behaviour(name, "hold-listen")
         run_held = _start_until_engine_starts(name, "vllm", "restart", *host)
         try:
@@ -241,11 +323,15 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         finally:
             run_held.kill()
         assert code == 1, out + err
-        assert "原設定已恢復；引擎沒有啟動。要啟動請執行 risu restart。" in err.splitlines(), out + err
+        assert "重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。" in err.splitlines(), out + err
         report = json.loads(in_host(name, "cat", f"{app}/logs/startup-check.json"))
         assert (report["kind"], report["outcome"]) == ("vllm", "process_exited"), report
-        assert GATEWAY_PORT in listening_ports(name), out + err
+        assert services() == ([], []), out + err
+        assert not {18080, GATEWAY_PORT} & listening_ports(name), out + err
         clear_behaviour(name, "hold-listen")
+        # 之後的步驟要自己的 Gateway 還在：重新啟動，再結束引擎。
+        run("restart")
+        _kill(name, _supervisor(name), *pids_named(name, process))
 
     foreign = start_foreign(name, 18080, *marked)
     held = f"：python3（PID {foreign}）。"
@@ -270,6 +356,99 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
     mark = f"RISU_SERVICE={'basalt' if basalt else 'classic'}"
     foreign = start_foreign(name, 18080, "env", mark, "SOCKET_OWNER=student")
     turned_away(18080, f"：python3（PID {foreign}）。", "restart")
+
+
+def _vllm_log(internal: str, api: str) -> tuple[str, list[str]]:
+    """照 vLLM 0.24.0 格式寫的啟動失敗日誌，加上 RISU 應列出的較早錯誤。
+
+    logger 的多行訊息每一行都重複前綴，以 CRLF 分行；直接印到 stderr 的行只有程序前綴。
+    """
+    engine, api_server = "(EngineCore pid=201) ", "(APIServer pid=101) "
+
+    def logged(prefix: str, where: str, *messages: str, level: str = "ERROR") -> str:
+        return "\r\n".join(f"{prefix}{level} 12-27 10:00:00 [{where}] {message}" for message in messages)
+
+    def plain(prefix: str, messages: list[str]) -> list[str]:
+        return [prefix + message for message in messages]
+
+    def traceback(*frames: tuple[str, int, str, str]) -> list[str]:
+        lines = ["Traceback (most recent call last):"]
+        for file, number, function, source in frames:
+            path = file if file.startswith("/") else f"/usr/local/lib/python3.12/dist-packages/{file}"
+            lines += [f'  File "{path}", line {number}, in {function}', f"    {source}", "    " + "^" * len(source)]
+        return lines
+
+    core = "vllm/v1/engine/core.py"
+    cache = "vllm/v1/core/kv_cache_utils.py"
+    engine_core = traceback(
+        (core, 1220, "run_engine_core", "engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)"),
+        ("vllm/tracing/otel.py", 178, "sync_wrapper", "return func(*args, **kwargs)"),
+        (core, 961, "__init__", "super().__init__(vllm_config, executor_class, log_stats, executor_fail_callback)"),
+        (core, 139, "__init__", "kv_cache_config = self._initialize_kv_caches(vllm_config)"),
+        ("vllm/tracing/otel.py", 178, "sync_wrapper", "return func(*args, **kwargs)"),
+        (core, 320, "_initialize_kv_caches", "kv_cache_configs = get_kv_cache_configs(self.vllm_config, memory)"),
+        (cache, 1745, "get_kv_cache_configs", "kv_cache_config_from_groups(vllm_config, kv_cache_groups, memory)"),
+        (cache, 1617, "get_kv_cache_config_from_groups", "_check_enough_kv_cache_memory(memory, vllm_config)"),
+        (cache, 870, "_check_enough_kv_cache_memory", "raise ValueError(error_message)"),
+    )
+    client = "vllm/v1/engine/core_client.py"
+    runners = "/usr/lib/python3.12/asyncio/runners.py"
+    server = "vllm/entrypoints/openai/api_server.py"
+    api_trace = traceback(
+        ("/usr/local/bin/vllm", 8, "<module>", "sys.exit(main())"),
+        ("vllm/entrypoints/cli/main.py", 92, "main", "args.dispatch_function(args)"),
+        ("vllm/entrypoints/cli/serve.py", 122, "cmd", "uvloop.run(run_server(args))"),
+        ("uvloop/__init__.py", 96, "run", "return __asyncio.run(wrapper(), loop_factory=loop_factory, **run_kwargs)"),
+        (runners, 194, "run", "return runner.run(main)"),
+        (runners, 118, "run", "return self._loop.run_until_complete(task)"),
+        ("uvloop/__init__.py", 48, "wrapper", "return await main"),
+        (server, 671, "run_server", "await run_server_worker(listen_address, sock, args, **uvicorn_kwargs)"),
+        (server, 685, "run_server_worker", "async with build_async_engine_client(args) as engine_client:"),
+        ("/usr/lib/python3.12/contextlib.py", 210, "__aenter__", "return await anext(self.gen)"),
+        (server, 104, "build_async_engine_client", "async_llm = AsyncLLM.from_vllm_config(vllm_config=vllm_config)"),
+        ("vllm/v1/engine/async_llm.py", 222, "from_vllm_config", "return cls(vllm_config=vllm_config)"),
+        ("vllm/v1/engine/async_llm.py", 148, "__init__", "self.engine_core = EngineCoreClient.make_async_mp_client()"),
+        (client, 127, "make_async_mp_client", "return AsyncMPClient(*client_args)"),
+        (client, 918, "__init__", "super().__init__(asyncio_mode=True, vllm_config=vllm_config)"),
+        (client, 579, "__init__", "with launch_core_engines(vllm_config, executor_class, log_stats) as engines:"),
+        ("/usr/lib/python3.12/contextlib.py", 144, "__exit__", "next(self.gen)"),
+        ("vllm/v1/engine/utils.py", 964, "launch_core_engines", "wait_for_engine_startup(handshake_socket)"),
+        ("vllm/v1/engine/utils.py", 1023, "wait_for_engine_startup", "raise RuntimeError("),
+    )
+
+    cause = (
+        "ValueError: To serve at least one request with the model's max seq len (8192), (2.0 GiB KV cache is needed, "
+        "which is larger than the available KV cache memory (1.0 GiB). Based on the available memory, the estimated "
+        "maximum model length is 4096. Try increasing `gpu_memory_utilization` or decreasing `max_model_len` when "
+        "initializing the engine."
+    )
+    final = (
+        "RuntimeError: Engine core initialization failed. See root cause above. "
+        "Failed core proc(s): {'EngineCore': 1}"
+    )
+    first_error = "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB while serving key "
+    reset = logged(engine, "multiproc_executor.py:233", "ConnectionResetError: [Errno 104] Connection reset by peer")
+    fourth = logged(api_server, "core_client.py:600", "zmq.error.ZMQError: Context was terminated")
+    started = f"non-default args: {{'api_key': ['{internal}'], 'model': '/models/local-transformers'}}"
+    lines = [
+        logged(api_server, "api_utils.py:300", started, level="INFO"),
+        logged(engine, "core.py:1231", first_error + api, "See the PyTorch documentation."),
+        logged(engine, "core.py:1231", "EngineCore failed to start.", *engine_core, cause),
+        logged(engine, "core.py:1231", final, "Shutting down."),  # 最後幾行也有的錯誤，不列在較早的錯誤。
+        *plain(engine, ["Process EngineCore:", *engine_core, cause]),
+        reset,
+        fourth,
+        *plain(api_server, api_trace),
+        # 跳脫序列吃掉 Key 的開頭：只有照值比對才認得出來。
+        logged(api_server, "launcher.py:47", f"engine key \x1b{internal}", level="INFO"),
+        api_server + final,
+    ]
+    earlier = [
+        logged(engine, "core.py:1231", first_error + "[REDACTED]"),
+        logged(engine, "core.py:1231", cause)[:300],
+        reset,
+    ]
+    return "\n".join(lines), earlier
 
 
 def _start_until_engine_starts(container: str, stand_in: str, *command: str):
