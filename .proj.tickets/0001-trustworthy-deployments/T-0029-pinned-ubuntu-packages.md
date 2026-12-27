@@ -254,3 +254,8 @@ Merged into the local `main` at 209f94b with `--no-ff`; not pushed. The user agr
 v0.1.1 is prepared on `release/v0.1.1` at 7fe37d3 and marked as an early release. Its tests on that commit: 42 passed on Linux (the tests of v0.1.0 and the six new
 cases), 25 passed on Windows (`test_cli`, `test_core`, `test_parse`). With the scripts of v0.1.0 four of the six new cases fail, as expected; the two for the cache pass
 with both. The wheel (SHA-256 7285867427f8...) is the one that was run on the real host. Nothing of it is pushed, tagged on the remote or published; the user decides that.
+
+### 2026-12-27 — v0.1.1 published
+
+The user agreed to the publication the same day and uploaded the two files to PyPI. Their SHA-256 values there equal the tested files, neither is yanked, and an
+installation from PyPI reports 0.1.1. The tag `v0.1.1` (7fe37d3) is on GitHub, with a pre-release that is marked as an early release. `main` was not pushed.

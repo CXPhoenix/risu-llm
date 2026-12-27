@@ -97,7 +97,7 @@ behind that call, and the condition that should bring it back. Terms follow
   package name with both commands; it was built outside this repository, whose package is still called
   `remote-inference-setup`.
 - **Still open:** whether the unrelated tool also installs a command called `risu`.
-- **0.1.1, prepared on 2026-12-27:** built from the branch `release/v0.1.1`, which carries the new package name. `main` still uses the old one.
+- **0.1.1, published on 2026-12-27 as an early release:** built from the branch `release/v0.1.1`, which carries the new package name. `main` still uses the old one.
 - **Revisit when:** v0.2.0 is prepared. The rename on `main` has to land before it is published, and its release note has to say that an
   installation from GitHub is removed first, because both packages install the same commands.
 
