@@ -141,7 +141,7 @@ criteria and order do not change.
 - For Basalt, that a requested path is not given to another program covers the comparison of `deploy`. The step that saves the
   settings is as on `main`.
 - When the saved executable is there but cannot run, `deploy` stops no service and gives the reason, but does not name `prepare`
-  and `switch`. T-0014 (`restart`) and T-0016 (`deploy`) handle this.
+  and `switch`. (Changed on 2026-12-27 in T-0014: the message of both `deploy` and `restart` names them.)
 - When neither the saved nor the newly named model file can be read, the printed `stop` succeeds and the `switch` after it is
   refused. The message says that the service is gone until a `switch` completes.
 - llama.cpp and vLLM: when the saved path leads elsewhere now, and `deploy` names the file that it led to before, the printed
@@ -180,7 +180,8 @@ Decided by the master under the user's advance acceptance of 2026-12-24, after a
   model or executable is not intact writes one, before folders and any installation.
 - Before such a `deploy` starts the Inference Engine of llama.cpp or vLLM, the saved executable passes the checks that a first
   `deploy` makes, before a service is stopped. When nothing has to start, the check is not made and the services stay.
-- *Missing* also covers an executable that was tried and cannot run; this ticket does not try it for the comparison.
+- *Missing* does not cover an executable that is there but cannot run; this ticket does not try it for the comparison. (Corrected on
+  2026-12-27 in T-0014.)
 - The commands of AC-59 (`prepare`, `stop`, `switch`) come from one function of the CLI, for T-0012, T-0014 and T-0018.
 - Difference from `main`, on purpose: a `deploy` with equal settings that has nothing to start no longer checks the saved model
   file and executable (AC-03). `main` checked them every time and exited 1 when the check failed. Such a `deploy` exits 0 without

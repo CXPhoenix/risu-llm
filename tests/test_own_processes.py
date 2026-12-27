@@ -10,7 +10,8 @@ import pytest
 
 from probes import (
     GATEWAY_PORT, clear_behaviour, clock, end_foreign, ended_children, events, file_hashes, foreign_received, in_host,
-    install, listening_ports, pids_named, send_signal, set_behaviour, start_foreign, wait_until_gone, workspace_state,
+    install, listening_ports, pids_named, send_signal, set_behaviour, shows_no_key, start_foreign, wait_until_gone,
+    workspace_state,
 )
 from risu_cli import command_text, command_words, risu, start_risu, ssh_options
 
@@ -216,6 +217,18 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         run("deploy", *model)
         (engine_after,) = pids_named(name, process)
         assert engine_after != child
+        # 引擎自己退出：看得到這次啟動的日誌，內部金鑰與 API Key 都遮掉。
+        keys = [in_host(name, "cat", f"{app}/secrets/{file}").decode().strip()
+                for file in ("vllm-backend.key", "api-key.txt")]
+        set_behaviour(name, "log-text", f"internal {keys[0]}\napi {keys[1]}\nlast-line-of-this-start")
+        code, out, err = risu("restart", *host)
+        clear_behaviour(name, "log-text")
+        lines = err.splitlines()
+        assert code == 1, out + err
+        for line in ("internal [REDACTED]", "api [REDACTED]", "last-line-of-this-start"):
+            assert line in lines, out + err
+        assert shows_no_key(out + err, *keys), out + err
+        run("restart")
 
     # 引擎被強制結束，它的 port 被占住，自己的 Gateway 還在。
     engines = pids_named(name, process)

@@ -587,7 +587,7 @@ def _report_fact(args: argparse.Namespace, fact: deploy.Fact, results: list[depl
 class _Stream:
     """即時轉印遠端輸出，並記住是否被拒絕。
 
-    回報狀況的事實收在 results：拒絕訊息列出的差異，和 status、verify 的結論與下一步都取自它。
+    回報狀況的事實收在 results：拒絕訊息列出的差異、status 與 verify 的結論與下一步、restart 的下一步都取自它。
 
     stdout 逐行處理，腳本回報事實的行才不會原樣印出。
     """
@@ -736,7 +736,7 @@ def _finish(args: argparse.Namespace, stream: _Stream, status: int) -> int:
         elif states == ["listening"] * 2 and any((check.item, check.result) == ("reply", "fail") for check in checks):
             step, command = "再確認一次", "verify"
         else:
-            step, command = "看原因與下一步", "status"
+            step, command = "看現在的狀態", "status"
         print(f"{step}：{_command(args, command, engine)}", file=sys.stderr)
     if status != 0:
         return EXIT_FAILED

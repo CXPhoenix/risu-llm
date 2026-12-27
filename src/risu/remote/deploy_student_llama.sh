@@ -99,7 +99,7 @@ fi
 # 把這次操作寫進紀錄，連同之前的服務狀態。
 if [[ "$ACTION" == deploy || "$ACTION" == switch || "$ACTION" == restart || "$ACTION" == stop ]]; then
   earlier="$(earlier_state classic "$APP/config.json" 2>/dev/null)" || earlier=unknown
-  # restart 在任何變更之前先停掉不檢查 Key 的 Gateway；結果如何都寫紀錄，用停止之前讀到的狀態。
+  # restart 在任何變更之前：Gateway 不檢查 Key 時停止全部服務。結果如何都寫紀錄，用停止之前讀到的狀態。
   rc=0
   [[ "$ACTION" != restart ]] || manager open-gateway || rc=$?
   risu_record "$earlier"
@@ -134,10 +134,8 @@ if [[ "$ACTION" == deploy ]] && risu_saved classic; then
 fi
 # restart 在停止任何服務之前，保存的模型與推論引擎程式要完好。
 if [[ "$ACTION" == restart ]]; then
-  rc=0
-  risu_services classic || rc=$?
   running=running
-  (( rc != 1 )) || running=stopped
+  [[ "$earlier" != stopped ]] || running=stopped
   manager check-restart "$running"
 fi
 # 資料夾與權限在操作紀錄之後才動：在那之前被拒絕的指令不建立部署的資料夾，也不改權限。

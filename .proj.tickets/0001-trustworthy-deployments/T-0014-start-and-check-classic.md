@@ -213,10 +213,10 @@ T-0010 to T-0019. Scope and criteria do not change. Where this entry differs fro
   found, stop everything, then record; if it cannot be told, record, then exit 1 with the services untouched); 3 record the
   operation; 4 key file and, for a first `deploy`, the inputs that cost no time; 5 saved model intact, saved executable there and
   able to run. The state before is read once, before anything is stopped. `deploy` and `switch` record before the check of the key
-  file too. A first `deploy` that ends at step 4 leaves an empty `run` folder, which is not a Deployment.
+  file too. A first `deploy` that ends at step 4 leaves a `run` folder with only lock files, which is not a Deployment.
 - **Refusal at step 5.** The Remote Host reports the saved settings first, so that the CLI knows the Inference Engine. The commands
   come from the function of T-0010; `restart` adds its first sentence, which says that no service was stopped or started. An
-  executable that cannot run counts as missing. One that lists no GPU does not: that is reported by itself at step 8, because
+  executable that cannot run counts as missing (withdrawn on 2026-12-27, see below). One that lists no GPU does not: that is reported by itself at step 8, because
   `risu prepare` does not help there.
 - **After a failure** the earlier Gateway configuration is not put back, because every start writes it again.
 - Step 11 makes the process check for the port of the Inference Engine only.
@@ -247,7 +247,8 @@ answer takes already counts towards the limit (AC-21).
 2. The look for an open Gateway stops the services itself before the operation is recorded.
 3. The refusal of step 5 is made at the same place as that of `deploy` and ends with the same sentence; the entry of 2026-12-24 asked for
    another one.
-4. An executable that cannot be run is reported as missing. One that lists no GPU, or lacks an argument, keeps its own message.
+4. An executable that cannot be run is reported as missing (withdrawn on 2026-12-27, see below). One that lists no GPU, or lacks an
+   argument, keeps its own message.
 5. A refusal in `settings.sh` because the state cannot be told leaves no record: the operation has not begun. From step 2 on it does.
 6. Caddy is still unpacked at every operation. If that fails, it fails before a service is stopped, and a download that fills the disk
    gives back enough space for it. New: a partly unpacked file is removed, so that it does not hold the last free space.
@@ -264,7 +265,8 @@ answer takes already counts towards the limit (AC-21).
 status codes, or values that existing functions already hide a key in. There is no new outside value.
 
 **Known limits added.** After an open Gateway was stopped, `risu restart` can still refuse, because of the key file (until T-0020) or
-because the saved files are not intact; it then names the next step. A process record that is a folder makes a complete stop look incomplete.
+because the saved files are not intact; for the saved files it then names the next step, for the key file it does not (corrected on
+2026-12-27). A process record that is a folder makes a complete stop look incomplete.
 
 **Tests.** Row 11 uses the helper of T-0012 for the running Gateway. Rows 4 and 8 replace the Caddy archive. The stand-in only
 gains "accepts and does not answer". Rows 7, 10 and 11 also check the printed command. `test_honest_status.py` changes what it expects
@@ -291,8 +293,9 @@ No code is written before T-0013 is merged and the CLI, the stand-ins and the te
 ### 2026-12-26 — compared again after T-0013
 
 `main` at e725c44 is merged into this branch. Product and tests of T-0013 on `main` equal the commit that had been read (a778dd5), so the
-plan stands. Two details of the next step after a failed `restart`: as in `verify`, `risu restart` is named only if no foreign process
-holds a port; and because the CLI is shared, a failed `restart` of Basalt names `risu status` until T-0015 reports the services.
+plan stands. Two details of the next step after a failed `restart`: as in `verify`, `risu restart` is named only if no foreign process was
+reported (corrected on 2026-12-27: one that takes a port after the old services were stopped is named in the error, or by the next `restart`,
+which refuses and changes nothing); and because the CLI is shared, a failed `restart` of Basalt names `risu status` until T-0015 reports the services.
 
 ### 2026-12-26 — part 1 written
 
@@ -368,5 +371,71 @@ started and does not refuse a request without a key fails at once, in every comm
 - `RISU_EARLIER` cannot be set by an option: the CLI passes a fixed set of names, and the script sets the variable anew for every `restart`,
   whatever the environment of the Remote Host holds. Only `restart` reads it.
 - When the saved executable is there but cannot run, a `deploy` with equal settings keeps the message of T-0010; the master evaluates in
-  T-0016 whether it should match `restart`.
+  T-0016 whether it should match `restart`. (Settled on 2026-12-27, see below: both give the same message.)
 - Linux (WSL), one content for all: 15 affected test files, 151 passed, no failure. The clock of the test machine was checked before each group.
+
+
+### 2026-12-27 — stages 6 and 7: review and security review
+
+Surface: f835c8e to cca8a32. Four fresh read-only contexts (requirements; standards and simplicity; old against new behaviour and practical
+use; security), one more that verified every candidate, then two challengers of the proposed dispositions. Nobody ran anything. Nothing high; 1
+medium. Decided by the master under the user's advance acceptance of 2026-12-24; the user has not reviewed them.
+
+| # | Finding (severity after verification) | Decision |
+|---|---|---|
+| R1 | After the old services were stopped another program takes a port; the failed `restart` still names `risu restart` (low) | Not changed: that command names the program, refuses and changes nothing |
+| R2 | The reply and another check fail, and no service can be stopped: `risu verify` is named (low) | Not changed: hardly reachable, and `verify` names the other check |
+| R3, R4, R6 | A saved executable that is there but cannot run: the printed steps could end without a service, the reason was not shown, "nothing was changed on the host" was not exact (medium) | Corrected: the special refusal is removed. `restart` ends before it stops a service, with the reason, `risu prepare` and, if that does not help, `risu switch`. This withdraws the decisions of 2026-12-24 and 2026-12-26 that counted it as missing; *Intact* in the spec only asks that it exists |
+| R5 | An executable whose `--help` does not end is reported by its time limit (none) | Not changed: it ends before a service is stopped |
+| R7 | `restart` no longer looks at a saved draft model, an mmproj file and extra arguments before it stops the services (none with the CLI) | Known limit, below |
+| R8 | A failed audit of Nginx after the start ends `restart` (none with the CLI, which always uses Caddy) | Behaviour as decided in T-0012; the sentence in `SOURCES.md` corrected |
+| R9 | "No service is started any more" was printed after `switch` had brought the earlier model back (low) | Corrected: the sentence only says that the end of the old services could not be confirmed |
+| R10 | "The old service is not stopped yet" after leftover services had been stopped (low) | Corrected |
+| R11 | `risu status` was announced as giving the reason, which it does not have (low) | Corrected: "see the present state" |
+| R12 | A failed first `deploy` asked for another model and for the same command (low) | Corrected |
+| R13 | A start report that cannot be written hides the reason of the failure (low, also on `main`) | Not changed: an earlier step fails first when the disk is full |
+| R14 | A failed first `deploy` keeps the Gateway configuration (none) | Not changed: readable by root only, next to the key file that AC-14 keeps |
+| R15 | `restart` does not say that the look before the change got no answer (low) | Known limit of 2026-12-24; the check after the start decides |
+| R16 | An empty model file without a recorded size counts as intact (low) | Known limit, below; the spec allows it |
+| R17 | Order of the start (low) | The order comes from the spec; assumption below |
+| R18 | Cleaning up can be interrupted when the script is run by hand (none with the CLI) | Not changed |
+| R19 | Whether services run was asked twice (low) | Corrected, with an assertion for a Deployment of which only the Gateway runs |
+| R20 | A condition that is hard to read (low) | Corrected |
+| R21 | Similar lines at two places (low) | Not changed: one function would need more parameters |
+| R22 | Comments and sentences in `SOURCES.md` and in this ticket that were not exact (low) | Corrected |
+| R23 | Two terms that differ from the glossary (low) | Corrected |
+| R24 | Tests: a paused process without `finally`, a first line that did not fit, repeated helpers, tolerances (low) | The first two corrected; the rest not changed |
+| R25 | Tests missing: an open Gateway found only after `restart` had started it; three assertions that the output holds no key (low) | Added. A program that appears on a port after the Gateway was started, `restart` as the first command on v0.1.0 with vLLM, and the refusals of `restart` with vLLM: in the coverage table |
+| N1 | Found by a challenger: when the Inference Engine ends by itself, only the path of a log on the host was given, and the CLI cannot show it (medium) | Corrected: the last lines that this start wrote to the log are shown, with keys hidden |
+
+**Known limits, added.** `restart` does not look at a saved draft model, an mmproj file or extra arguments before it stops the services; if one
+of them is the cause, use `risu switch`. The options for them do not exist in the CLI. An empty model file of a Deployment of v0.1.0 counts as
+intact, because no size was recorded. RISU assumes that the Remote Host has no other users who are not trusted.
+
+**For other tickets**: T-0018 (a `switch` that needs a token of the download site, printed after `stop`), T-0020 (an open Gateway together with an
+unusable key file), T-0021 (an environment for downloads that was only partly created; not confirmed).
+
+- **Security review**: [security-T-0014.md](../../.proj.specs/0001-trustworthy-deployments/review/security-T-0014.md).
+
+### 2026-12-27 — corrections after the reviews written
+
+- **Saved executable that cannot run.** `restart` and a `deploy` that would start the Inference Engine end before they stop a service,
+  with the reason, `risu prepare` and, if that does not help, `risu switch`; for vLLM both commands carry `--engine vllm`, because `switch` takes
+  llama.cpp without it.
+- **Inference Engine that ends by itself.** Before the error, standard error shows up to 20 of the last lines that this start wrote to the
+  log. Terminal sequences and control characters are removed first, then the API key, the internal key of vLLM and the token are hidden, and
+  only then a line is cut at 300 characters. A line that is not complete at the place where reading begins is left out, and a line in which a
+  key can no longer be recognised after the first step is hidden as a whole. No line can be taken for a report to the CLI. Keys are hidden as they are in the key
+  file. The Gateway shows no log.
+- `shown()` hides longer values first, so that a very short key does not split a longer one. This applies to every message.
+- Seen red first because the behaviour was missing: the log of llama.cpp and of vLLM, the message for an executable that cannot run (its
+  `--help` fails; the program it names is not there), the corrected sentences. Passed at once and seen red with the guarded point broken on
+  purpose: hiding at all, hiding before cutting, the incomplete first line, the line hidden as a whole, the state given to the check of the
+  saved files, an open Gateway found only after `restart` had started it. Each file was restored to the same SHA-256.
+- The stand-ins of llama.cpp and vLLM can now write a text to their output and end; Basalt's could already.
+- Not tested: a log that cannot be read (the error stays as it was), a first `deploy` whose engine ends by itself, and a log that still grows while
+  it is read.
+- Linux (WSL): `test_start_and_check.py`, `test_parse.py`, `test_cli.py` (69 passed), `test_own_processes.py`, `test_honest_status.py` (16 passed),
+  `test_different_settings.py`, `test_v010.py`, `test_shortened_limits.py` (11 passed), `test_key.py`, `test_secrets.py` (20 passed). After
+  that the log is read to its end instead of up to a limit, and a comment was corrected; `test_start_and_check.py` and the vLLM test of
+  `test_own_processes.py` that shows the log ran again on the final content (3 passed).

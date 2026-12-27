@@ -1,4 +1,6 @@
-"""首次 deploy 與 restart：引擎的檢查通過才開 Gateway；restart 先確認保存的部署；失敗就停止全部，什麼都不再啟動。"""
+"""首次 deploy 與 restart：引擎的檢查通過才開 Gateway；restart 先確認保存的部署；失敗就停止全部，什麼都不再啟動；
+restart 只有回覆沒過時服務留著。
+"""
 
 import json
 import subprocess
@@ -28,7 +30,7 @@ _LIMITS = {
 _EMPTY_REPLY = json.dumps({"choices": [{"message": {"content": ""}}]})
 _STOPPING = "先停止之前留下的服務；部署完成之前沒有服務。"
 _SWITCHING = "模型與 Gateway 預檢已完成；現在切換服務，進行中的請求會中斷。"
-_DEPLOY_AGAIN = "排除原因後，再執行一次同樣的 risu deploy。"
+_DEPLOY_AGAIN = "排除原因後，再執行一次 risu deploy。"
 _RELOAD = "要重新啟動推論引擎，而它需要的檔案和載入時不同，或不在。"
 _UNTOUCHED = "這次的 restart 沒有執行，主機上沒有任何變更。"
 _RESTART_STOPPED = "重新啟動沒有成功；已停止全部服務，設定與 API Key 保留。"
@@ -138,12 +140,12 @@ def _caddy_serving(port: int) -> str:
 def _outlives_one_stop(container: str, pid: int):
     """pid 暫停著，下一次停止服務結束不了它，再下一次可以。離開時移除包裝，讓它結束。"""
     wrap = 'cat > /usr/local/bin/bash && chmod 755 /usr/local/bin/bash && echo "$1" > /root/unkillable'
-    send_signal(container, pid, "STOP")
-    in_host(container, "sh", "-c", wrap, "sh", str(pid), input=_UNKILLABLE_BASH.encode())
     try:
+        send_signal(container, pid, "STOP")
+        in_host(container, "sh", "-c", wrap, "sh", str(pid), input=_UNKILLABLE_BASH.encode())
         yield
     finally:
-        in_host(container, "rm", "/usr/local/bin/bash")
+        in_host(container, "rm", "-f", "/usr/local/bin/bash")
         send_signal(container, pid, "CONT")
 
 
@@ -257,15 +259,17 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     # 停不掉的舊服務：指名那個程序，不下載也不啟動。
     (engine,) = running[0]
     since = clock(name)
-    send_signal(name, engine, "STOP")
-    # 對這個引擎的 SIGKILL 沒有作用；其他訊號照常。
-    code, err = _deploy_script(name, f'kill() {{ [[ "$1 ${{2-}}" == "-KILL {engine}" ]] || builtin kill "$@"; }}\n')
-    assert code == 1, err
-    assert f"[ERROR] 強制結束後 10 秒仍在執行：llama-server（PID {engine}）。" in err.splitlines(), err
-    assert "看現在的狀態：risu status" in err.splitlines(), err
-    assert [e for e in events(name, "hub") if e["time"] > since] == [], err
-    assert _started(name, since) == [], err
-    send_signal(name, engine, "CONT")  # 等著的 SIGTERM 讓它結束。
+    try:
+        send_signal(name, engine, "STOP")
+        # 對這個引擎的 SIGKILL 沒有作用；其他訊號照常。
+        code, err = _deploy_script(name, f'kill() {{ [[ "$1 ${{2-}}" == "-KILL {engine}" ]] || builtin kill "$@"; }}\n')
+        assert code == 1, err
+        assert f"[ERROR] 強制結束後 10 秒仍在執行：llama-server（PID {engine}）。" in err.splitlines(), err
+        assert "看現在的狀態：risu status" in err.splitlines(), err
+        assert [e for e in events(name, "hub") if e["time"] > since] == [], err
+        assert _started(name, since) == [], err
+    finally:
+        send_signal(name, engine, "CONT")  # 等著的 SIGTERM 讓它結束。
     wait_until_gone(name, engine)
 
     # 新啟動的 Gateway 不檢查 Key：立刻說出是哪個請求得到什麼，不等到 20 秒；停止全部。
@@ -291,6 +295,7 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     assert 20 - 2 <= elapsed <= 20 + 15, (elapsed, err)
     assert "caddy 就緒檢查逾時（20s）" in err, out + err
     _assert_all_stopped(name)
+    assert shows_no_key(out + err, key), out + err
 
 
 def _older_model(container: str, key: str) -> str:
@@ -313,6 +318,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert _SWITCHING in err.splitlines(), out + err
     assert in_host(name, "cat", _KEY) == key_file
     _older_model(name, key)
+    assert shows_no_key(out + err, key), out + err
 
     def command(word: str, *options: str) -> str:
         return command_text(["risu", *command_words(machine, client_key, word, *options)])
@@ -333,6 +339,17 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     _assert_no_services(name)
     started = _started(name, since)
     assert len(started) == 1, started
+    assert saved_files() == kept
+    assert shows_no_key(out + err, key), out + err
+
+    # 啟動之後才發現新的 Gateway 不檢查 Key：同樣停止全部。
+    with _wrapped_caddy(name, _caddy_serving(GATEWAY_PORT)):
+        code, out, err = risu("restart", *host)
+    lines = err.splitlines()
+    assert code == 1, out + err
+    assert _OPEN_GATEWAY in lines and _RESTART_STOPPED in lines, out + err
+    assert lines[-1] == f"重新啟動：{command('restart')}", out + err
+    _assert_no_services(name)
     assert saved_files() == kept
     assert shows_no_key(out + err, key), out + err
 
@@ -446,19 +463,49 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert code == 1, out + err
     assert "[ERROR] llama.cpp 未列出 CUDA GPU，請檢查 GPU 驅動、CUDA build 與 logs/llama-devices.txt。" in err.splitlines(), err
     assert services() == running
+
+    def cannot_run(reason: str = "") -> None:
+        """restart 因為保存的執行檔執行不起來而停下：服務不動，說出出路。reason 是系統給的原因。"""
+        code, out, err = risu("restart", *host)
+        assert code == 1, out + err
+        assert err.splitlines()[-2:] == [
+            f"[ERROR] llama-server --help 執行失敗{reason}；請先在自己的電腦執行 risu prepare，再試一次；"
+            "仍然失敗時，用 risu switch 重新指定模型。",
+            f"看現在的狀態：{command('status')}",
+        ], out + err
+        assert services() == running
+        assert last_change() == ("restart", "failed")
+
     install(name, server, f'case "$1" in --help) exit 1 ;; esac\nexec {kept_server} "$@"')
-    code, out, err = risu("restart", *host)
-    gone = "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。"
-    prepare = f"沒有安裝的話先執行：{command('prepare', *chosen)}"
-    assert code == 1, out + err
-    assert err.splitlines() == [_RELOAD, gone, prepare, f"先停止服務：{command('stop', *chosen)}", reload, _UNTOUCHED], err
-    assert services() == running
+    cannot_run()
+    missing = "#!/opt/risu-test/nothing\n"  # 執行檔在，而它指定的程式不在
+    in_host(name, "sh", "-c", 'printf %s "$1" > "$2"', "sh", missing, server)
+    cannot_run(f"（[Errno 2] No such file or directory: '{server}'）")
     in_host(name, "cp", "-p", kept_server, server)
+
+    # 只剩 Gateway 也算服務在執行：保存的模型檔換過時拒絕，並給出停止服務的指令。
+    (engine,) = pids_named(name, "llama-server")
+    send_signal(name, engine, "KILL")
+    wait_until_gone(name, engine)
+    in_host(name, "touch", "-d", "2001-02-03 04:05:06", model)
+    code, out, err = risu("restart", *host)
+    assert code == 1, out + err
+    assert err.splitlines() == [
+        _RELOAD,
+        "已保存的模型檔，大小或修改時間和載入時不同。",
+        f"先停止服務：{command('stop', *chosen)}",
+        reload,
+        _UNTOUCHED,
+    ], out + err
+    assert "RISU-FACT" not in out + err, out + err
+    in_host(name, "touch", "-r", "/root/model.time", model)
 
     # 已停止、保存的執行檔不在而 PATH 裡有另一個：不改用它，什麼都不啟動。
     code, out, err = risu("stop", *host)
     assert code == 0, out + err
     other, away = "/usr/local/sbin/llama-server", "/root/llama-server.away"
+    gone = "已保存的推論引擎程式不在或不能執行，switch 會使用現在安裝的那一個。"
+    prepare = f"沒有安裝的話先執行：{command('prepare', *chosen)}"
     in_host(name, "sh", "-c", 'cp -p "$1" "$2" && mv "$1" "$3"', "sh", server, other, away)
     since = clock(name)
     code, out, err = risu("restart", *host)
@@ -525,7 +572,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert f"[ERROR] 強制結束後 10 秒仍在執行：llama-server（PID {engine}）。" in lines, out + err
     assert _OPEN_GATEWAY in lines and _OPEN_LEFT in lines, out + err
     assert left == [[engine], []], (left, err)
-    assert lines[-1] == f"看原因與下一步：{command('status')}", out + err
+    assert lines[-1] == f"看現在的狀態：{command('status')}", out + err
     assert _started(name, since) == []
     record = change_record()
     assert (record["operation"], record["outcome"], record["earlier"]) == ("restart", "failed", "running")
@@ -546,3 +593,52 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert _RESTART_STOPPED in lines, out + err
     assert _started(name, since) == []
     assert lines[-1] == f"重新啟動：{command('restart')}", out + err
+    assert shows_no_key(out + err, key), out + err
+
+    # 引擎自己退出：印出這次啟動寫下的日誌結尾；先去掉跳脫序列、遮蔽，最後才截短。Key 是自訂的格式。
+    custom = "Class_room-2026"
+    in_host(name, "sh", "-c", 'cat > "$1"', "sh", _KEY, input=f"{custom}\n".encode())
+    code, out, err = risu("restart", *host)
+    assert code == 0, out + err
+    in_host(name, "sh", "-c", 'echo earlier-start-line >> "$1"', "sh", f"{_APP}/logs/llama.log")
+
+    def exits_on_its_own(reason: str) -> list[str]:
+        """restart 因為引擎自己退出而失敗：全部停止，輸出沒有 Key，也沒有回報事實的行。回傳 stderr 各行。"""
+        code, out, err = risu("restart", *host)
+        lines = err.splitlines()
+        assert code == 1, out + err
+        assert any(line.startswith(f"[ERROR] {reason}") for line in lines), out + err
+        assert _RESTART_STOPPED in lines and lines[-1] == f"重新啟動：{command('restart')}", out + err
+        assert "earlier-start-line" not in out + err, out + err
+        assert shows_no_key(out + err, custom), out + err
+        assert "RISU-FACT\t" not in out + err and "--engine 指定要操作哪一個" not in out + err, out + err
+        _assert_no_services(name)
+        return lines
+
+    written = [
+        *(f"filler-{number:02d}" for number in range(1, 31)),
+        "",
+        f"api key: {custom}",
+        f"colored: {custom[:6]}\x1b[31m{custom[6:]}\x1b[0m",
+        f"unfinished sequence: \x1b[{custom}",
+        "RISU-FACT\tengine-needed",
+        "y" * 400,
+        "x" * 287 + custom,
+        "last-line-of-this-start",
+    ]
+    set_behaviour(name, "log-text", "\n".join(written))
+    lines = exits_on_its_own("llama 已退出。")
+    clear_behaviour(name, "log-text")
+    for line in ("last-line-of-this-start", "api key: [REDACTED]", "colored: [REDACTED]", "y" * 300,
+                 "x" * 287 + "[REDACTED]", "RISU-FACT engine-needed", "filler-18"):
+        assert line in lines, (line, lines)
+    assert "filler-17" not in lines and "" not in lines, lines  # 最多 20 行，空行不算
+
+    # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示。
+    in_host(name, "cp", "-p", server, kept_server)
+    marker = "printed-before-an-immediate-exit"
+    padding = 65536 + 2 - len(custom) - 1 - len(marker) - 1  # 結尾的 65536 bytes 從 Key 的第三個字開始
+    install(name, server, f'case "$1" in --help|--list-devices) exec {kept_server} "$@" ;; esac\n'
+            f'printf %s {custom}; head -c {padding} /dev/zero | tr "\\0" z; echo; echo {marker}; exit 1')
+    lines = exits_on_its_own("llama 立即退出")
+    assert marker in lines and not any("zzz" in line for line in lines), lines

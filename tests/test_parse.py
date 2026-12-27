@@ -988,7 +988,7 @@ def test_the_other_commands_name_a_check_that_did_not_pass_when_it_arrives(capsy
             for line in lines:
                 stream("stdout", f"RISU-FACT\t{line}\n")
         assert (stream.refused, tuple(capsys.readouterr())) == (False, ("", named)), command
-    assert _script_ends(capsys, "restart gpu", 1, *lines) == (1, "", named + "看原因與下一步：risu status gpu\n")
+    assert _script_ends(capsys, "restart gpu", 1, *lines) == (1, "", named + "看現在的狀態：risu status gpu\n")
     assert _script_ends(capsys, "restart gpu", 0) == (0, "\n要顯示 API Key：risu key gpu\n", "")
     assert _script_ends(capsys, "stop gpu", 0) == (0, "", "")
 
@@ -1077,7 +1077,7 @@ def test_a_failed_restart_says_the_next_step(capsys):
     foreign = "check\tsaved\tprocess\tfail\tforeign\t18080\t7\tcaddy"
     target = "gpu -p 2222 --engine vllm"
     restart, verify = f"重新啟動：risu restart {target}", f"再確認一次：risu verify {target}"
-    look = f"看原因與下一步：risu status {target}"
+    look = f"看現在的狀態：risu status {target}"
     for lines, step in (
         (stopped, restart),
         ((empty, *stopped), restart),
@@ -1093,7 +1093,7 @@ def test_a_failed_restart_says_the_next_step(capsys):
     assert _script_ends(capsys, "restart gpu --engine llama.cpp", 1, *stopped) == (
         1, "", "重新啟動：risu restart gpu --engine llama.cpp\n",
     )
-    assert _script_ends(capsys, "restart gpu", 1) == (1, "", "看原因與下一步：risu status gpu\n")
+    assert _script_ends(capsys, "restart gpu", 1) == (1, "", "看現在的狀態：risu status gpu\n")
     # 被拒絕的 restart 沒有下一步。
     code, out, err = _script_ends(capsys, "restart gpu", 1, "busy\tswitch\tclassic\t1766480000")
     assert err.splitlines()[-1] == "這次的 restart 沒有執行，主機上沒有任何變更。", err

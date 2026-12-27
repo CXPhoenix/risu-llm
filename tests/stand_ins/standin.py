@@ -10,6 +10,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -158,6 +159,11 @@ def serve(engine, host, port, alias, keys, needs_key, pages, ensure_ascii=True, 
 
     if behaviour("worker") is not None:
         subprocess.Popen(["/usr/bin/python3", "-c", _WORKER], env={})
+    # 寫到自己的輸出之後過一下子才以 1 結束：啟動它的一方先看到它在執行。
+    if (text := behaviour("log-text")) is not None:
+        print(text, file=sys.stderr, flush=True)
+        time.sleep(1)
+        sys.exit(1)
     # 永遠不開始監聽；SIGTERM 仍照預設結束程序。
     while behaviour("never-listen") is not None:
         signal.pause()
