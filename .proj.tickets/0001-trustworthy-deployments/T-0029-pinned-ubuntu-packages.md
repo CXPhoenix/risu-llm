@@ -2,7 +2,7 @@
 id: T-0029
 title: "Pinned Ubuntu packages come from an archive that keeps them"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: []
 ---
 
@@ -245,3 +245,12 @@ table above holds unchanged.
 The tests of `release/v0.1.1` are separate and do not affect this merge.
 
 READY TO MERGE at 3a9b0dfc8962d7a214aff6b5c0e2489b8140d873
+
+### 2026-12-27 — merged, and v0.1.1 prepared
+
+Merged into the local `main` at 209f94b with `--no-ff`; not pushed. The user agreed on 2026-12-27 that this ticket is merged like T-0010 to T-0019. The code and tests on
+`main` equal the gated commit 3a9b0df, so the suite was not run again.
+
+v0.1.1 is prepared on `release/v0.1.1` at 7fe37d3 and marked as an early release. Its tests on that commit: 42 passed on Linux (the tests of v0.1.0 and the six new
+cases), 25 passed on Windows (`test_cli`, `test_core`, `test_parse`). With the scripts of v0.1.0 four of the six new cases fail, as expected; the two for the cache pass
+with both. The wheel (SHA-256 7285867427f8...) is the one that was run on the real host. Nothing of it is pushed, tagged on the remote or published; the user decides that.
