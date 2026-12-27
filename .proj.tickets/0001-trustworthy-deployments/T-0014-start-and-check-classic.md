@@ -257,7 +257,7 @@ answer takes already counts towards the limit (AC-21).
 
 | Action | Path below `/workspace/student-llm` | If it is a link or a folder |
 |---|---|---|
-| delete, new | `bin/caddy-<version>.new` after a failure | only the link is deleted |
+| delete, new | `bin/caddy-<major>.<minor>.new` after a failure | only the link is deleted |
 | delete, existing function, two more places that call it | the process records in `run/`, `secrets/engine-api-key.txt` | only the link is deleted; a folder stays, and the message says that services may still run |
 | replace, as before | `caddy/Caddyfile`, `config.json` | the link is replaced, not its target |
 
@@ -471,3 +471,30 @@ acceptance of 2026-12-24; the user has not reviewed them.
 - Not tested: that no log is shown for an engine that ran before the command.
 - Linux (WSL), final content: `test_start_and_check.py`, `test_own_processes.py` (9 passed), `test_different_settings.py`, `test_v010.py`,
   `test_remote_script.py`, `test_parse.py` (44 passed). All affected tests with coverage follow on the commit that contains the current `main`.
+
+### 2026-12-27 — review committee, round 1
+
+On 545fda6: `harness-reviewer` agrees; Codex and Gemini agree after changes. The master checked every point against the code and decided under the
+user's advance acceptance of 2026-12-24; the user has not reviewed it.
+
+| Point | Decision |
+|---|---|
+| The log was read to its end, which has no limit while a process still writes to it | Corrected: at most the 64 KiB that the text promised. If more follows, the last line, which can be incomplete, is left out |
+| An engine that stops in the middle of a line can leave the beginning of a key at the end of the log | Corrected: that part is hidden from 4 characters on. The first 3 (`sk-`, `hf_`) are a public format |
+| A long line of sequences that are never closed took seconds to clean | Corrected: 64 KiB took 3.3 s, now 0.001 s |
+| Two sentences of the security report said too much; the name of a temporary file in this ticket | Corrected |
+| A Gateway that answers 401 without a key and lets a wrong key pass has no test | In the coverage table |
+| An answer whose status arrives and whose content does not counts as no answer | Known limit, below. `status` and `verify` report a Gateway that does not check keys |
+| A first `deploy` with leftover services and a token that has a space inside stops them before it refuses the token | Not changed: this `deploy` replaces them anyway |
+| `restart` no longer looks for a new, broken index in the folder of a vLLM model whose files did not change | Known limit, below |
+| A single carriage return inside a key in the log | Not changed: the Inference Engines do not write one |
+| When the load limit ends, only the path of the log is given | Not changed: outside this ticket |
+
+**Known limits, added.** In the look for an open Gateway before the change, an answer whose content does not arrive in time counts as no answer. When all
+recorded files of a vLLM model are unchanged and a broken index was added to its folder, `restart` finds out only after it stopped the services.
+
+- Seen red first: the limit of reading, the beginning of a key at the end, the text after a sequence that is not closed. Hiding only from 5
+  characters on, broken on purpose, is red too; the file was restored to the same SHA-256.
+- That the last line is left out when more follows: only read; no test can hold the log at that moment.
+- Linux (WSL): `test_start_and_check.py`, `test_own_processes.py`, `test_remote_script.py` (18 passed). Before the corrections, on 545fda6: 18 files with
+  171 passed. All affected tests run again on the commit with the corrections.

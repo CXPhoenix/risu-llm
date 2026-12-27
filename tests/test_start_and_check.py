@@ -645,6 +645,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
         f"colored: {custom[:6]}\x1b[31m{custom[6:]}\x1b[0m",
         f"unfinished sequence: \x1b[{custom}",
         "RISU-FACT\tengine-needed",
+        "unfinished string: \x90still shown\x9dhidden\x07",
         "y" * 400,
         "x" * 287 + custom,
         "last-line-of-this-start",
@@ -653,16 +654,25 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     lines = exits_on_its_own("llama 已退出。")
     clear_behaviour(name, "log-text")
     for line in ("last-line-of-this-start", "api key: [REDACTED]", "colored: [REDACTED]", "y" * 300,
-                 "x" * 287 + "[REDACTED]", "RISU-FACT engine-needed", "filler-18"):
+                 "x" * 287 + "[REDACTED]", "RISU-FACT engine-needed", "unfinished string: still shown", "filler-19"):
         assert line in lines, (line, lines)
-    assert "filler-17" not in lines and "" not in lines, lines  # 最多 20 行，空行不算
+    assert "filler-18" not in lines and "" not in lines, lines  # 最多 20 行，空行不算
     assert lines[lines.index("llama 這次啟動較早的錯誤：") + 1] == "ValueError: printed-before-the-last-lines", lines
 
-    # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示。
+    # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示；最後一行只寫到 Key 的開頭時，那一段遮掉。
     in_host(name, "cp", "-p", server, kept_server)
     marker = "printed-before-an-immediate-exit"
-    padding = 65536 + 2 - len(custom) - 1 - len(marker) - 1  # 結尾的 65536 bytes 從 Key 的第三個字開始
+    cut = f"cut short: {custom[:4]}"
+    padding = 65536 + 2 - len(custom) - 1 - len(marker) - 1 - len(cut)  # 結尾的 65536 bytes 從 Key 的第三個字開始
     install(name, server, f'case "$1" in --help|--list-devices) exec {kept_server} "$@" ;; esac\n'
-            f'printf %s {custom}; head -c {padding} /dev/zero | tr "\\0" z; echo; echo {marker}; exit 1')
+            f'printf %s {custom}; head -c {padding} /dev/zero | tr "\\0" z; echo; echo {marker}; printf %s "{cut}"; exit 1')
     lines = exits_on_its_own("llama 立即退出")
     assert marker in lines and not any("zzz" in line for line in lines), lines
+    assert "cut short: [REDACTED]" in lines, lines
+
+    # 讀不完的日誌（還有程序一直在寫）：只讀到上限，照樣停止全部並說出原因。記憶體上限讓讀不停的程式失敗，不拖垮電腦。
+    limit = ("--memory", "512m", "--memory-swap", "512m")
+    subprocess.run(["docker", "update", *limit, name], check=True, capture_output=True)
+    in_host(name, "ln", "-sf", "/dev/zero", f"{_APP}/logs/llama.log")
+    install(name, server, f'case "$1" in --help|--list-devices) exec {kept_server} "$@" ;; esac\nexit 1')
+    exits_on_its_own("llama 立即退出")

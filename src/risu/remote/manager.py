@@ -493,9 +493,9 @@ def owned(kind):
     return None if stopped else {'pid': int(pid)}
 
 
-# 終端機的跳脫序列：CSI，OSC 等帶字串的，其他兩三個字元的。
+# 終端機的跳脫序列：CSI，OSC 等帶字串的，其他兩三個字元的。字串遇到下一個起始字元就停，沒收尾的很多時才不會比很久。
 ESCAPES = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]'
-                     r'|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)'
+                     r'|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x90\x98\x9c-\x9f]*(?:\x07|\x1b\\|\x9c)'
                      r'|\x1b[ -/]*[0-~]')
 # 例外的訊息行；名稱只從字的開頭比對，很長的一行才不會比很久。
 ERROR_TEXT = re.compile(r'(?<![\w.])[\w.]+(?:Error|Exception): .*\S')
@@ -526,10 +526,19 @@ def show_log(kind, since):
                 HIDDEN.append(value)
     with contextlib.suppress(OSError), (APP / f'logs/{kind}.log').open('rb') as log:
         start = max(since, log.seek(0, os.SEEK_END) - 65536)
-        log.seek(start - (start > since))
-        # 讀取起點被移到後面時，第一段是不完整的一行（或空的）：丟掉；結尾讀到底。兩者都是為了不露出半把 Key。
-        rows = log.read().split(b'\n')[int(start > since):]
-        if lines := [line for line in map(log_line, rows) if line.strip()]:
+        skipped = int(start > since)
+        log.seek(start - skipped)
+        # 還有程序在寫時，讀到底會讀不完：多讀 1 個 byte，只為了知道後面還有沒有。
+        content = log.read(skipped + 65536 + 1)
+        more = len(content) > skipped + 65536
+        # 前面略過了內容時第一段、後面還有內容時最後一段，都是不完整的一行（或空的）：丟掉，才不會露出半把 Key。
+        rows = content.split(b'\n')[skipped:-1 if more else None]
+        lines = [log_line(row) for row in rows]
+        # 引擎寫到一半就停（例如磁碟滿）時，結尾可能是半把 Key：遮掉。4 個字才算：前 3 個字（sk-、hf_）是公開的格式。
+        if lines:
+            cut = max((n for secret in HIDDEN for n in range(4, len(secret)) if lines[-1].endswith(secret[:n])), default=0)
+            lines[-1] = lines[-1][:-cut] + '[REDACTED]' if cut else lines[-1]
+        if lines := [line for line in lines if line.strip()]:
             # 真正的原因常在最後 20 行之前。同樣的錯誤文字取最早的一行，最後 20 行已有的不列。
             errors = {}
             for line in lines:
