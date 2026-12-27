@@ -75,3 +75,9 @@ For the work on this ticket; scope and criteria do not change. From the reviews 
 - While the services run, the Inference Engine's own copy of the key (`engine-api-key.txt` next to the key file) holds the key in use, and the key file
   could be restored from it. No message says so. `restart` replaces the copy and `stop` deletes it.
 - A key file that cannot be read is refused by `restart` before and after this ticket, while `status` names `risu restart` for it.
+
+### 2026-12-27 — from the review of T-0014
+
+When `restart` finds a Gateway that does not check the key and the key file cannot be used either, it stops all services, as AC-19 asks. The copy of the key that
+the engine reads is removed with them. Decide here whether RISU restores the key file from that copy before it stops the services. Until then the message names
+`risu restart`, which refuses because of the key file.

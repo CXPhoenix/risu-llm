@@ -76,3 +76,12 @@ criterion and no dependency changed.
 
 Decided by the master under the user's advance acceptance of 2026-12-22: the last item under "Settled in this ticket". No
 criterion and no dependency changed.
+
+### 2026-12-27 — from the reviews of T-0014 and T-0015, both to be confirmed first
+
+Read from the code, not run:
+
+- llama.cpp and vLLM: if the Python environment `hf-venv` cannot be completed, for instance because `python3-venv` is missing, its `bin/python` may stay behind. The
+  next `deploy` may then take the environment as complete and fail each time (AC-28).
+- Basalt: its archive is unpacked straight into its final directory. If that is interrupted, for instance by a full disk, a later `deploy` may take the directory as
+  installed (AC-28).
