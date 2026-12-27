@@ -2,7 +2,7 @@
 id: T-0014
 title: "Start and check, `restart` and the first `deploy`: llama.cpp and vLLM"
 epic: 0001-trustworthy-deployments
-status: processing
+status: review
 blocked_by: [T-0003, T-0008, T-0012]
 ---
 
@@ -563,3 +563,62 @@ Run and reported by the master on a new rented machine with Ubuntu 22.04 and one
   earlier errors (V1). `restart` works again once the memory is free.
 - **Real logs:** no part of the API key, with the default log level of llama.cpp, and no internal key. The log of one failed start of vLLM fits in 64 KiB.
 - **Not covered:** a host whose image brings its own `llama-server`, a real vLLM that ends after it had loaded, a full disk.
+
+### 2026-12-27 — review committee, end
+
+All three members agree: `harness-reviewer` on 545fda6, Codex and Gemini on 936a10c. Nothing is left to change.
+
+### 2026-12-27 — stage 5, coverage report table
+
+Measured on Linux at 936a10c, clean tree, one process: 18 files with 175 tests, all passed, 2606 s, exit 0. Coverage: `cli.py` 98 %, `deploy.py` 98 %,
+`preflight.py` 100 %, `terminal.py` 75 %, `transport.py` 94 %, total 96 %. The lines without coverage are not from this ticket. The scripts that run on the
+Remote Host have no coverage number. The 18 files are `test_start_and_check`, `test_parse`, `test_cli`, `test_own_processes`, `test_honest_status`,
+`test_key`, `test_one_operation`, `test_different_settings`, `test_v010`, `test_shortened_limits`, `test_right_deployment`, `test_secrets`,
+`test_downloads`, `test_deployment`, `test_limits`, `test_basalt`, `test_remote_script` and `test_remote_text`.
+
+A is `test_first_deployment_opens_the_gateway_only_after_the_engine_passed`, B is
+`test_restart_checks_first_and_starts_nothing_after_a_failure`, both in `test_start_and_check.py`. B starts from a v0.1.0 Deployment, so
+the planned container C is not needed.
+
+| # | Seam | Tests | Acceptance criterion | Uncovered, and why |
+|---|---|---|---|---|
+| 1 | CLI, A | A | AC-14, AC-21 | The unshortened limit: `test_limits.py` checks the values |
+| 2 | CLI, A | A | AC-01, AC-14 | — |
+| 3 | CLI, A | A | AC-23 | — |
+| 4 | CLI, A, Caddy replaced | A | AC-19, the 20 seconds | An open Gateway on a full disk: it is stopped before the record is written. Nginx: same function |
+| 5 | CLI, A | A | AC-01, AC-14 | — |
+| 6 | CLI and script, A | A | AC-41, AC-30 | A name or context that is not valid does not stop the services: not tested, same function and same place as the model path. Whether services are left cannot be told: only read |
+| 7 | CLI, B | B; the sentences in `test_parse.py` | AC-59 | The refusals of saved files with vLLM: same function; its message for an executable that cannot run, and the format of the model folder, are tested in `test_own_processes.py`. That a `deploy` with equal settings checks the folder too: same function |
+| 8 | CLI, B, Caddy replaced | B | AC-59, D4 | A program that appears on a port after the Gateway was started: rare, only read; the process check that finds it is tested in `test_honest_status.py` |
+| 9 | CLI, B | B | AC-59, AC-20 | — |
+| 10 | CLI, B | B | the last criterion, AC-20 | — |
+| 11 | CLI, B, Caddy and `bash` replaced | B | AC-19, AC-30 | A Gateway that answers 401 without a key and lets a wrong key pass: not tested at the start; the same key check is tested with `status` and `verify` in `test_honest_status.py`. It cannot be told whether the Gateway is open: rare, `restart` records, exits 1 and leaves the services alone; only read. That the action `open-gateway` ends with 3 and not another number: the script treats every failure alike |
+| 12 | CLI | `test_own_processes.py`, vLLM; `test_honest_status.py`, another context | AC-20 | — |
+| 13 | CLI | `test_deployment.py`, `test_v010.py`, each Inference Engine | AC-01, the last criterion | `restart` as the first command on a v0.1.0 Deployment with vLLM: B does it with llama.cpp; with vLLM by the scenario of stage 8 and on a rented machine |
+| 14 | CLI: the engine ends by itself | B, llama.cpp; `test_own_processes.py`, vLLM | AC-20, AC-42 | A log that cannot be read, an engine that ran before the command, and the last line left out when more follows: only read. The size of a real log: seen on a rented machine |
+| 15 | CLI: a token with a space or a control character inside | `test_cli.py`, Operator, `deploy` and `switch`; A, Remote Host, first `deploy`; `test_secrets.py`, Remote Host, `switch` | AC-41 | Basalt stops services only after the model is there, so a refusal leaves them alone: only read |
+
+Not tested on their own: settings that cannot be written after a `restart` passed all checks (seen red and green once with a temporary
+assertion); the removal of the partly unpacked Caddy (temporary test); the message about a port on a host where each look is very slow; a first
+`deploy` whose own services cannot all be stopped after a failed check. Real Inference Engines are not part
+of these tests; the entry about the rented machine says what was seen with them.
+
+### 2026-12-27 — stage 8, end to end
+
+Surface: the `risu` program installed from the wheel of 936a10c on Windows, over SSH against throw-away local containers with stand-ins for llama.cpp and
+vLLM and the real Caddy. A script that is not committed drove it: 4 passed, 221 s, exit 0. A first run on 545fda6, before the corrections of the review
+committee, passed too, after two wrong expectations of the script were corrected.
+
+| Step, with llama.cpp and with vLLM | Result |
+|---|---|
+| First `deploy`, the Inference Engine ends while it loads | exit 1; the earlier error and the last 20 lines of its log; no service, no saved settings |
+| First `deploy`, the reply is empty; the same command again | exit 1 and no service; then exit 0, 200 with the key and 401 without |
+| `restart` | exit 0, new processes, the same key |
+| `restart`, the Inference Engine ends while it loads, with the keys in its log | exit 1, all stopped, no key shown; the printed `risu restart`, pasted into PowerShell: exit 0 |
+| `restart`, only the reply fails | exit 1, the services stay; the printed `risu verify`: exit 1, and 0 when the model answers |
+| `restart` with a Gateway that does not check keys | exit 1, all stopped; the printed `risu restart`: exit 0, 401 without a key |
+| `restart` without the saved model file, then with an executable that cannot run | exit 1 both times; the services stay, nothing but the record of the operation is written; exit 0 when it is back |
+| `stop` | exit 0, both ports closed |
+| `restart` as the first command on a Deployment of v0.1.0, then `status`, `verify`, `stop` | exit 0, the same key |
+
+Not covered here: real Inference Engines and GPUs, a real Remote Host, an Operator on macOS or Linux.
