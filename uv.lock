@@ -359,7 +359,7 @@ wheels = [
 ]
 
 [[package]]
-name = "remote-inference-setup"
+name = "risu-llm"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

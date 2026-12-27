@@ -45,7 +45,7 @@ _ENGINE_CHECKS = {
 
 def _version() -> str:
     try:
-        return version("remote-inference-setup")
+        return version("risu-llm")
     except PackageNotFoundError:
         return "unknown"
 
