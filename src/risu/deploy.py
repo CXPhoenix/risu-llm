@@ -162,6 +162,8 @@ def model_settings(
             settings["MODEL_FILE"] = file
         if revision:
             settings["HF_REVISION"] = revision
+        if re.search(r"[\s\x00-\x1f\x7f-\x9f]", token):
+            raise ValueError("環境變數 HF_TOKEN 中間有空白或控制字元，請重新設定")
         if token:
             settings["HF_TOKEN"] = token
     if name:

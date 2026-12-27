@@ -484,17 +484,55 @@ user's advance acceptance of 2026-12-24; the user has not reviewed it.
 | A long line of sequences that are never closed took seconds to clean | Corrected: 64 KiB took 3.3 s, now 0.001 s |
 | Two sentences of the security report said too much; the name of a temporary file in this ticket | Corrected |
 | A Gateway that answers 401 without a key and lets a wrong key pass has no test | In the coverage table |
-| An answer whose status arrives and whose content does not counts as no answer | Known limit, below. `status` and `verify` report a Gateway that does not check keys |
-| A first `deploy` with leftover services and a token that has a space inside stops them before it refuses the token | Not changed: this `deploy` replaces them anyway |
-| `restart` no longer looks for a new, broken index in the folder of a vLLM model whose files did not change | Known limit, below |
+| An answer whose status arrives and whose content does not counts as no answer | Known limit, below |
+| A first `deploy` with leftover services and a token that has a space inside stops them before it refuses the token | Corrected after the confirmation, below |
+| `restart` no longer looks for a new, broken index in the folder of a vLLM model whose files did not change | Corrected after the confirmation, below |
 | A single carriage return inside a key in the log | Not changed: the Inference Engines do not write one |
 | When the load limit ends, only the path of the log is given | Not changed: outside this ticket |
 
-**Known limits, added.** In the look for an open Gateway before the change, an answer whose content does not arrive in time counts as no answer. When all
-recorded files of a vLLM model are unchanged and a broken index was added to its folder, `restart` finds out only after it stopped the services.
+**Known limits, added.** In the look for an open Gateway before the change, an answer whose content does not arrive in time counts as no answer. As
+long as that lasts, `status` and `verify` cannot tell either whether this Gateway checks keys, and say so.
 
 - Seen red first: the limit of reading, the beginning of a key at the end, the text after a sequence that is not closed. Hiding only from 5
   characters on, broken on purpose, is red too; the file was restored to the same SHA-256.
 - That the last line is left out when more follows: only read; no test can hold the log at that moment.
 - Linux (WSL): `test_start_and_check.py`, `test_own_processes.py`, `test_remote_script.py` (18 passed). Before the corrections, on 545fda6: 18 files with
   171 passed. All affected tests run again on the commit with the corrections.
+
+### 2026-12-27 — review committee, confirmation of round 1
+
+On 350912c: Codex confirms the three corrections and asks for three more changes. The master decided to make them, under the user's advance acceptance of
+2026-12-24; the user has not reviewed it.
+
+| Point | Decision |
+|---|---|
+| A very short key that is also the beginning of another secret kept the beginning of that secret at the end of the log from being recognised | Corrected: the end of the last line is looked at before keys are replaced |
+| `main` checks the format of the folder of a vLLM model before a `restart` stops the services | Put back, for `restart` and for a `deploy` with equal settings that starts the Inference Engine. `status` does not change |
+| A token that has a space or a control character inside | A `deploy` or `switch` that downloads is refused before it connects, so no service is stopped. The check on the Remote Host stays |
+
+- Seen red first: all three. Hiding only from 5 characters on, broken on purpose, is red too; the file was restored to the same SHA-256.
+- `test_secrets.py`: the check on the Remote Host is now tested with a token of the Remote Host itself, because the one of the Operator no longer gets there.
+- Linux (WSL): `test_secrets.py` with the new test of `test_cli.py` (12 passed); then `test_start_and_check.py`, `test_own_processes.py`, `test_cli.py`,
+  `test_parse.py`, `test_remote_script.py`, `test_v010.py`, `test_different_settings.py` (95 passed). All affected tests run again on the commit with
+  these corrections.
+
+### 2026-12-27 — real Inference Engines on a rented machine
+
+Run and reported by the master on a new rented machine with Ubuntu 22.04 and one RTX 5090, deleted afterwards. The three small corrections after
+350912c did not run there.
+
+| Inference Engine | Commit, model | Result |
+|---|---|---|
+| llama.cpp, deployed by v0.1.0, `restart` as the first command of this version | 545fda6, Gemma 4 12B Q8_0 | 58 checks passed. 8 failed because the check script was wrong; after its correction 17 more checks passed, and one did not apply: a Deployment existed, so the refusal was the one for different settings |
+| vLLM, first `deploy` | 350912c, Gemma 4 12B FP8-Dynamic | 65 checks passed. One check ended the wrong process and was replaced by the next row |
+| vLLM, ended while it loads | 350912c | 6 checks passed: everything stopped, the next step is named, and `restart` works again |
+| vLLM, deployed by v0.1.0, `restart` as the first command of this version | 350912c | 12 checks passed; the key stays the same, `status` and `verify` are in order |
+
+- **Covered:** the key stays the same; a model file that changed and an executable that is broken are refused, the services stay, and the reason from standard
+  error is shown; a Gateway that does not check keys stops everything; `restart` after a stop; leftover services are stopped before a first `deploy`;
+  no key and no `RISU-FACT` in the output.
+- **GPU memory taken by another program:** with llama.cpp the last 20 lines of the log hold the reason (`cudaMalloc failed: out of memory`). With vLLM they
+  hold only the traceback of the API server; the reason (`ValueError: Free memory on device cuda:0 (4.36/31.36 GiB) …`) is shown only among the
+  earlier errors (V1). `restart` works again once the memory is free.
+- **Real logs:** no part of the API key, with the default log level of llama.cpp, and no internal key. The log of one failed start of vLLM fits in 64 KiB.
+- **Not covered:** a host whose image brings its own `llama-server`, a real vLLM that ends after it had loaded, a full disk.

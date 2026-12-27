@@ -624,7 +624,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert code == 0, out + err
     in_host(name, "sh", "-c", 'echo earlier-start-line >> "$1"', "sh", f"{_APP}/logs/llama.log")
 
-    def exits_on_its_own(reason: str) -> list[str]:
+    def exits_on_its_own(reason: str, secret: str = custom) -> list[str]:
         """restart 因為引擎自己退出而失敗：全部停止，輸出沒有 Key，也沒有回報事實的行。回傳 stderr 各行。"""
         code, out, err = risu("restart", *host)
         lines = err.splitlines()
@@ -632,7 +632,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
         assert any(line.startswith(f"[ERROR] {reason}") for line in lines), out + err
         assert _RESTART_STOPPED in lines and lines[-1] == f"重新啟動：{command('restart')}", out + err
         assert "earlier-start-line" not in out + err, out + err
-        assert shows_no_key(out + err, custom), out + err
+        assert shows_no_key(out + err, secret), out + err
         assert "RISU-FACT\t" not in out + err and "--engine 指定要操作哪一個" not in out + err, out + err
         _assert_no_services(name)
         return lines
@@ -659,14 +659,18 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert "filler-18" not in lines and "" not in lines, lines  # 最多 20 行，空行不算
     assert lines[lines.index("llama 這次啟動較早的錯誤：") + 1] == "ValueError: printed-before-the-last-lines", lines
 
-    # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示；最後一行只寫到 Key 的開頭時，那一段遮掉。
+    # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示；最後一行只寫到
+    # vLLM 內部金鑰的開頭時，那一段遮掉，自訂的 Key 剛好是它更短的開頭也一樣。
     in_host(name, "cp", "-p", server, kept_server)
+    short, internal = "sk-", "sk-" + "Ab1_" * 10 + "xyz"
+    for path, value in ((_KEY, short), (f"{_APP}/secrets/vllm-backend.key", internal)):
+        in_host(name, "sh", "-c", 'umask 077; cat > "$1"', "sh", path, input=f"{value}\n".encode())
     marker = "printed-before-an-immediate-exit"
-    cut = f"cut short: {custom[:4]}"
-    padding = 65536 + 2 - len(custom) - 1 - len(marker) - 1 - len(cut)  # 結尾的 65536 bytes 從 Key 的第三個字開始
+    cut = f"cut short: {internal[:4]}"
+    padding = 65536 + 2 - len(short) - 1 - len(marker) - 1 - len(cut)  # 結尾的 65536 bytes 從 Key 的第三個字開始
     install(name, server, f'case "$1" in --help|--list-devices) exec {kept_server} "$@" ;; esac\n'
-            f'printf %s {custom}; head -c {padding} /dev/zero | tr "\\0" z; echo; echo {marker}; printf %s "{cut}"; exit 1')
-    lines = exits_on_its_own("llama 立即退出")
+            f'printf %s {short}; head -c {padding} /dev/zero | tr "\\0" z; echo; echo {marker}; printf %s "{cut}"; exit 1')
+    lines = exits_on_its_own("llama 立即退出", internal)
     assert marker in lines and not any("zzz" in line for line in lines), lines
     assert "cut short: [REDACTED]" in lines, lines
 
@@ -675,4 +679,4 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     subprocess.run(["docker", "update", *limit, name], check=True, capture_output=True)
     in_host(name, "ln", "-sf", "/dev/zero", f"{_APP}/logs/llama.log")
     install(name, server, f'case "$1" in --help|--list-devices) exec {kept_server} "$@" ;; esac\nexit 1')
-    exits_on_its_own("llama 立即退出")
+    exits_on_its_own("llama 立即退出", internal)

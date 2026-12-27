@@ -290,6 +290,16 @@ def test_a_foreign_process_on_a_port_is_named_and_left_alone(
         assert services() == running
         in_host(name, "cp", "-p", kept, program)
 
+        # 載入時的檔案都沒變，模型目錄多了一個壞掉的索引：停止任何服務之前就停下，說出原因。
+        index = f"{model_path}/model.safetensors.index.json"
+        broken = b'{"weight_map": {"layer": "gone.safetensors"}}'
+        in_host(name, "sh", "-c", 'cat > "$1"', "sh", index, input=broken)
+        code, out, err = risu("restart", *host)
+        assert code == 1, out + err
+        assert "[ERROR] safetensors 索引不完整或缺少對應的權重分片。" in err.splitlines(), out + err
+        assert services() == running
+        in_host(name, "rm", index)
+
     # 引擎被強制結束，它的 port 被占住，自己的 Gateway 還在。
     engines = pids_named(name, process)
     assert engines

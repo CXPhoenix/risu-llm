@@ -199,6 +199,21 @@ def test_a_rejected_value_holding_the_hugging_face_token_is_not_shown(option):
     assert option in err and "at-[REDACTED]" in err and _TOKEN not in err, err
 
 
+@pytest.mark.parametrize("command", ["deploy", "switch"])
+@pytest.mark.parametrize("inside", [" ", "\x7f"], ids=["blank", "control character"])
+def test_a_token_that_cannot_be_used_is_rejected_before_connecting(command, inside):
+    env = {"HF_TOKEN": f" hf_madeup{inside}operator\n"}
+    download = ("--repo", "owner/repo", "--file", "m.gguf")
+    code, out, err = risu(command, "root@127.0.0.1", "--port", "1", *download, env=env)
+
+    assert (code, out) == (2, "")
+    assert err.splitlines() == ["參數錯誤：環境變數 HF_TOKEN 中間有空白或控制字元，請重新設定"], err
+
+    # 不下載模型時用不到 token：照常連線。
+    code, out, err = risu(command, "root@127.0.0.1", "--port", "1", "--model-path", "/models/m.gguf", env=env)
+    assert "連線失敗" in err and "HF_TOKEN" not in err, out + err
+
+
 def test_vllm_does_not_accept_a_file_name():
     code, _, err = risu(
         "deploy", "root@127.0.0.1", "--port", "1", "--engine", "vllm",
