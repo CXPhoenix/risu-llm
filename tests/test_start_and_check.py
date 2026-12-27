@@ -263,8 +263,8 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     assert [pids_named(name, "llama-server"), pids_named(name, "caddy*")] == running, out + err
     assert _STOPPING not in err, out + err
 
-    # 要下載，而主機自己的 token 中間有空白：同樣在停止任何服務之前拒絕，不顯示它。
-    add = 'cp /etc/environment /root/environment.own && echo "HF_TOKEN=hf_madeup blank" >> /etc/environment'
+    # 要下載，而主機自己的 token 中間有空白（這裡是不換行空白）：同樣在停止任何服務之前拒絕，不顯示它。
+    add = 'cp /etc/environment /root/environment.own && echo "HF_TOKEN=hf_madeup\u00a0blank" >> /etc/environment'
     in_host(name, "sh", "-c", add)
     code, out, err = risu(*downloaded)
     in_host(name, "sh", "-c", "cat /root/environment.own > /etc/environment")

@@ -121,12 +121,13 @@ if [[ "$ACTION" == stop ]]; then
 fi
 # 首次 deploy：之前留下的服務在建立環境與下載之前停止；停不掉就不繼續。
 if [[ "$ACTION" == deploy ]] && ! risu_saved classic; then
-  # 停止之前先看下載要用的 token（不下載時 RISU 已經移除它）；和 manager.py 一樣先去掉 CR、LF 與頭尾空白。
+  # 停止之前先看下載要用的 token（不下載時 RISU 已經移除它）。規則和 manager.py 的 HUB_TOKEN 與 download() 相同，
+  # 改的時候兩邊一起改。token 只經 stdin 交給 Python。
   [[ "${HF_TOKEN:-}" == *[![:space:]]* ]] || HF_TOKEN="${HUGGING_FACE_HUB_TOKEN:-}"
-  HF_TOKEN="${HF_TOKEN//[$'\r\n']/}"
-  HF_TOKEN="${HF_TOKEN#"${HF_TOKEN%%[![:space:]]*}"}"
-  HF_TOKEN="${HF_TOKEN%"${HF_TOKEN##*[![:space:]]}"}"
-  [[ ! "$HF_TOKEN" =~ [[:space:][:cntrl:]] ]] || { echo 'Hugging Face token 含有空白或控制字元，請重新設定。' >&2; exit 1; }
+  printf '%s' "$HF_TOKEN" | python3 -IB -c '
+import re, sys
+token = sys.stdin.buffer.read().decode("utf-8", "replace").replace("\r", "").replace("\n", "").strip()
+sys.exit(1 if re.search(r"[\s\x00-\x1f\x7f-\x9f]", token) else 0)' || { echo 'Hugging Face token 含有空白或控制字元，請重新設定。' >&2; exit 1; }
   rc=0
   risu_services classic || rc=$?
   if (( rc != 1 )); then

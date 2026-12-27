@@ -527,9 +527,21 @@ On dc5bc3e: Codex asks for two more changes. The master decided to make them and
 | A token of the Remote Host itself that has a space or a control character inside stopped leftover services before the first `deploy` refused it | Corrected: refused before a service is stopped. The token is not given to any program for this |
 
 - **Known cost:** if a custom key holds a common word (for example `room`), an unfinished last line with that word is not shown.
+- **Known limit:** when a terminal sequence took the beginning of a key and the line ends after only three more of its characters, these three are shown.
 - Seen red first: the token of the Remote Host, and each of the two ways on its own.
 - Linux (WSL): `test_secrets.py` with the test of the first `deploy` (9 passed); then `test_start_and_check.py`, `test_own_processes.py`, `test_cli.py`,
   `test_remote_script.py`, `test_remote_text.py`, `test_v010.py` (70 passed). All affected tests run again on the commit with these corrections.
+
+### 2026-12-27 — review committee, third confirmation
+
+On b9fc582: Codex confirms how the log is hidden and asks for one more change, which the master decided to make under the user's advance acceptance of
+2026-12-24; the user has not reviewed it. The check of the token of the Remote Host before leftover services are stopped now follows the same rule as
+the check before the download, for every kind of space and with every locale. The token reaches the check through standard input only.
+
+- Seen red first: a no-break space inside the token.
+- The same results with the locales C and C.UTF-8, seen once in a container: 9 tokens, among them one with no-break spaces only around it, which is accepted.
+- Linux (WSL): `test_secrets.py` with the test of the first `deploy` (9 passed); then `test_start_and_check.py`, `test_own_processes.py`,
+  `test_own_scripts.py`, `test_remote_script.py`, `test_remote_text.py` (27 passed). All affected tests run again on the commit with this correction.
 
 ### 2026-12-27 — real Inference Engines on a rented machine
 

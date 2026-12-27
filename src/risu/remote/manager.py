@@ -1272,6 +1272,7 @@ def download(conf, recheck=False):
     for handler in logging.getLogger('huggingface_hub').handlers:
         handler.addFilter(hide_token)
     token = HUB_TOKEN or None
+    # 首次 deploy 停止服務之前，deploy_student_llama.sh 先做同樣的檢查：改的時候兩邊一起改。
     if re.search(r'[\s\x00-\x1f\x7f-\x9f]', HUB_TOKEN):
         raise ValueError('Hugging Face token 含有空白或控制字元，請重新設定。')
     if conf.get('engine') == 'vllm':
