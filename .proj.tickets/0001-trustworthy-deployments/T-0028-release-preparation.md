@@ -3,7 +3,7 @@ id: T-0028
 title: "Release preparation for v0.2.0"
 epic: 0001-trustworthy-deployments
 status: todo
-blocked_by: [T-0023, T-0026, T-0027]
+blocked_by: [T-0023, T-0026, T-0027, T-0030]
 ---
 
 ## Context
