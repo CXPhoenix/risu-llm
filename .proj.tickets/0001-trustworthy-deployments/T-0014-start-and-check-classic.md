@@ -439,3 +439,35 @@ unusable key file), T-0021 (an environment for downloads that was only partly cr
   `test_different_settings.py`, `test_v010.py`, `test_shortened_limits.py` (11 passed), `test_key.py`, `test_secrets.py` (20 passed). After
   that the log is read to its end instead of up to a limit, and a comment was corrected; `test_start_and_check.py` and the vLLM test of
   `test_own_processes.py` that shows the log ran again on the final content (3 passed).
+
+### 2026-12-27 — second review of the corrections, and what followed
+
+One fresh read-only reviewer read fb22108 to dcf7291 and ran nothing: nothing high, 1 medium, 6 low. Two of the findings concern the log format of
+the Inference Engines; they were compared with the source of llama.cpp b12864 and vLLM v0.24.0. Decided by the master under the user's advance
+acceptance of 2026-12-24; the user has not reviewed them.
+
+| # | Finding (severity) | Decision |
+|---|---|---|
+| V1 | When a process that vLLM started fails, the last 20 lines of the log only refer to a cause above them (medium) | Corrected: up to 3 earlier error lines of this start are shown before them |
+| V2 | An Inference Engine that ends after it had loaded, during the checks, showed no log (low) | Corrected |
+| V3 | llama.cpp has a line with the last characters of a key (low) | Not changed: it is only written at a log level that RISU does not use |
+| V4 | A first `deploy` and a `switch` named `risu switch` as a way out (low) | Corrected: only when the saved settings are used |
+| V5 | An executable whose `--help` fails gave no reason, which the entry above claims (low) | Corrected: the last line it wrote is shown |
+| V6 | No test needed the step that reads the keys again before the log is shown; one sentence of the security report said too much (low) | Corrected |
+| V7 | A missing `vllm` did not name `risu prepare --engine vllm` (low, also on `main`) | Corrected |
+
+- **Earlier error lines** are lines with the name of an exception and its text. The earliest are taken, the same text once, none that is already
+  among the last 20 lines. They are hidden and cut like the others. Reading stays limited to the last 64 KiB; a log in the format of vLLM with
+  three tracebacks took 13 KB in the test. The size with a real vLLM is seen in the tests on a rented machine.
+- The log is shown when the Inference Engine that this start began no longer listens on its port, also while the process that watches vLLM still ends
+  what is left. It is not shown for an engine that already ran before.
+- **Known limit, added.** A secret in the log that RISU does not know is not hidden.
+- Seen red first because the behaviour was missing: the earlier error lines with both Inference Engines; the log of an engine that ends during the
+  checks, with both; the sentence without `risu switch`, with both; the reason of llama.cpp for a `--help` that fails.
+- Passed at once and seen red with the guarded point broken on purpose: which errors are listed (the same text once, none that is among the last
+  lines, at most three, the earliest), comparing before cutting and without spaces at the end, reading the keys again before the log is shown, the
+  log shown once, no log while the engine still listens, no reason for a `--help` that ends with 0, no empty parentheses, the sentence for a missing
+  `vllm`, the reason of vLLM. Each file was restored to the same SHA-256.
+- Not tested: that no log is shown for an engine that ran before the command.
+- Linux (WSL), final content: `test_start_and_check.py`, `test_own_processes.py` (9 passed), `test_different_settings.py`, `test_v010.py`,
+  `test_remote_script.py`, `test_parse.py` (44 passed). All affected tests with coverage follow on the commit that contains the current `main`.

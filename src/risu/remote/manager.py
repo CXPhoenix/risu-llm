@@ -251,17 +251,18 @@ def vllm_binary(old, conf):
     candidates = [explicit] if explicit else [(old or {}).get('binary'), shutil.which('vllm')]
     binary = next((str(Path(p).resolve()) for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
     if not binary:
-        raise RuntimeError('找不到 vllm。請使用已安裝相容 CUDA vLLM 的映像，或設定 VLLM_BIN 為其完整路徑。')
+        raise RuntimeError('找不到 vllm。請先在自己的電腦執行 risu prepare --engine vllm。')
     check_vllm(binary, conf)
     return binary
 
 
-def check_vllm(binary, conf):
+def check_vllm(binary, conf, saved=False):
+    """saved：檢查的是保存的執行檔，多給一條用 switch 重新指定模型的出路。"""
     required = ['--host', '--port', '--served-model-name', '--max-model-len', '--max-num-seqs', '--load-format', '--api-key']
     required.extend(flag for flag, _ in vllm_memory_options(conf))
     failed = 'vllm serve 缺少必要參數或無法執行'
-    remedy = ('；請先在自己的電腦執行 risu prepare --engine vllm，再試一次；'
-              '仍然失敗時，用 risu switch --engine vllm 重新指定模型。')
+    remedy = '；請先在自己的電腦執行 risu prepare --engine vllm，再試一次' + (
+        '；仍然失敗時，用 risu switch --engine vllm 重新指定模型。' if saved else '。')
     for option in ('--help=all', '--help'):
         try:
             result = subprocess.run([binary, 'serve', option], capture_output=True, text=True, timeout=120, env=clean_env())
@@ -269,7 +270,7 @@ def check_vllm(binary, conf):
             raise RuntimeError(f'{failed}（{exc}）{remedy}') from exc
         if result.returncode == 0 and all(flag in result.stdout + result.stderr for flag in required):
             return
-    raise RuntimeError(failed + remedy)
+    raise RuntimeError(failed + (stderr_reason(result.stderr) if result.returncode else '') + remedy)
 
 
 def server_binary(old):
@@ -285,17 +286,17 @@ def server_binary(old):
     return binary, check_server(binary)
 
 
-def check_server(binary):
-    """llama-server 要能執行、有需要的參數、看得到 CUDA 裝置；回傳 --help 的內容。"""
+def check_server(binary, saved=False):
+    """llama-server 要能執行、有需要的參數、看得到 CUDA 裝置；回傳 --help 的內容。saved 同 check_vllm。"""
     failed = 'llama-server --help 執行失敗'
-    remedy = '；請先在自己的電腦執行 risu prepare，再試一次；仍然失敗時，用 risu switch 重新指定模型。'
+    remedy = '；請先在自己的電腦執行 risu prepare，再試一次' + ('；仍然失敗時，用 risu switch 重新指定模型。' if saved else '。')
     try:
         help_result = subprocess.run([binary, '--help'], capture_output=True, text=True, timeout=45, env=clean_env())
     except OSError as exc:
         raise RuntimeError(f'{failed}（{exc}）{remedy}') from exc
     help_text = help_result.stdout + help_result.stderr
     if help_result.returncode:
-        raise RuntimeError(failed + remedy)
+        raise RuntimeError(failed + stderr_reason(help_result.stderr) + remedy)
     required = ['--api-key-file', '--alias', '--parallel', '--model', '--host', '--port', '--ctx-size', '--n-gpu-layers', '--list-devices']
     missing = [flag for flag in required if flag not in help_text]
     if missing:
@@ -496,20 +497,28 @@ def owned(kind):
 ESCAPES = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]'
                      r'|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)'
                      r'|\x1b[ -/]*[0-~]')
+# 例外的訊息行；名稱只從字的開頭比對，很長的一行才不會比很久。
+ERROR_TEXT = re.compile(r'(?<![\w.])[\w.]+(?:Error|Exception): .*\S')
 
 
 def log_line(raw):
-    """日誌的一行整理成可以顯示的：去掉跳脫序列與控制字元，再遮蔽，最後才截短。"""
+    """日誌的一行整理成可以顯示的：去掉跳脫序列與控制字元，再遮蔽；截短由呼叫端在最後做。"""
     line = raw.decode(errors='replace')
     text = ''.join(c for c in ESCAPES.sub('', line) if c in '\t\r' or unicodedata.category(c) not in ('Cc', 'Cf'))
     # 跳脫序列吃掉 Key 的開頭時，剩下的部分認不出來：整行不顯示。
     if any(line.count(secret) > text.count(secret) for secret in HIDDEN):
         return '[REDACTED]'
-    return shown(text)[:300]
+    return shown(text)
+
+
+def stderr_reason(text):
+    """stderr 最後一行非空白的內容，整理方式同日誌，放進括號；沒有就是空的。"""
+    lines = [line.strip() for line in map(log_line, text.encode().split(b'\n'))]
+    return next((f'（{line[:300]}）' for line in reversed(lines) if line), '')
 
 
 def show_log(kind, since):
-    """引擎自己退出時，把這次啟動寫下的最後幾行日誌寫到 stderr；讀不到就不寫。"""
+    """引擎自己退出時，把這次啟動較早的錯誤與最後幾行日誌寫到 stderr；讀不到就不寫。"""
     # 這次啟動才建立的 Key 與 vLLM 的內部金鑰也要照值遮蔽。
     for read in (usable_key, lambda: (APP / 'secrets/vllm-backend.key').read_text().strip()):
         with contextlib.suppress(Exception):
@@ -520,9 +529,19 @@ def show_log(kind, since):
         log.seek(start - (start > since))
         # 讀取起點被移到後面時，第一段是不完整的一行（或空的）：丟掉；結尾讀到底。兩者都是為了不露出半把 Key。
         rows = log.read().split(b'\n')[int(start > since):]
-        if lines := [line for line in map(log_line, rows) if line.strip()][-20:]:
+        if lines := [line for line in map(log_line, rows) if line.strip()]:
+            # 真正的原因常在最後 20 行之前。同樣的錯誤文字取最早的一行，最後 20 行已有的不列。
+            errors = {}
+            for line in lines:
+                if found := ERROR_TEXT.search(line):
+                    errors.setdefault(found[0], line)
+            for found in filter(None, map(ERROR_TEXT.search, lines[-20:])):
+                errors.pop(found[0], None)
+            if errors:
+                say(f'{kind} 這次啟動較早的錯誤：')
+                print(*(line[:300] for line in list(errors.values())[:3]), sep='\n', file=sys.stderr, flush=True)
             say(f'{kind} 這次啟動的日誌最後幾行：')
-            print('\n'.join(lines), file=sys.stderr, flush=True)
+            print(*(line[:300] for line in lines[-20:]), sep='\n', file=sys.stderr, flush=True)
 
 
 def spawn(kind, cmd, environment=None):
@@ -835,6 +854,7 @@ def check_saved(conf, running):
 
 
 def start_backend(conf):
+    """回傳這次啟動引擎之前的日誌大小；引擎原本就在執行時是 None。"""
     if conf.get('engine') == 'vllm':
         since = None
         if not owned('vllm'):
@@ -859,7 +879,7 @@ def start_backend(conf):
             conf['model_files'] = model_files(conf)
             since = spawn('vllm', cmd, environment=env)
         wait_for('vllm', BACKEND, '/health', 200, since)
-        return
+        return since
     if owned('vllm'):
         raise RuntimeError('舊 vLLM 後端仍在執行。')
     if owned('llama'):
@@ -883,6 +903,7 @@ def start_backend(conf):
                 if (b'failed to initialize speculative decoding context' in line or
                         b'speculative decoding not supported by this context' in line):
                     raise RuntimeError(f'{spec} 推測解碼初始化失敗。請核對模型配對與 logs/llama.log。')
+    return since
 
 
 def check_process(conf, found=None, engine_only=False):
@@ -1177,26 +1198,34 @@ def start_and_check(conf, key, label, reply_may_fail=False):
         if problems:
             raise RuntimeError(name + '沒有通過。')
 
-    start_backend(conf)
-    with services_kept(conf, label, engine_only=True):
-        found = service_states(conf)
-        require('程序檢查', 'process', check_process(conf, found, engine_only=True))
-        require('模型檢查', 'model', check_model(conf, key, found))
-        say('執行一次短推論……')
-        reply = check_reply(conf, key, BACKEND)
-        if reply and reply_may_fail:
-            report('reply', reply, label)
-        else:
-            require('回覆檢查', 'reply', reply)
-            say('Chat Completion 最終文字回覆驗證通過。')
+    since = start_backend(conf)
     try:
-        start_gateway(conf)
-    except OpenGateway as opened:
-        require('Key 檢查', 'key', [('open', 'models', 'none', opened.status)])
-    with services_kept(conf, label):
-        found = service_states(conf)
-        require('程序檢查', 'process', check_process(conf, found))
-        require('Key 檢查', 'key', check_key(conf, key, found))
+        with services_kept(conf, label, engine_only=True):
+            found = service_states(conf)
+            require('程序檢查', 'process', check_process(conf, found, engine_only=True))
+            require('模型檢查', 'model', check_model(conf, key, found))
+            say('執行一次短推論……')
+            reply = check_reply(conf, key, BACKEND)
+            if reply and reply_may_fail:
+                report('reply', reply, label)
+            else:
+                require('回覆檢查', 'reply', reply)
+                say('Chat Completion 最終文字回覆驗證通過。')
+        try:
+            start_gateway(conf)
+        except OpenGateway as opened:
+            require('Key 檢查', 'key', [('open', 'models', 'none', opened.status)])
+        with services_kept(conf, label):
+            found = service_states(conf)
+            require('程序檢查', 'process', check_process(conf, found))
+            require('Key 檢查', 'key', check_key(conf, key, found))
+    except Exception:
+        # 這次啟動的引擎不再監聽它的 port（監管程序可能還在收工作程序）：在原本的錯誤之前印出它的日誌。
+        # 問不到狀態時不印，原本的錯誤照常丟出。
+        with contextlib.suppress(Exception):
+            if since is not None and service_states(conf)[0]['engine'][0] != 'listening':
+                show_log('vllm' if conf.get('engine') == 'vllm' else 'llama', since)
+        raise
     return reply
 
 
@@ -2126,9 +2155,9 @@ def main(action, value=None):
     if reused and (restart_backend or not was_llama):
         # 只檢查保存的那一個：LLAMA_SERVER_BIN、VLLM_BIN 不取代它。
         if engine == 'vllm':
-            check_vllm(target['binary'], target)
+            check_vllm(target['binary'], target, saved=True)
         else:
-            check_server(target['binary'])
+            check_server(target['binary'], saved=True)
     try:
         interrupts = was_gateway or (restart_backend and was_llama)
         if action == 'restart':  # 腳本在操作之前由程序判斷的狀態

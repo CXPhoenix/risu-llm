@@ -106,7 +106,7 @@ finally:
 | `refuse-reasoning-field` | 帶有效 Key、帶著 `reasoning_effort` 欄位的對話請求記下 `chat` 後回 400；不帶該欄位的照常回覆 |
 | `reply-text` | 帶有效 Key 的對話請求以 200 回覆這段文字（在 `reply-delay` 之後） |
 | `worker` | 引擎啟動時多開一個不理會 SIGTERM、環境是空的子程序，程序名稱是 `engine-worker`。引擎啟動前設定 |
-| `log-text` | 記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束；`llama-server` 與 `vllm` 寫完過 1 秒才結束。引擎啟動前設定 |
+| `log-text` | 記下 `started` 後把這段文字寫到 stderr（也就是記錄檔），以 1 結束；`llama-server` 與 `vllm` 寫完過 1 秒才結束。換行照原樣（含 CRLF）。引擎啟動前設定 |
 
 事件紀錄在 `/opt/risu-test/log/<替身>.jsonl`，事件有 `started`、`listening`、`ending`（`linger` 生效時收到 SIGTERM）、`chat`（`stream` 表示是否串流，`max_tokens` 是請求要的 token 數，`reasoning_field` 是請求裡 `reasoning_effort` 的值，沒有帶是 null）、`models`（`models-delay` 生效時）、`health`（載入中回 503 或不回應的也記；`authorization` 表示請求有沒有帶 `Authorization`），不記 Key。時間是容器的 monotonic clock，量間隔時用 `probes.clock()` 取同一個時鐘，不要用系統時間。
 

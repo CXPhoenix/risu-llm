@@ -22,7 +22,7 @@ BEHAVIOUR = "/opt/risu-test/behaviour"
 def behaviour(name):
     """測試放的行為檔內容；沒有這個檔是 None。"""
     try:
-        with open(f"{BEHAVIOUR}/{name}") as file:
+        with open(f"{BEHAVIOUR}/{name}", newline="") as file:  # log-text 的 CRLF 照原樣
             return file.read().strip()
     except FileNotFoundError:
         return None

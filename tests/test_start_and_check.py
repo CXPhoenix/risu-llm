@@ -52,6 +52,11 @@ exec /usr/bin/bash "$@"
 '''
 
 
+def _append_to_engine_log(container: str, line: str) -> None:
+    """引擎替身不寫日誌：由測試把一行附加到它的日誌。"""
+    in_host(container, "sh", "-c", 'echo "$1" >> "$2"', "sh", line, f"{_APP}/logs/llama.log")
+
+
 def _wait_for_event(container: str, stand_in: str, event: str, since: float, run) -> float:
     """等到替身在 since 之後記下 event，回傳那個時間。"""
     deadline = time.monotonic() + 120
@@ -160,6 +165,7 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     try:
         _wait_for_event(name, "llama-server", "chat", 0, run)
         assert GATEWAY_PORT not in listening_ports(name)
+        _append_to_engine_log(name, "printed-while-the-engine-is-still-running")
         set_behaviour(name, "reply-text", _EMPTY_REPLY)
         clear_behaviour(name, "reply-delay")
         code, out, err = run.wait()
@@ -170,6 +176,7 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     assert code == 1, out + err
     assert "回覆檢查沒有通過：模型的回覆是空的。" in err.splitlines(), out + err
     assert _DEPLOY_AGAIN in err.splitlines(), out + err
+    assert "這次啟動的日誌" not in out + err, out + err  # 引擎沒有自己退出
     _assert_all_stopped(name)
     assert shows_no_key(out + err, key), out + err
 
@@ -297,6 +304,14 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     _assert_all_stopped(name)
     assert shows_no_key(out + err, key), out + err
 
+    # 首次 deploy 選到的執行檔執行不起來：只叫人 prepare；stderr 沒有內容時不附原因。
+    install(name, "/usr/local/bin/llama-server", "exit 1")
+    code, out, err = risu(*downloaded)
+    assert code == 1, out + err
+    refused = "[ERROR] llama-server --help 執行失敗；請先在自己的電腦執行 risu prepare，再試一次。"
+    assert refused in err.splitlines(), out + err
+    _assert_all_stopped(name)
+
 
 def _older_model(container: str, key: str) -> str:
     """載入中的模型路徑；它的內容要是下載站舊版的。"""
@@ -380,6 +395,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     lines = err.splitlines()
     assert code == 1, out + err
     assert "回覆檢查沒有通過：模型的回覆是空的。" in lines, out + err
+    assert "這次啟動的日誌" not in out + err, out + err
     assert "服務已重新啟動並留著執行，但沒有得到可用的回覆。" in lines, out + err
     assert lines[-1] == f"再確認一次：{command('verify')}", out + err
     assert len(pids_named(name, "llama-server")) == len(pids_named(name, "caddy*")) == 1, out + err
@@ -397,6 +413,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     try:
         _wait_for_event(name, "llama-server", "chat", since, run)
         (engine,) = pids_named(name, "llama-server")
+        _append_to_engine_log(name, "printed-while-the-reply-was-being-checked")
         send_signal(name, engine, "KILL")
         code, out, err = run.wait()
     finally:
@@ -409,6 +426,10 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert lines[-1] == f"重新啟動：{command('restart')}", out + err
     _assert_no_services(name)
     assert in_host(name, "cat", f"{_APP}/logs/caddy.log") == gateway_log
+    # 引擎載入之後才自己退出：同樣印出這次啟動的日誌，一次，在錯誤之前。
+    assert lines.count("llama 這次啟動的日誌最後幾行：") == 1, out + err
+    error = next(number for number, line in enumerate(lines) if line.startswith("[ERROR] "))
+    assert lines.index("printed-while-the-reply-was-being-checked") < error, out + err
 
     def change_record() -> dict[str, str]:
         """主機上最後一次操作的紀錄。"""
@@ -465,7 +486,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert services() == running
 
     def cannot_run(reason: str = "") -> None:
-        """restart 因為保存的執行檔執行不起來而停下：服務不動，說出出路。reason 是系統給的原因。"""
+        """restart 因為保存的執行檔執行不起來而停下：服務不動，說出出路。reason 是系統或執行檔給的原因。"""
         code, out, err = risu("restart", *host)
         assert code == 1, out + err
         assert err.splitlines()[-2:] == [
@@ -476,8 +497,9 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
         assert services() == running
         assert last_change() == ("restart", "failed")
 
-    install(name, server, f'case "$1" in --help) exit 1 ;; esac\nexec {kept_server} "$@"')
-    cannot_run()
+    failing = r"printf 'first line\n\033[31merror while loading shared libraries: libcuda.so.1\033[0m\n\n' >&2"
+    install(name, server, f'case "$1" in --help) {failing}; exit 1 ;; esac\nexec {kept_server} "$@"')
+    cannot_run("（error while loading shared libraries: libcuda.so.1）")
     missing = "#!/opt/risu-test/nothing\n"  # 執行檔在，而它指定的程式不在
     in_host(name, "sh", "-c", 'printf %s "$1" > "$2"', "sh", missing, server)
     cannot_run(f"（[Errno 2] No such file or directory: '{server}'）")
@@ -616,6 +638,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
         return lines
 
     written = [
+        "ValueError: printed-before-the-last-lines",
         *(f"filler-{number:02d}" for number in range(1, 31)),
         "",
         f"api key: {custom}",
@@ -633,6 +656,7 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
                  "x" * 287 + "[REDACTED]", "RISU-FACT engine-needed", "filler-18"):
         assert line in lines, (line, lines)
     assert "filler-17" not in lines and "" not in lines, lines  # 最多 20 行，空行不算
+    assert lines[lines.index("llama 這次啟動較早的錯誤：") + 1] == "ValueError: printed-before-the-last-lines", lines
 
     # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示。
     in_host(name, "cp", "-p", server, kept_server)
