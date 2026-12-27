@@ -2,7 +2,7 @@
 id: T-0014
 title: "Start and check, `restart` and the first `deploy`: llama.cpp and vLLM"
 epic: 0001-trustworthy-deployments
-status: review
+status: done
 blocked_by: [T-0003, T-0008, T-0012]
 ---
 
@@ -622,3 +622,12 @@ committee, passed too, after two wrong expectations of the script were corrected
 | `restart` as the first command on a Deployment of v0.1.0, then `status`, `verify`, `stop` | exit 0, the same key |
 
 Not covered here: real Inference Engines and GPUs, a real Remote Host, an Operator on macOS or Linux.
+
+### 2026-12-27 — final gate and merged
+
+Final gate at 00c8757, clean tree, no test failed or skipped: 308 tests on Linux (two processes, 1586 s, exit 0, coverage of the Operator's side 98 %) and 194
+tests of the Operator's side on Windows (56 s, exit 0).
+
+Merged into the local `main` at 1195957 with `--no-ff`; not pushed. The user authorised local merges for T-0010 to T-0019 on the condition of a review
+against the global context, a committee of several models and a complete test run. All three members agreed. The code and tests on `main` equal the
+gated commit, so the suite was not run again.
