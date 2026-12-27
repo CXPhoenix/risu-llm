@@ -202,3 +202,29 @@ It means:
 - The master has read the difference, README, release note and publishing steps, with nothing to change.
 
 Still open: the run on a real Ubuntu 22.04 for both versions, the tests of `release/v0.1.1`, and the final gate.
+
+### 2026-12-27: run on a real Ubuntu 22.04
+
+Done and reported by the master on a rented host: new Ubuntu 22.04.5, glibc 2.35, RTX 5090. Before the first run there was no RISU folder and no `libc6`
+2.39 file on it, and no file was put there in advance. Surface: the `risu` CLI over SSH.
+
+| Step | c2183a1 (the change on `main`) | 0.1.1 wheel (SHA-256 `7285867427f8...`) |
+|---|---|---|
+| `prepare`, llama.cpp | exit 0, 51 s | exit 0, 50 s |
+| SHA-256 of the three packages in the cache of llama.cpp | equal to the pinned values | equal |
+| `preflight`, llama.cpp | exit 0 | exit 0 |
+| first `deploy`, llama.cpp (Gemma 4 12B Q8_0) | exit 0, 58 s | exit 0, 19 s |
+| `verify`, `stop` | exit 0 | exit 0 |
+| first `deploy`, Basalt (Gemma 4 12B F8) | exit 0, 229 s | exit 0, 136 s |
+| SHA-256 of the three packages in the cache of Basalt | equal | equal |
+| `verify`, `stop` | exit 0 | exit 0 |
+
+c2183a1 passed 13 checks and 0.1.1 passed 12, none failed; the one check fewer is the clean-up. Both runs used the same host, one after the other. What
+RISU had created in `/workspace` was removed in between. Caches of tools outside `/workspace` may have stayed, which may be why the second run was
+faster. The host is deleted.
+
+The product and the tests in the present HEAD equal c2183a1, so the result holds for it.
+
+**Not covered:** a download that really fails, vLLM, and a host that already has the packages from before.
+
+Still open: the tests of `release/v0.1.1` and the final gate.
