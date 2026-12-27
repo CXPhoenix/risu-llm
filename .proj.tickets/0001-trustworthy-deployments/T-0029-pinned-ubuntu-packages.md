@@ -228,3 +228,20 @@ The product and the tests in the present HEAD equal c2183a1, so the result holds
 **Not covered:** a download that really fails, vLLM, and a host that already has the packages from before.
 
 Still open: the tests of `release/v0.1.1` and the final gate.
+
+### 2026-12-27: final gate
+
+Released by the master for 3a9b0dfc8962d7a214aff6b5c0e2489b8140d873, which contains `main` at ecdd1d7. Clean tree before and after.
+
+| Part | Command | Result |
+|---|---|---|
+| Linux (WSL), everything | `uv run pytest -n 2 --cov=risu --cov-report=term-missing` | 300 passed in 1380.69 s, exit 0; coverage 98 % (968 statements, 17 missed) |
+| Windows, the Operator's side | `uv run pytest -n 2 tests/test_cli.py tests/test_core.py tests/test_parse.py tests/test_remote_text.py tests/test_terminal.py` | 188 passed in 65.36 s, exit 0 |
+
+Two processes instead of four, because less than 4 GB of memory was free. No failure and no second run. The clock of WSL was measured every second during
+the Linux part: largest step 0.034 s. The coverage figure is for the Python code; the change itself is in two Bash scripts, for which the coverage report
+table above holds unchanged.
+
+The tests of `release/v0.1.1` are separate and do not affect this merge.
+
+READY TO MERGE at 3a9b0dfc8962d7a214aff6b5c0e2489b8140d873
