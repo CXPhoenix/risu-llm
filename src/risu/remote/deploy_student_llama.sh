@@ -121,6 +121,12 @@ if [[ "$ACTION" == stop ]]; then
 fi
 # 首次 deploy：之前留下的服務在建立環境與下載之前停止；停不掉就不繼續。
 if [[ "$ACTION" == deploy ]] && ! risu_saved classic; then
+  # 停止之前先看下載要用的 token（不下載時 RISU 已經移除它）；和 manager.py 一樣先去掉 CR、LF 與頭尾空白。
+  [[ "${HF_TOKEN:-}" == *[![:space:]]* ]] || HF_TOKEN="${HUGGING_FACE_HUB_TOKEN:-}"
+  HF_TOKEN="${HF_TOKEN//[$'\r\n']/}"
+  HF_TOKEN="${HF_TOKEN#"${HF_TOKEN%%[![:space:]]*}"}"
+  HF_TOKEN="${HF_TOKEN%"${HF_TOKEN##*[![:space:]]}"}"
+  [[ ! "$HF_TOKEN" =~ [[:space:][:cntrl:]] ]] || { echo 'Hugging Face token 含有空白或控制字元，請重新設定。' >&2; exit 1; }
   rc=0
   risu_services classic || rc=$?
   if (( rc != 1 )); then

@@ -516,9 +516,24 @@ On 350912c: Codex confirms the three corrections and asks for three more changes
   `test_parse.py`, `test_remote_script.py`, `test_v010.py`, `test_different_settings.py` (95 passed). All affected tests run again on the commit with
   these corrections.
 
+### 2026-12-27 — review committee, second confirmation
+
+On dc5bc3e: Codex asks for two more changes. The master decided to make them and to add no further rule of this kind, under the user's advance acceptance of
+2026-12-24; the user has not reviewed it.
+
+| Point | Decision |
+|---|---|
+| Two more ways in which a key that was not written to its end could be shown in part | Corrected with one simpler rule instead of the one of the two entries above: a last line without a line break is hidden as a whole when it holds any 4 characters in a row of a secret. Lines that end with a line break are hidden as before |
+| A token of the Remote Host itself that has a space or a control character inside stopped leftover services before the first `deploy` refused it | Corrected: refused before a service is stopped. The token is not given to any program for this |
+
+- **Known cost:** if a custom key holds a common word (for example `room`), an unfinished last line with that word is not shown.
+- Seen red first: the token of the Remote Host, and each of the two ways on its own.
+- Linux (WSL): `test_secrets.py` with the test of the first `deploy` (9 passed); then `test_start_and_check.py`, `test_own_processes.py`, `test_cli.py`,
+  `test_remote_script.py`, `test_remote_text.py`, `test_v010.py` (70 passed). All affected tests run again on the commit with these corrections.
+
 ### 2026-12-27 — real Inference Engines on a rented machine
 
-Run and reported by the master on a new rented machine with Ubuntu 22.04 and one RTX 5090, deleted afterwards. The three small corrections after
+Run and reported by the master on a new rented machine with Ubuntu 22.04 and one RTX 5090, deleted afterwards. The small corrections after
 350912c did not run there.
 
 | Inference Engine | Commit, model | Result |

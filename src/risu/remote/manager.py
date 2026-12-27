@@ -502,17 +502,18 @@ ERROR_TEXT = re.compile(r'(?<![\w.])[\w.]+(?:Error|Exception): .*\S')
 
 
 def log_line(raw, last=False):
-    """日誌的一行整理成可以顯示的：去掉跳脫序列與控制字元，再遮蔽；截短由呼叫端在最後做。last：日誌的最後一行。"""
+    """日誌的一行整理成可以顯示的：去掉跳脫序列與控制字元，再遮蔽；截短由呼叫端在最後做。
+
+    last：日誌的最後一行，而且沒有換行：引擎可能寫到一半就停（例如磁碟滿）。
+    """
     line = raw.decode(errors='replace')
     text = ''.join(c for c in ESCAPES.sub('', line) if c in '\t\r' or unicodedata.category(c) not in ('Cc', 'Cf'))
     # 跳脫序列吃掉 Key 的開頭時，剩下的部分認不出來：整行不顯示。
     if any(line.count(secret) > text.count(secret) for secret in HIDDEN):
         return '[REDACTED]'
-    if last:
-        # 引擎寫到一半就停（例如磁碟滿）時，結尾可能是半把 Key：先遮掉它，很短的 Key 換掉之後就認不出來。
-        # 4 個字才算：前 3 個字（sk-、hf_）是公開的格式。
-        cut = max((n for secret in HIDDEN for n in range(4, len(secret) + 1) if text.endswith(secret[:n])), default=0)
-        text = text[:-cut] + '[REDACTED]' if cut else text
+    # 半把 Key 不能照值遮蔽：有任何一把的連續 4 個字就整行不顯示。前 3 個字（sk-、hf_）是公開的格式。
+    if last and any(secret[n:n + 4] in text for secret in HIDDEN for n in range(len(secret) - 3)):
+        return '[REDACTED]'
     return shown(text)
 
 
@@ -538,7 +539,7 @@ def show_log(kind, since):
         more = len(content) > skipped + 65536
         # 前面略過了內容時第一段、後面還有內容時最後一段，都是不完整的一行（或空的）：丟掉，才不會露出半把 Key。
         rows = content.split(b'\n')[skipped:-1 if more else None]
-        lines = [log_line(row, last=number == len(rows)) for number, row in enumerate(rows, 1)]
+        lines = [log_line(row, last=number == len(rows) and not more) for number, row in enumerate(rows, 1)]
         if lines := [line for line in lines if line.strip()]:
             # 真正的原因常在最後 20 行之前。同樣的錯誤文字取最早的一行，最後 20 行已有的不列。
             errors = {}

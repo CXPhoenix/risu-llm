@@ -263,6 +263,16 @@ def test_first_deployment_opens_the_gateway_only_after_the_engine_passed(new_hos
     assert [pids_named(name, "llama-server"), pids_named(name, "caddy*")] == running, out + err
     assert _STOPPING not in err, out + err
 
+    # 要下載，而主機自己的 token 中間有空白：同樣在停止任何服務之前拒絕，不顯示它。
+    add = 'cp /etc/environment /root/environment.own && echo "HF_TOKEN=hf_madeup blank" >> /etc/environment'
+    in_host(name, "sh", "-c", add)
+    code, out, err = risu(*downloaded)
+    in_host(name, "sh", "-c", "cat /root/environment.own > /etc/environment")
+    assert code == 1, out + err
+    assert "Hugging Face token 含有空白或控制字元，請重新設定。" in err and "hf_madeup" not in out + err, out + err
+    assert [pids_named(name, "llama-server"), pids_named(name, "caddy*")] == running, out + err
+    assert _STOPPING not in err, out + err
+
     # 停不掉的舊服務：指名那個程序，不下載也不啟動。
     (engine,) = running[0]
     since = clock(name)
@@ -659,20 +669,25 @@ def test_restart_checks_first_and_starts_nothing_after_a_failure(new_host, clien
     assert "filler-18" not in lines and "" not in lines, lines  # 最多 20 行，空行不算
     assert lines[lines.index("llama 這次啟動較早的錯誤：") + 1] == "ValueError: printed-before-the-last-lines", lines
 
-    # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示；最後一行只寫到
-    # vLLM 內部金鑰的開頭時，那一段遮掉，自訂的 Key 剛好是它更短的開頭也一樣。
+    # 啟動後立刻結束也一樣。日誌很長時只看結尾，讀取起點切到的那一行不顯示。寫到一半的最後一行，
+    # 有任何一把 Key 或 vLLM 內部金鑰的連續 4 個字就整行不顯示。
     in_host(name, "cp", "-p", server, kept_server)
-    short, internal = "sk-", "sk-" + "Ab1_" * 10 + "xyz"
-    for path, value in ((_KEY, short), (f"{_APP}/secrets/vllm-backend.key", internal)):
-        in_host(name, "sh", "-c", 'umask 077; cat > "$1"', "sh", path, input=f"{value}\n".encode())
-    marker = "printed-before-an-immediate-exit"
-    cut = f"cut short: {internal[:4]}"
-    padding = 65536 + 2 - len(short) - 1 - len(marker) - 1 - len(cut)  # 結尾的 65536 bytes 從 Key 的第三個字開始
-    install(name, server, f'case "$1" in --help|--list-devices) exec {kept_server} "$@" ;; esac\n'
-            f'printf %s {short}; head -c {padding} /dev/zero | tr "\\0" z; echo; echo {marker}; printf %s "{cut}"; exit 1')
-    lines = exits_on_its_own("llama 立即退出", internal)
-    assert marker in lines and not any("zzz" in line for line in lines), lines
-    assert "cut short: [REDACTED]" in lines, lines
+    marker, internal = "printed-before-an-immediate-exit", "sk-" + "Ab1_" * 10 + "xyz"
+    overlapping = "A---Class2026A"
+    for key, secret, unfinished in (
+        (custom, internal, f"\x1b{internal[:-1]}"),  # 跳脫序列吃掉內部金鑰的開頭，結尾又沒寫完。
+        (overlapping, overlapping, f"{overlapping}---"),  # 寫完的 Key 後面，又接著它自己的開頭。
+        ("sk-", internal, internal[:4]),  # 自訂的 Key 是內部金鑰更短的開頭。
+    ):
+        for path, value in ((_KEY, key), (f"{_APP}/secrets/vllm-backend.key", internal)):
+            in_host(name, "sh", "-c", 'umask 077; cat > "$1"', "sh", path, input=f"{value}\n".encode())
+        cut = f"cut short: {unfinished}"
+        padding = 65536 + 2 - len(key) - 1 - len(marker) - 1 - len(cut)  # 結尾的 65536 bytes 從 Key 的第三個字開始
+        install(name, server, f'case "$1" in --help|--list-devices) exec {kept_server} "$@" ;; esac\n'
+                f'printf %s {key}; head -c {padding} /dev/zero | tr "\\0" z; echo; echo {marker}; printf %s "{cut}"; exit 1')
+        lines = exits_on_its_own("llama 立即退出", secret)
+        assert not any("zzz" in line for line in lines), lines
+        assert lines[lines.index(marker) + 1] == "[REDACTED]", lines
 
     # 讀不完的日誌（還有程序一直在寫）：只讀到上限，照樣停止全部並說出原因。記憶體上限讓讀不停的程式失敗，不拖垮電腦。
     limit = ("--memory", "512m", "--memory-swap", "512m")
